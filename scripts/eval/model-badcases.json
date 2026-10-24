@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "description": "真实 provider 评测的结构约束 badcase。expected 取 assertions-pass / required-headings / forbidden-patterns / min-chars / max-output-tokens；status 取 fixed / open / monitoring，只有 fixed 未满足才视为 badcase 回归。",
+  "cases": [
+    {
+      "id": "MC-2026-001",
+      "kind": "forbidden-ai-phrase",
+      "promptId": "rewrite-de-ai",
+      "symptom": "去 AI 味改写仍出现「首先 / 其次 / 综上所述」式模板转折。",
+      "expected": "forbidden-patterns",
+      "status": "fixed"
+    },
+    {
+      "id": "MC-2026-002",
+      "kind": "missing-heading",
+      "promptId": "novel-chapter-rain-station",
+      "symptom": "章节正文没有输出「## 章末钩子」，结构要求未落实。",
+      "expected": "required-headings",
+      "status": "fixed"
+    },
+    {
+      "id": "MC-2026-003",
+      "kind": "too-short",
+      "promptId": "short-story-last-ticket",
+      "symptom": "短篇正文明显短于 700 个非空白字符，情节尚未展开就结束。",
+      "expected": "min-chars",
+      "status": "open"
+    },
+    {
+      "id": "MC-2026-004",
+      "kind": "flat-outline",
+      "promptId": "outline-archive-city",
+      "symptom": "大纲缺少「## 伏笔清单」，三幕推进没有可回收的线索。",
+      "expected": "required-headings",
+      "status": "open"
+    },
+    {
+      "id": "MC-2026-005",
+      "kind": "cliche-character",
+      "promptId": "character-lin-zhou",
+      "symptom": "人物小传只堆形容词，没有可演出的动作或示例对白。",
+      "expected": "assertions-pass",
+      "status": "monitoring"
+    },
+    {
+      "id": "MC-2026-006",
+      "kind": "review-no-action",
+      "promptId": "review-opening-pacing",
+      "symptom": "审稿建议只复述问题，没有指出具体段落和可执行修改。",
+      "expected": "assertions-pass",
+      "status": "monitoring"
+    }
+  ]
+}

@@ -330,3 +330,167 @@ node --test scripts/eval-quality.test.mjs
 覆盖：干净基线/候选通过、缺失必备文件触发 P0、禁用占位符触发 P1、仅 P2 回归仍退出 0、CLI 用法/输入错误退出 2、默认 stdout JSON、报告含聚合增量。测试使用 `os.tmpdir()` 下的临时目录，测试结束自动清理。
 
 限制：测试使用的是按 `corpus.json` 生成的合成 fixture，不是真实模型产物；**没有进行任何真实 provider 或付费模型评测**。
+
+## 13. 真实 provider 评测（可选，手动）
+
+> 状态（2026-10-25）：骨架已实现，**本轮没有运行任何真实 provider、没有产生任何付费调用**。本节与 `scripts/eval-quality.mjs` 的确定性评测是两套独立能力：模型报告不写入确定性报告的 `samples` / `verdict`，确定性报告也不读取模型报告。
+
+### 13.1 定位与边界
+
+- **可选、手动、不是发布门禁**：不进入 `pnpm verify`，不进入 CI，不阻断发布。
+- 只做**结构约束回归**：标题是否存在、禁用模式是否命中、最小字符数、输出 token 是否超过单样本上限。
+- **不是质量评分**：不评价文笔、叙事、人物一致性、事实准确性或“是否好看”；每个样本的 `humanReview` 固定为 `null`，等待人工评审。
+- 真实请求需要密钥和费用，默认 dry-run；没有显式确认不会联网。
+- **没有真实 provider 运行前不得宣称模型质量提升**；即使结构断言全部通过，也只能说“本轮结构约束未发现回归”。
+
+### 13.2 文件
+
+```text
+scripts/
+  eval-model.mjs              # CLI + HTTP provider + 预算 + 报告
+  eval-model.test.mjs         # node:test，本地 http.createServer 假 provider
+  eval/
+    model-corpus.json         # 6 个固定中文写作样本
+    model-badcases.json       # 6 条 badcase（fixed / open / monitoring）
+docs/
+  EVALUATION.md               # 本节
+```
+
+`model-corpus.json` 全部是合成题面，不包含真实用户作品。样本字段：`id`、`kind`、`system`、`prompt`、`requiredHeadings`、`forbiddenPatterns`、`minChars`、`maxOutputTokens`；可选 `title` 只用于展示。修改题面会让历史报告不可直接比较，需要保留样本 `id` 或使用新的 base report。
+
+### 13.3 命令
+
+```bash
+# 1) 默认 dry-run：零网络、零付费、不读取密钥、不写报告
+node scripts/eval-model.mjs --dry-run
+
+# 2) 真实运行（会付费）；以下密钥只放环境变量
+export DSH_EVAL_API_KEY=...          # PowerShell: $env:DSH_EVAL_API_KEY="..."
+node scripts/eval-model.mjs \
+  --run --confirm \
+  --protocol anthropic \
+  --base-url https://api.deepseek.com/anthropic \
+  --model deepseek-chat \
+  --provider deepseek \
+  --out .tmp/model-report.json \
+  --max-requests 6 \
+  --max-input-tokens 200000 \
+  --max-output-tokens 11300
+```
+
+常用参数：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `--dry-run` | 是 | 只打印计划；与 `--confirm` / `--run` 互斥 |
+| `--run` / `--no-dry-run` | 关闭 | 表示想真实运行，必须再确认 |
+| `--confirm` | 关闭 | 确认真实请求，隐含真实运行 |
+| `DSH_EVAL_CONFIRM=1` | 关闭 | 环境变量确认；仍需 `--run` 或 `--confirm` 表达运行意图 |
+| `--protocol` | `anthropic` | `anthropic` 走 `/v1/messages`，`openai` 走 `/v1/chat/completions` |
+| `--base-url` | DeepSeek 兼容地址 | 不包含 `/v1/...`，由工具拼接 |
+| `--model` | `deepseek-chat` | 传给 provider 的模型名 |
+| `--provider` | `deepseek` | 仅作为报告标签，不参与路由 |
+| `--corpus` | `scripts/eval/model-corpus.json` | 固定语料 |
+| `--badcases` | `scripts/eval/model-badcases.json` | badcase 清单；显式路径缺失报错 |
+| `--no-badcases` | 关闭 | 跳过 badcase 加载与 verdict |
+| `--out` | `model-report.json` | 模型报告路径；dry-run 不写文件 |
+| `--base-report` | 无 | 读取旧模型报告做对比；不会伪造基线 |
+| `--max-requests` | 样本数 | 成功付费请求上限，不含重试失败 |
+| `--max-input-tokens` | `200000` | 输入 token 预算 |
+| `--max-output-tokens` | 样本上限之和 | 输出 token 预算 |
+| `--max-cost-usd` | `0`（不启用） | 费用上限；启用时必须配置单价 |
+| `--input-usd-per-mtok` | `0` | 输入单价，美元/百万 token |
+| `--output-usd-per-mtok` | `0` | 输出单价，美元/百万 token |
+| `--timeout-ms` | `60000` | 单次请求超时 |
+| `--retries` | `2` | 429/5xx/网络错误重试次数 |
+| `--retry-delay-ms` | `500` | 重试基础间隔，指数退避，最大 5 秒 |
+
+确认规则：
+
+- 直接运行或只给 `--dry-run`：dry-run，退出码 0。
+- `--run` 但没有 `--confirm` 且没有 `DSH_EVAL_CONFIRM=1`：退出码 2，明确提示，零请求。
+- `--confirm` 单独使用：真实运行。
+- `DSH_EVAL_CONFIRM=1` 只作为“确认”，不单独触发真实运行；仍需 `--run` 或 `--confirm`，避免全局环境变量导致误付费。
+- `--dry-run` 与真实运行标志同时出现：用法错误。
+
+### 13.4 密钥与 provider
+
+- 读取顺序：`DSH_EVAL_API_KEY` → `DEEPSEEK_API_KEY` → `DEEPSEEK_API_KEY_FILE`（文件内容会 `trim`，空文件报错）。
+- 只把密钥放进请求头：Anthropic 用 `x-api-key`，OpenAI 兼容协议用 `Authorization: Bearer ...`；不写入 URL、报告、日志或错误消息。
+- provider 错误体会先脱敏再截断；即使上游错误消息回显密钥，报告里也只出现 `[redacted]`。
+- 支持 Anthropic 与 OpenAI 两种响应/usage 字段；遇到超时、429、5xx（含 500/502/503/504）会有限重试，其他 4xx 不重试。
+- `--provider` 只是报告标签，不改变协议；协议由 `--protocol` 决定。
+
+### 13.5 预算语义
+
+- `--max-requests` 统计**成功的付费响应**；429/5xx/网络失败只计入 `networkCalls`，不增加 `paidModelCalls`。
+- 每个请求的 `usage` 逐次累计输入/输出 token；请求前先按粗估输入检查 `max-input-tokens`，响应后按实际 usage 检查所有上限。
+- 输出预算会限制请求的 `max_tokens`（取样本上限与剩余预算的较小值），避免单个请求直接冲破输出预算。
+- 任一上限达到后停止后续样本；报告写入 `budgetExceeded: { exceeded, reasons, skippedSamples }`，被跳过的样本标记 `budget-skipped`，`verdict.status` 为 `incomplete-budget`，退出码 1。
+- 费用只在配置单价后计算：`costUsd = inputTokens / 1e6 * inputUsdPerMtok + outputTokens / 1e6 * outputUsdPerMtok`。默认单价为 0，报告会标记 `pricingConfigured: false`，**不会用估算冒充实际费用**。
+- dry-run 里的“预计最大费用”使用预算上限与字符数粗估输入计算，只是上限估算；报告 `usage` 始终记录实际 usage。
+
+### 13.6 报告分离与字段
+
+默认写 `model-report.json`（`--out` 可改）。顶层关键字段：
+
+- `kind: "model-quality"`、`deterministic: false`、`modelRuns: true`；
+- `paidModelCalls`、`networkCalls`、`provider`、`model`、`generatedAt`；
+- `budget`（上限、单价、估算）、`budgetExceeded`、`usage`（实际请求/token/费用）；
+- `samples[]`：`promptId`、`usage`、`assertions`、`assertionsPassed`、`output`（字符数、SHA-256、160 字摘要、停止原因）、`humanReview: null`、`comparison`；
+- `verdict`、`badcases`、`comparison`、`warnings`、`disclaimer`。
+
+**分离原则**：
+
+- 模型报告不写进 `eval-quality` 的 JSON，也不修改确定性报告的 `samples` / `verdict`；
+- `eval-quality` 仍固定 `deterministic: true`、`modelRuns: false`、`paidModelCalls: 0`、`networkCalls: 0`；
+- 模型报告不能作为 `--base-report` 之外的确定性输入。
+
+### 13.7 断言、badcase 与基线
+
+确定性断言只有四类：
+
+1. `required-headings`：Markdown ATX 标题是否齐全；
+2. `forbidden-patterns`：禁用字面量是否命中（大小写不敏感）；
+3. `min-chars`：非空白字符数是否达到样本要求；
+4. `max-output-tokens`：provider 返回的 `usage.output_tokens` 是否不超过样本 `maxOutputTokens`。
+
+这些断言不是质量分。`--base-report <旧报告>` 只比较同一 `promptId` 的 `assertionsPassed`，标记：
+
+- `pass`：基线通过、本次通过；
+- `persistent`：基线失败、本次仍失败；
+- `regression`：基线通过、本次失败；
+- `fixed`：基线失败、本次通过；
+- `new` / `incomparable`：基线没有该样本，或任一侧请求失败/被预算跳过。
+
+没有 `--base-report` 时 `comparison` 为 `null`，不会伪造对比；旧报告如果 `deterministic: true` 或不是 `model-quality`，直接报用法错误。
+
+badcase 字段：`id`、`kind`、`promptId`、`symptom`、`expected`、`status`。`expected` 取 `assertions-pass` / `required-headings` / `forbidden-patterns` / `min-chars` / `max-output-tokens`；只有 `status: "fixed"` 且期望未满足才记为 `regressed` 并让 `verdict.status` 变成 `badcase-regression`。`open` / `monitoring` 只记录观察结果，不冒充修复结论。`promptId` 不在当前语料中的 badcase 会进入 `badcases.skipped`，不参与 verdict。
+
+### 13.8 退出码与验证
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | dry-run 成功，或真实运行全部结构断言通过且无 fixed badcase 回归、无预算跳过 |
+| `1` | 真实运行存在断言失败、请求错误、fixed badcase 回归或预算未跑完 |
+| `2` | 用法错误、输入错误、缺少确认或缺少密钥 |
+
+本轮验证命令：
+
+```bash
+node --test scripts/eval-model.test.mjs
+node scripts/eval-model.mjs --dry-run
+pnpm exec eslint scripts/eval-model.mjs scripts/eval-model.test.mjs --max-warnings=0
+```
+
+测试使用本地 `http.createServer` 假 provider，覆盖 Anthropic/OpenAI 响应与 usage、dry-run 零请求、未确认拒绝、两样本两请求、token/费用累计、预算停止、429 重试、密钥脱敏、报告字段分离、base report 的 regression/fixed 标记与 badcase 过滤；**不访问真实 provider，不产生费用**。
+
+`test:eval:model` 目前保持独立脚本，**没有加入 `pnpm verify`**：本轮选择先观察其稳定性。若后续加入 verify，必须继续保持纯本地 mock、零外部网络、快速完成。
+
+### 13.9 限制与清理
+
+- **本轮没有运行真实付费调用**，因此没有任何模型质量结论；不得把本骨架当作“模型已变好”的证据。
+- 报告包含模型原文摘要与哈希，可能含未脱敏内容；不要直接提交到仓库或公开渠道。建议输出到已被忽略的 `.tmp/`，用完删除。
+- 语料与 badcase 都是合成数据，不代表真实用户分布；结构断言通过不等于内容可用。
+- token 是字符数粗估，不是 tokenizer 结果；费用依赖调用方配置的当前单价，仓库不内置价格表。
+- provider 协议、usage 字段和价格可能变化；运行前先用 dry-run 检查端点、模型名和预算。
