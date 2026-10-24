@@ -11,6 +11,21 @@
 
 ## [Unreleased]
 
+### Added
+
+- 有声剧 N4-D 批量化与质量运维：`POST /oh-story/audiobook/jobs` 支持 `chapters` 列表或 `all: true` 一次创建整书任务（上限 200 章），`dryRun` 返回逐章预估、跳过清单与合计且零写入；活动的、缺脚本的、正文已变化、有未指派对白、空脚本或超出上限的章节按稳定原因代码跳过，真创建仍需 `confirm: true`，可逐章标记 `autoResume`。新增显式 `POST /oh-story/audiobook/recover`（必须 `confirm: true`）：只扫描已落盘任务，把重启后残留的 `running` 改判为 `paused`，再按所属项目章节顺序串行续跑 `autoResume` 的 `queued`/`paused` 任务，报告 `scanned` / `paused` / `resumed` / `skipped` / `errors`，不创建新任务、不跑后台定时器；面板在任务进行中自动请求恢复，并为暂停任务提供手动「恢复」。新增 `.oh-story/audiobook/audit.jsonl` 请求审计（创建、完成、失败、暂停、恢复；只记模型、音色或 `multiple`、字符数、缓存命中、预估/实际请求与成本，不记正文与密钥），`GET /oh-story/audiobook/audit` 返回最近记录与汇总。新增 `POST /oh-story/audiobook/gc` 孤儿治理：默认只预览，`confirm: true` 才删除；候选限于缺 `meta.json` 的缓存目录、0 字节音频、超过 24 小时的导出暂存目录，以及显式 `includeJobs: true` 时超过 30 天的终态任务文件；每个候选都经工作区包含检查并拒绝符号链接（目录树内含链接则整目录跳过），不碰用户音频与授权文档。新增 TTS 时长质检：按字符数/4 估预期秒数，实测/预期比值超出 0.5–1.8 只写入任务告警、不改变任务状态。新增片段波形预览 `GET /oh-story/audiobook/jobs/<id>/waveform?buckets=`（默认 96、最多 512）：ffmpeg 解码为 8 kHz 单声道 PCM 后取桶峰值，按音频缓存键缓存到 `.oh-story/audiobook/waveforms/`，ffmpeg 缺失返回 503，不伪造波形。工作台新增批量工具栏、审计面板、恢复面板、清理面板、波形按钮与暂停任务恢复按钮。
+- 小说 / 短剧工作台新增「书库总览」跨项目驾驶舱：`GET /oh-story/fleet` 读取宿主的 `workspaceRegistry`（未注入时经 `Context.get` 读取，宿主不提供注册表时可改用 `OH_STORY_FLEET_ROOTS` 的绝对路径列表），对最多 100 个工作区只读扫描书架、章节数、备份新鲜度、活动/暂停 run、待确认候选、检索索引与追踪状态，汇总 P1/P2 风险；并发 4、单工作区 2 秒、总计 20 秒超时，超时或不可读的工作区进入 `skipped` 而不让整次请求失败。结果只放进程内 10 分钟 SWR 缓存，`POST /oh-story/fleet/refresh` 最多每 30 秒真正重扫一次，其余返回 `stale: true`；不写任何工作区、`workspace.json` 或 `~/.dsh`，响应只含标题/basename，不含绝对路径。面板显示总计、逐工作区状态与风险，可显式刷新。
+- 新增章节一致性检查：`GET /oh-story/consistency` 只读解析当前书自己的 `设定/` 文档与 `追踪/_tracking-state.json`，按所选章节跑确定性规则——别名同时映射多个实体或撞 canonical 名（P2）、追踪角色位置与本章明确移动/身处句冲突（P2）、追踪计划稍后揭示的事实已在本章出现（P1）；证据带工作区相对路径与 1-based 行号，可跳转原文。规则集有意不实现关系冲突，避免反向关系判定制造假阳性；拆书 sidecar 不被当作当前书的世界观，避免跨书噪声。`GET` 零写入，设定缺失、追踪损坏或章节不可读降级为空报告加 `skipped`；`POST /oh-story/consistency/snooze` 忽略单条问题，需 `confirm: true`，只写 `.oh-story/consistency-snooze.json`。工作台新增「一致性」面板：章节选择、P1/P2 计数、问题列表、证据跳转与忽略。
+- 新增可选的真实 provider 质量评测骨架 `pnpm eval:model`：默认 dry-run，零网络、零付费、不读密钥、不写报告；`--run --confirm`（或 `DSH_EVAL_CONFIRM=1` 配合运行意图）才发起真实请求。支持 Anthropic `/v1/messages` 与 OpenAI-compatible `/v1/chat/completions`，按样本执行四类结构断言（必备标题、禁用字面量、最小字符数、输出 token 上限），并记录实际 `usage`、成功付费请求数与网络调用数；`--max-requests` / `--max-input-tokens` / `--max-output-tokens` / `--max-cost-usd` 为硬预算，触顶后停止并把剩余样本标为 `budget-skipped`、`verdict` 为 `incomplete-budget`；429/5xx/网络错误有限指数重试，其他 4xx 不重试；密钥只进请求头，错误体先脱敏再截断。模型报告独立写 `model-report.json`，不混入确定性评测的 `samples` / `verdict`，支持 `--base-report` 对比与 badcase 清单。`pnpm test:eval:model` 用本地 mock provider 覆盖预算、重试、脱敏与报告分离，已纳入 `pnpm verify`；真实付费运行仍不进入门禁。
+
+### Changed
+
+- `pnpm verify` 与 `pnpm verify:portable` 增加 `test:eval:model`：只跑本地 mock provider 的工装测试，不联网、不产生模型质量结论。浏览器包当前 443,857 字节，仍在 600,000 字节预算内。
+
+### Fixed
+
+- 跨项目书库在真宿主上不再恒定返回 `supported: false`：Cordis 只把 `inject` 声明过的服务暴露成上下文属性，未注入的 `workspaceRegistry` 改由 `Context.get("workspaceRegistry")` 读取，属性读取仅保留为单测上下文回退。
+
 ## [0.1.19] - 2026-10-24
 
 ### Added

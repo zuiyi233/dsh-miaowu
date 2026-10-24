@@ -1,9 +1,18 @@
 # dsh-miaowu 待开发清单
 
 > 来源：参考项目（DSH-better-sidebar / NarraLume / Scriverse / oh-story-dsh 上游）借鉴分析 + `docs/小说全流程覆盖评估.md` 差距核查
-> 基线：dsh-miaowu v0.1.6（oh-story-dsh fork + rebrand，2026-09-04）· 更新日期：2026-09-05 · 复核日期：2026-10-24
+> 基线：dsh-miaowu v0.1.6（oh-story-dsh fork + rebrand，2026-09-04）· 更新日期：2026-10-25 · 复核日期：2026-10-25
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
+
+## 2026-10-25 四方向并行交付（N4-D / 书库总览 / 一致性 / 真实评测骨架）
+
+- **有声剧 N4-D 已交付**：整书批量（`chapters` / `all`，单次上限 200 章，`dryRun` 逐章预估与稳定原因跳过）；`POST /oh-story/audiobook/recover` 显式恢复（残留 `running` 改判 `paused`，`autoResume` 任务按章节顺序串行续跑，不建新任务、不跑后台定时器）；`.oh-story/audiobook/audit.jsonl` 请求审计与 `GET /audit` 汇总；`POST /gc` 孤儿治理（默认预览、确认后删除、包含检查 + 拒绝符号链接、不碰用户音频与授权文档）；TTS 时长 0.5–1.8 质检告警；按音频缓存键复用的片段波形预览；工作台新增批量、审计、恢复、清理面板、波形按钮与暂停任务恢复按钮。服务与测试提交 `21a2496`，面板提交 `3a37859`。
+- **跨项目书库总览已交付**：`GET /oh-story/fleet` + `POST /oh-story/fleet/refresh`，宿主 `workspaceRegistry`（经 `Context.get`，属性读取仅作单测回退）或 `OH_STORY_FLEET_ROOTS`，只读 Node fs + `realpath` 包含检查，100 工作区 / 并发 4 / 单工作区 2 秒 / 总计 20 秒，进程内 10 分钟 SWR、30 秒刷新节流，响应不含绝对路径。提交 `1bfa6f7`，真宿主修复 `73c8362`。
+- **结构化一致性检查已交付**：`GET /oh-story/consistency` 读取当前书自己的 `设定/` 与 `追踪/_tracking-state.json`，规则 v1 覆盖别名歧义（P2）、角色位置冲突（P2）、提前揭示（P1），证据带相对路径与行号；关系冲突有意不做；`POST /snooze` 需确认并只写 `.oh-story/consistency-snooze.json`。提交 `61ae368`。
+- **真实 provider 评测骨架已交付**：`pnpm eval:model` 默认 dry-run，`--run --confirm` 才联网付费；Anthropic / OpenAI-compatible 协议、请求/token/费用预算、429/5xx 有限重试、实际 usage、错误体密钥脱敏、独立 `model-report.json`、`--base-report` 与 badcase；`pnpm test:eval:model`（15 项本地 mock 工装）已进入 `pnpm verify`。提交 `3fb12f8`，随后 `d03e141` 把工装测试并入 verify。
+- **验证**：`pnpm verify` 退出 0（94 个测试文件 / 1063 项；ESLint、两套 tsc、五项资产 parity、DSH boundary、release、upstream-update、sync-factory、eval、eval:model、perf、unit、build），浏览器包 443,857 字节 / 600,000。`pnpm test:dsh`（DSH 0.2.1-rc.3）与 `pnpm test:dsh:rc`（DSH 0.2.0-rc.2）均退出 0、`"ok": true`，新增书库总览、一致性与有声剧审计/GC/恢复的真宿主探测及两个新面板的浏览器探测。针对性套件：fleet 25/25、consistency 33/33、有声剧相关 10 个文件 171/171。
+- **未完成 / 剩余风险**：真实付费 TTS、真实 ComfyUI 与真实模型评测均未运行，provider 音色、延迟、价格与模型质量没有实测结论；波形只在单测用合成 PCM 验证，未在真 ffmpeg 上跑过（本机现在有 ffmpeg/ffprobe 9.0.2，但本切片没有新增真解码用例）；连续两周实盘（G2）未执行。关系冲突规则、跨项目并行付费任务与真实素材库治理仍不在范围内。
 
 ## 2026-10-24 N3-2 / N2 可靠性收尾
 

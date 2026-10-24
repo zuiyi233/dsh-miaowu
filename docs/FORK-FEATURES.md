@@ -1,6 +1,6 @@
 # Fork 专有能力与边界
 
-本文件说明 `dsh-miaowu` 相对上游 [`oh-story-dsh`](https://github.com/zenstory-ai/oh-story-dsh) 多出来的能力、各自落在哪一层，以及哪些限制是设计的一部分。当前源码对应 `@dsh-miaowu/dsh` 0.1.18；安装与版本说明见 [README](../README.md)。
+本文件说明 `dsh-miaowu` 相对上游 [`oh-story-dsh`](https://github.com/zenstory-ai/oh-story-dsh) 多出来的能力、各自落在哪一层，以及哪些限制是设计的一部分。当前源码对应 `@dsh-miaowu/dsh` 0.1.19；安装与版本说明见 [README](../README.md)。
 
 上游负责四个创作工作台（小说、短剧、游戏、视频解说）以及随包的 Oh Story、Drama Skills、NovelToGame、video-recap-skills。本仓库保留这些内容，只在其上追加下列能力。
 
@@ -25,7 +25,9 @@
 | 可选凭据保险库 | HTTP 路由 + 小说/短剧工作台「保险库」面板 | **默认关闭** | `.oh-story/vault/`；需 `DSH_MIAOWU_VAULT_ENABLED=1` |
 | 自诊断 | 小说 / 短剧工作台「自诊断」面板 + `/oh-story/diagnostics` | 随插件可用 | 六组只读检查、支持包、显式修复；状态盘点见 `.oh-story/` |
 | 连续性驾驶舱 | 小说 / 短剧工作台「驾驶舱」面板 + `/oh-story/continuity` | 随插件可用 | 今天视图、P0/P1/P2 风险、显式快照、可复制交接清单与导入校验（manifest + SHA-256）、回滚 / 候选应用前自动创建创作树快照 |
-| 有声剧（N4-C） | 小说工作台「有声剧」面板 + `/oh-story/audiobook/*` | 需 TTS 服务；混音/字幕/M4B/发布包导出需 ffmpeg/ffprobe；外部素材生成需 ComfyUI 配置 | `有声剧/` 项目、脚本、音频、`素材/`、`封面/`、`字幕/`、`发布/`；`.oh-story/audiobook/` 缓存、时长、任务与导出临时目录；旁白 + 多角色、逐段指派、cue 时间轴、响度归一、M4B 与发布清单 |
+| 书库总览 | 小说 / 短剧工作台「书库总览」面板 + `/oh-story/fleet` | 随插件可用；无宿主注册表时需 `OH_STORY_FLEET_ROOTS` | 只读跨工作区汇总，进程内 SWR 缓存，不落盘 |
+| 章节一致性检查 | 小说工作台「一致性」面板 + `/oh-story/consistency` | 随插件可用 | 当前书 `设定/`、`追踪/_tracking-state.json`；忽略项写 `.oh-story/consistency-snooze.json` |
+| 有声剧（N4-D） | 小说工作台「有声剧」面板 + `/oh-story/audiobook/*` | 需 TTS 服务；混音/字幕/M4B/发布包/波形需 ffmpeg/ffprobe；外部素材生成需 ComfyUI 配置 | `有声剧/` 项目、脚本、音频、`素材/`、`封面/`、`字幕/`、`发布/`；`.oh-story/audiobook/` 缓存、时长、波形、任务、审计与导出临时目录；旁白 + 多角色、逐段指派、cue 时间轴、响度归一、M4B 与发布清单、整书批量、显式续跑、审计、孤儿治理、时长质检与波形 |
 | `worldbuilding` / `publishing` / `finalize` | 三个自有 Skills | 随插件可用 | 通过 Skills 目录发现，`/worldbuilding` 等入口 |
 | ComfyUI 本地接入 | 短剧生产适配器 + `oh_story_comfyui` 工具 | 需外部配置 | 本机或局域网 ComfyUI 服务 + API-format 工作流；有声剧的外部素材生成复用同一工具（`ComfyUiMusicProvider`），未配置时素材生成路由返回 503 |
 | 喵呜小说工坊 | DSH Agent 预设 | 需手动安装 | 源码 checkout 运行 `pnpm --filter @dsh-miaowu/dsh preset:install` |
@@ -46,11 +48,25 @@
 - 确定性风险规则按 P0/P1/P2 分级：状态损坏或密钥库只有密文没有主密钥、schema 比插件新、多本书缺少或写坏 `.active-book`、追踪状态无法解析、失败 / 暂停的 run、待确认候选、到期伏笔、从未备份或超过 7 天未备份、追踪落后最新章节、最新章节没有历史快照、检索索引未建立、拆书 sidecar 缺失、回收站即将到期。每条风险在有文件可指向时给出可打开的相对路径，并附下一步；`正文/书名/` 与 `书名/正文/` 两种布局的候选会统一判定，多书一律不静默挑第一本。用户可编辑状态里出现的绝对路径 / `..` 会被过滤，不进入面板。
 - `POST /oh-story/continuity/snapshot` 是面板唯一写入动作，必须 `confirm: true`，只写 `.oh-story/backup/`：按当前书根补收 `书名/正文/` 布局，包含 `.oh-story` 状态、不含 vault 主密钥；超过单文件上限或达到 2000 文件截断时拒绝写入。`GET /oh-story/continuity/handoff` 生成项目交接清单（文本资产 + 选定 `.oh-story` 状态 + 排序后的 SHA-256 校验和），不可读 / 超限的状态文件列入 `skipped`，达到 2000 个文件上限时拒绝而不是静默截断；`POST /oh-story/continuity/handoff/verify` 导入该清单后逐文件复算 SHA-256 并复算 checksum，只读不写。多书歧义时快照与交接都返回 409，要求先写 `.active-book`。面板可复制清单、选择清单文件校验。
 - 历史回滚与候选应用是整文件覆盖：落盘前宿主写前钩子会按当前书自动创建一份创作树快照（10 分钟节流、并发共享、失败即 500 阻断），不重收 `.oh-story` 以避免历史 JSONL 增长导致必然失败；`.oh-story` 状态仍由手动整体快照保护。备份摘要按文件版本增量缓存，新增备份只解析新文件。
-- P2-A 结构评测骨架见 [EVALUATION.md](EVALUATION.md)：固定语料 + 确定性 rubric + 双版本对比 + badcase 清单，**不调用模型、不是发布门禁**。P2-B 原始原语基准见 [PERFORMANCE.md](PERFORMANCE.md)，明确不是插件级 UI SLO。
+- P2-A 结构评测骨架见 [EVALUATION.md](EVALUATION.md)：固定语料 + 确定性 rubric + 双版本对比 + badcase 清单，**不调用模型、不是发布门禁**。P2-B 原始原语基准见 [PERFORMANCE.md](PERFORMANCE.md)，明确不是插件级 UI SLO。可选的 `pnpm eval:model` 在此之上做真实 provider 结构评测：默认 dry-run，必须 `--run --confirm` 才联网付费，预算、实际 usage、密钥脱敏与独立报告见 EVALUATION.md 第 13 节；它同样不是发布门禁。
 
-## 有声剧（N4-C）
+## 书库总览
 
-- 入口是小说工作台的「有声剧」面板与 `/oh-story/audiobook/*` 路由。N4-A 先做单章单旁白的纵向切片；N4-B 在其上加入多角色：`cast` 恰好一个旁白加若干角色（id 唯一、保留值 `unknown` 不可用），项目保存/加载恢复音色映射；旁白片段固定旁白音色，对白按 `speakerId` 查角色；N4-C 把一章/一本书做成完整成品：素材与授权、cue 时间轴、混音响度、字幕、M4B 章节与封面、发布包与清单。
+- 「书库总览」面板调用 `GET /oh-story/fleet`，跨 DSH 工作区汇总书架作品数、章节数、最近备份与备份年龄、活动 / 暂停 run、待确认候选、检索索引与追踪状态，并给出 P1/P2 风险。只读、不调模型、不写任何工作区、`workspace.json` 或 `~/.dsh`。
+- 工作区来源优先宿主 `workspaceRegistry`。该服务不在插件的 `inject` 列表里，因此通过 `Context.get("workspaceRegistry")` 读取；宿主没有提供注册表时，可用 `OH_STORY_FLEET_ROOTS` 指定以系统路径分隔符分隔的绝对根目录。两条路都没有时返回 `supported: false` 和可读原因，不报 500。
+- 扫描直接用 Node `fs/promises`（跨工作区本来就要越过单工作区沙箱），但每个根都先 `realpath`，元数据必须仍在根内，符号链接与越界文件按不可读跳过；单工作区 2 秒、总计 20 秒、并发 4、最多 100 个工作区，超时或不可读进入 `skipped`，不影响其他工作区。
+- 结果只放进程内 10 分钟 SWR 缓存；`POST /oh-story/fleet/refresh` 30 秒内只返回 `stale: true` 的旧缓存。响应只含标题或 basename，绝不含绝对路径，也不把缓存持久化到磁盘。
+
+## 章节一致性检查
+
+- 「一致性」面板调用 `GET /oh-story/consistency`，解析**当前书自己的** `设定/` 文档与 `追踪/_tracking-state.json`，对选定章节跑确定性规则。拆文库 sidecar 描述的是别的参考书，不会被当作当前书的世界观，避免跨书误报。
+- 规则集 v1 有三类：别名同时映射多个实体或撞另一个 canonical 名（P2）；追踪里的角色位置与本章明确的移动/身处句冲突（P2，回忆、梦境、计划与明确的离开/前往会被抑制）；追踪计划稍后揭示的事实已在本章出现（P1，要求最小揭示窗口且证据足够长）。每条问题带工作区相对路径、1-based 行号与 160 字以内证据，面板可跳转原文。
+- 关系冲突（`relation-conflict`）有意不实现：设定里的关系多是表格或自然语言，反向关系（师徒/父子/敌对）缺少可靠的“相反关系”判定，强行做只会制造假阳性。
+- `GET` 零写入；设定缺失、追踪损坏或章节不可读降级为空报告加 `skipped`，不返回 500。忽略单条问题用 `POST /oh-story/consistency/snooze`，必须 `confirm: true`，只写 `.oh-story/consistency-snooze.json`（schemaVersion 1，最多 2000 条）。章节上限 2000、设定文件上限 500、每条规则最多 20 条问题。
+
+## 有声剧（N4-D）
+
+- 入口是小说工作台的「有声剧」面板与 `/oh-story/audiobook/*` 路由。N4-A 先做单章单旁白的纵向切片；N4-B 在其上加入多角色：`cast` 恰好一个旁白加若干角色（id 唯一、保留值 `unknown` 不可用），项目保存/加载恢复音色映射；旁白片段固定旁白音色，对白按 `speakerId` 查角色；N4-C 把一章/一本书做成完整成品：素材与授权、cue 时间轴、混音响度、字幕、M4B 章节与封面、发布包与清单；N4-D 补上整书批量、显式续跑、请求审计、孤儿治理、时长质检与波形预览。
 - TTS 走 OpenAI-compatible 语音端点，每次只发送 `model` / `input` / `voice` / `response_format` / `speed` 五个标准字段。端点与模型在创建项目时确定：请求体优先，缺省回退 `OH_STORY_TTS_BASE_URL` 与 `OH_STORY_TTS_MODEL`（没有内置默认值，两处都缺时创建返回 400）；端点只接受 https 或回环 http，拒绝内嵌凭证、query 与 hash。`OH_STORY_TTS_API_KEY` 只从宿主环境读取，生成音频时必需；请求体里出现密钥字段直接 400，密钥永不落盘。
 - 缓存按内容寻址：`.oh-story/audiobook/cache/<sha256>/{audio.mp3|wav,meta.json}`，键只取端点（去尾斜杠）、模型、音色、语速、格式与文本，不含密钥、时间戳或本机路径；同段重跑命中缓存时不发 TTS 请求，`meta.json` 只记录请求参数、字节数、字符数、文本哈希与创建时间。N4-B 起每段按解析出的角色音色组键，改一段指派或改单个角色音色只失效相关段，其余段继续命中。章节任务进度在 `.oh-story/audiobook/jobs/`，每段结束后用 CAS 持久化，暂停或失败重跑不会重复累计已完成段。
 - 说话人指派：`GET /oh-story/audiobook/script` 只读返回单章脚本，`PUT` 按 `segmentId` 打补丁并用客户端 `baseVersion` 做 CAS，写入后按设计文档重算片段 id；`unknown` 表示清空，角色必须存在于当前 cast，旁白段只能保持旁白。重新解析（`confirm: true` 覆盖）按 `(kind, text, sourceStart)` 保留文本未变片段的指派，响应返回 `preserved` / `dropped` 计数，不让手工指派被静默清空。工作台新增角色编辑器与「分段」指派面板。
@@ -62,8 +78,13 @@
 - 时长与字幕：ffprobe 实测的片段/素材时长按内容寻址缓存在 `.oh-story/audiobook/durations/`，缓存音频失效时时长一并重算；字幕由同一份时间轴生成 SRT 与 LRC，碎句贪心合并到每行 42 字上限，单句自身超限才按码点硬切。
 - M4B、封面与发布包：M4B 用 ffmetadata 章节表（毫秒时间基，章节起止由实测时长累加）合成，封面以 `attached_pic` 视频流挂在 M4B 上，封面缺失在导出前就 409。发布包是 `有声剧/<书>/发布/` 目录加 `发布清单.json`：逐文件记路径、字节数、sha256 与时长，清单末尾带只由 `path` + `sha256` 复算的 checksum；一次完整导出按 staging（`.oh-story/audiobook/` 临时目录）→ promote → package → 清单最后写 的顺序编排，中途失败会让旧清单失效并清理已复制的发布文件。
 - 导出：`POST /oh-story/audiobook/export` 继续兼容旧的单章 MP3 调用，并新增 `formats`（`mp3` / `m4b` / `subtitles` / `package`，package 强制含 SRT+LRC 字幕）与 `preview`（预检：逐条列出未授权素材、缺封面、缺缓存片段、缺 ffmpeg、章节缺失、空脚本等问题与成本预估，零写入、不要求 confirm）。真导出必须 `confirm: true`，预检未就绪时面板禁用导出。
-- 明确限制（N4-C）：不做 ≥20 章整书批量与进程中断后的自动续跑、成本与实际请求数审计与孤儿文件治理、TTS 时长 QC 的 0.5–1.8 比值复检、波形预览、真实付费 provider 与连续两周实盘（N4-D）；spec 4.4 的 TTS endpoint/voice 级回执未进本切片的清单，清单只带素材回执与 `cost`；本切片未发起真实付费 TTS，也未连真实 ComfyUI，特定 provider 的音色、延迟与价格仍未验证。
-- 状态归属：项目、脚本与音频、`素材/`、`封面/`、`字幕/`、`发布/` 写在工作区 `有声剧/<书>/`，缓存、时长、任务与导出临时目录写在 `.oh-story/audiobook/`；不写 DSH 会话、`workspace.json` 或 `~/.dsh` 状态。
+- 整书批量（N4-D）：`POST /oh-story/audiobook/jobs` 接受 `chapters: [...]` 或 `all: true`，一次最多 200 章；`dryRun: true` 返回逐章预估、跳过清单与合计，零写入、零请求。跳过原因是稳定代码：已有活动任务（`active`）、缺脚本（`missing-script`）、正文在解析后变化（`stale-source`）、有未指派对白（`unassigned`）、空脚本（`empty-script`）、超过上限（`over-limit`）与并发冲突（`conflict`）。真创建必须 `confirm: true`，可逐章写入 `autoResume`。
+- 显式续跑（N4-D）：`POST /oh-story/audiobook/recover` 必须 `confirm: true`。它只扫描 `.oh-story/audiobook/jobs/` 里已落盘的任务，把重启后残留的 `running` 改判为 `paused`，再按所属项目的章节顺序**串行**续跑 `autoResume` 的 `queued` / `paused` 任务，返回 `scanned` / `paused` / `resumed` / `skipped` / `errors`。它不创建新任务、不注册后台定时器，也不把没有 `autoResume` 的暂停任务偷偷继续计费；面板在任务进行中会自动请求一次恢复，并为暂停任务提供手动「恢复」。
+- 请求审计（N4-D）：每次创建、完成、失败、暂停与恢复都追加到 `.oh-story/audiobook/audit.jsonl`，字段只有任务、章节、事件、模型、音色（多音色章节记 `multiple`）、字符数、缓存命中、预估/实际请求与成本、时间；不记正文、不记密钥。`GET /oh-story/audiobook/audit?limit=` 返回最近记录与汇总，面板显示计数与最近事件表。
+- 孤儿治理（N4-D）：`POST /oh-story/audiobook/gc` 默认只预览（`mode: "preview"`），`confirm: true` 才删除。候选仅限缺 `meta.json` 的缓存目录、0 字节的缓存音频、超过 24 小时的导出暂存目录，以及显式 `includeJobs: true` 时超过 30 天的终态任务文件；最多 500 个。每个候选都先做工作区包含检查，再用 `lstat` 拒绝符号链接，目录树内发现链接就整目录跳过；绝不碰 `有声剧/` 用户音频、`素材/授权.json` 或未超龄任务。
+- 时长质检与波形（N4-D）：每个片段按「字符数 / 4」估算预期秒数，ffprobe 实测 / 预期比值落在 0.5–1.8 之外只写入任务告警，不改变任务状态。`GET /oh-story/audiobook/jobs/<id>/waveform?buckets=`（默认 96、最多 512）用 ffmpeg 把缓存音频解码为 8 kHz 单声道 PCM s16le，再取桶峰值；结果按音频缓存键缓存在 `.oh-story/audiobook/waveforms/`，第二次预览不再起 ffmpeg。ffmpeg 缺失返回 503，解码失败或 PCM 为空明确报错，不返回假波形。
+- 明确限制（N4-D 之后）：真实付费 TTS 与真实 ComfyUI 生成仍未运行（测试用本地假 provider），特定 provider 的音色、延迟、价格与时长分布仍未验证；连续两周实盘（G2）未执行。批量上限 200 章是防一次性误建大量付费任务的硬闸，不是推荐批次大小；恢复入口串行续跑，不做多任务并行计费。spec 4.4 的 TTS endpoint/voice 级回执未进发布清单，清单只带素材回执与 `cost`。
+- 状态归属：项目、脚本与音频、`素材/`、`封面/`、`字幕/`、`发布/` 写在工作区 `有声剧/<书>/`，缓存、时长、波形、任务、审计日志与导出临时目录写在 `.oh-story/audiobook/`；不写 DSH 会话、`workspace.json` 或 `~/.dsh` 状态。
 
 ## 上游同步
 
@@ -160,4 +181,4 @@
 - 不模拟平台登录、不自动投稿或发布，不提供收益承诺。
 - 备份、书架、保险库、检索都不改动 DSH 的会话、模型、Preset 或权限；这些仍由 DSH 管理。
 - 可选项只有凭据保险库默认关闭；ComfyUI、预设、媒体供应商与三个自有 Skills 都需要显式配置或安装后才生效。
-- 当前 npm 渠道尚未发布（`@dsh-miaowu/dsh` 在 registry 返回 404）；源码版本 0.1.18 需按 README 从源码构建，最近发布的 GitHub Release 预构建包是 v0.1.16，不含本文档记录的 0.1.17 / 0.1.18 新能力。
+- 当前 npm 渠道尚未发布（`@dsh-miaowu/dsh` 在 registry 返回 404）；源码版本 0.1.19 需按 README 从源码构建，最近发布的 GitHub Release 预构建包是 v0.1.16，不含本文档记录的 0.1.17 / 0.1.18 / 0.1.19 新能力。
