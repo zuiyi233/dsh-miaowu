@@ -15,7 +15,9 @@ export default tseslint.config(
       // checks, so it is never ours to restyle.
       "packages/knowledge/**",
       "release/**",
-      "参考项目/**"
+      "参考项目/**",
+      // Local probe/verification artifacts are not part of the package.
+      ".tmp/**"
     ]
   },
   {

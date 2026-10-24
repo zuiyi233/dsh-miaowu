@@ -545,8 +545,8 @@ test("a provider error echoing the key is redacted everywhere", async (t) => {
     { env: { DSH_EVAL_API_KEY: SECRET } },
   );
   assert.equal(run.code, 1, run.stderr);
-  assert.equal(server.state.attempts, 1);
-  assert.equal(server.state.requests, 0);
+  assert.equal(server.state.attempts, 1, `provider was not reached; stderr=${run.stderr}`);
+  assert.equal(server.state.requests, 0, `unexpected successful request; stderr=${run.stderr}`);
 
   const raw = await readFile(out, "utf8");
   const report = JSON.parse(raw);
