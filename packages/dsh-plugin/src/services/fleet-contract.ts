@@ -19,6 +19,8 @@ export const FLEET_MAX_CONCURRENCY = 4;
 export const FLEET_PER_WORKSPACE_TIMEOUT_MS = 2_000;
 export const FLEET_TOTAL_TIMEOUT_MS = 20_000;
 export const FLEET_ROOTS_ENV = "OH_STORY_FLEET_ROOTS";
+export const FLEET_MAX_CHAPTERS = 2_000;
+export const FLEET_BACKUP_STALE_DAYS = 7;
 
 export type FleetIssueLevel = "P1" | "P2";
 export type FleetWorkspaceStatus = "ok" | "partial" | "unreadable";
@@ -39,6 +41,7 @@ export interface FleetWorkspaceSummary {
   readonly status: FleetWorkspaceStatus;
   readonly books: number;
   readonly chapters: number;
+  readonly backupCount: number;
   readonly lastBackupAt: number | null;
   readonly backupAgeDays: number | null;
   readonly activeRuns: number;
