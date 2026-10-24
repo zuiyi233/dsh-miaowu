@@ -331,6 +331,25 @@ describe("fleet root resolution", () => {
     expect(invalid.supported).toBe(false);
   });
 
+  it("未注入服务时通过 Context.get 读取宿主注册表", async () => {
+    const root = await makeRoot();
+    const get = (name: string): unknown =>
+      name === "workspaceRegistry"
+        ? { list: () => [{ id: "ctx-get", path: root, title: "宿主读取" }] }
+        : undefined;
+    const context = {
+      get,
+      logger: () => ({ warn: () => undefined, error: () => undefined }),
+    } as unknown as Context;
+
+    const overview = await buildFleetOverview(context, REALM, { env: {}, now: NOW });
+    expect(overview.supported).toBe(true);
+    expect(overview.reason).toBeUndefined();
+    expect(overview.workspaces[0]?.id).toBe("ctx-get");
+    expect(overview.workspaces[0]?.title).toBe("宿主读取");
+    expectNoPath(overview, root);
+  });
+
   it("最多扫描 100 个工作区，其余标记为 limit", async () => {
     const base = await makeRoot("fleet-limit-");
     const roots: string[] = [];

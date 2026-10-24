@@ -129,9 +129,25 @@ interface RegistryProbe {
   readonly failed: boolean;
 }
 
+/**
+ * `Context.get(name)` reads a service without declaring it in `inject`, which
+ * keeps the fleet optional on hosts that do not compose `dsh-workspace`.
+ * Cordis only exposes injected services as properties, so the property read is
+ * a fallback for unit-test contexts, not the production path.
+ */
+function readRegistryService(context: Context): unknown {
+  try {
+    const value: unknown = (context as unknown as { get(name: string): unknown }).get("workspaceRegistry");
+    if (value !== undefined) return value;
+  } catch {
+    // Fall through to the property form used by unit-test contexts.
+  }
+  return (context as unknown as { readonly workspaceRegistry?: unknown }).workspaceRegistry;
+}
+
 function probeRegistry(context: Context): RegistryProbe {
   try {
-    const value = (context as unknown as { readonly workspaceRegistry?: unknown }).workspaceRegistry;
+    const value = readRegistryService(context);
     if (value === undefined) return { failed: false };
     if (!isRecord(value) || typeof value["list"] !== "function") return { failed: true };
     return { registry: value as unknown as WorkspaceRegistryLike, failed: false };
