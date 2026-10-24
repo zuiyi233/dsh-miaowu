@@ -17,3 +17,9 @@
 .oh-audiobook-segments tr[data-unassigned] td { color: var(--dsw-alias-state-danger-primary); }
 .oh-audiobook-segment-text { max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .oh-audiobook-segment-speaker { max-width: 160px; padding: 3px 5px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 5px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font: inherit; }
+.oh-audiobook-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.oh-audiobook-inline { display: inline-flex; align-items: center; gap: 4px; color: var(--dsw-alias-label-secondary); }
+.oh-audiobook-waveform { display: inline-flex; align-items: flex-end; gap: 1px; width: 120px; height: 22px; padding: 1px 0; }
+.oh-audiobook-waveform-bar { display: block; flex: 1 1 0; min-width: 1px; background: var(--dsw-alias-state-business-primary); border-radius: 1px; }
+.oh-audiobook-gc-list { max-height: 180px; margin: 4px 0 0; padding-left: 18px; overflow: auto; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.oh-audiobook-gc-list li { word-break: break-all; }

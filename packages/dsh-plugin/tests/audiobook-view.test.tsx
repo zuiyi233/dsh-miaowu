@@ -1,7 +1,15 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AudiobookView, generateConfirmText, parsedSegmentCount } from "../src/client/features/audiobook-feature.js";
-import type { AudiobookAssetView, AudiobookOverview, AudiobookProjectView, AudiobookScriptRecord } from "../src/services/audiobook-contract.js";
+import type {
+  AudiobookAssetView,
+  AudiobookAuditView,
+  AudiobookGcResult,
+  AudiobookOverview,
+  AudiobookProjectView,
+  AudiobookRecoveryReport,
+  AudiobookScriptRecord,
+} from "../src/services/audiobook-contract.js";
 import { CREATIVE_DIRECTORIES, mediaMimeTypeForPath } from "../src/workspace-route.js";
 
 const PROJECT = {
@@ -312,5 +320,136 @@ describe("AudiobookView", () => {
     />);
     expect(html).toContain("缺少封面");
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>完整导出<\/button>/u);
+  });
+
+  it("批量入口只统计未生成且有脚本的章节，并带自动续跑选项", () => {
+    const base = projectView();
+    const chapter = base.chapters[0]!;
+    const view: AudiobookProjectView = {
+      ...base,
+      chapters: [
+        { ...chapter, chapter: "未生成", audioPath: null, jobStatus: null },
+        { ...chapter, chapter: "已生成", jobStatus: "completed" },
+        { ...chapter, chapter: "未指派", audioPath: null, jobStatus: null, unassignedSegments: 1 },
+      ],
+    };
+    const html = renderToStaticMarkup(<AudiobookView {...baseProps} view={view} onBatchGenerate={noop} />);
+
+    expect(html).toContain("未生成且有脚本的章节：1 个");
+    expect(html).toContain("批量生成（1）");
+    expect(html).toContain("重启后自动续跑");
+  });
+
+  it("暂停任务在面板上提供手动恢复入口", () => {
+    const base = projectView();
+    const view: AudiobookProjectView = {
+      ...base,
+      chapters: [{ ...base.chapters[0]!, jobId: "job-1", jobStatus: "paused" }],
+    };
+    const html = renderToStaticMarkup(<AudiobookView {...baseProps} view={view} onResumeChapter={noop} />);
+
+    expect(html).toContain(">恢复</button>");
+  });
+
+  it("审计面板展示汇总与最近记录，不显示密钥", () => {
+    const audit: AudiobookAuditView = {
+      records: [{
+        jobId: "job-1",
+        chapter: "第0001章_开篇",
+        event: "created",
+        model: "tts-1",
+        voice: "alloy",
+        chars: 6,
+        cacheHits: 0,
+        requests: 1,
+        estimatedCost: 0.0001,
+        actualRequests: 0,
+        at: 1_700_000_000_000,
+      }],
+      summary: {
+        records: 1,
+        chars: 6,
+        cacheHits: 0,
+        requests: 1,
+        actualRequests: 0,
+        estimatedCost: 0.0001,
+        lastAt: 1_700_000_000_000,
+        events: { created: 1, completed: 0, failed: 0, paused: 0, recovered: 0 },
+      },
+    };
+    const html = renderToStaticMarkup(<AudiobookView {...baseProps} audit={audit} onLoadAudit={noop} />);
+
+    expect(html).toContain("成本与请求审计");
+    expect(html).toContain("记录 1");
+    expect(html).toContain("实际请求 0");
+    expect(html).toContain("第0001章_开篇");
+    expect(html).toContain("2023-11-14");
+    expect(html).not.toContain("OH_STORY_TTS_API_KEY");
+  });
+
+  it("恢复面板展示暂停、续跑与错误计数", () => {
+    const recovery: AudiobookRecoveryReport = {
+      scanned: 2,
+      paused: [{ jobId: "job-a", chapter: "第0001章_开篇" }],
+      resumed: [{ jobId: "job-b", chapter: "第0002章_转折", status: "completed" }],
+      skipped: [],
+      errors: [],
+    };
+    const html = renderToStaticMarkup(<AudiobookView {...baseProps} recovery={recovery} onRecover={noop} />);
+
+    expect(html).toContain("任务恢复");
+    expect(html).toContain("扫描 2");
+    expect(html).toContain("暂停 1");
+    expect(html).toContain("续跑 1");
+  });
+
+  it("缓存治理面板默认预览，只有候选时才出现确认删除", () => {
+    const gc: AudiobookGcResult = {
+      mode: "preview",
+      includeJobs: false,
+      candidates: [{
+        path: ".oh-story/audiobook/cache/orphan",
+        kind: "cache-without-meta",
+        bytes: 10,
+        reason: "缓存目录缺少 meta.json",
+      }],
+      totals: { files: 1, bytes: 10 },
+      deleted: [],
+      failed: [],
+    };
+    const html = renderToStaticMarkup(<AudiobookView {...baseProps} gc={gc} onGcPreview={noop} onGcConfirm={noop} />);
+
+    expect(html).toContain("缓存治理");
+    expect(html).toContain("预览（未删除）");
+    expect(html).toContain(".oh-story/audiobook/cache/orphan");
+    expect(html).toContain("确认删除（1）");
+  });
+
+  it("提供波形地址时才渲染分段波形入口", () => {
+    const record: AudiobookScriptRecord = {
+      path: "有声剧/长夜行/脚本/第0001章_开篇.json",
+      version: "v9",
+      script: {
+        schemaVersion: 1,
+        chapter: "第0001章_开篇",
+        sourcePath: "正文/第0001章_开篇.md",
+        sourceSha256: "a".repeat(64),
+        segments: [
+          { id: "s-1", kind: "narration", speakerId: "narrator", text: "旁白。", sourceStart: 0, sourceEnd: 3 },
+        ],
+      },
+    };
+    const without = renderToStaticMarkup(<AudiobookView
+      {...baseProps}
+      segments={{ chapter: "第0001章_开篇", record }}
+    />);
+    const withUrl = renderToStaticMarkup(<AudiobookView
+      {...baseProps}
+      segments={{ chapter: "第0001章_开篇", record }}
+      waveformUrl={() => "https://example.test/waveform"}
+    />);
+
+    expect(without).not.toContain(">波形</button>");
+    expect(withUrl).toContain(">波形</button>");
   });
 });
