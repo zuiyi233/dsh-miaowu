@@ -7,6 +7,7 @@ import {
   type AudiobookAssetProviderReceipt,
   type AudiobookManifest,
   type AudiobookManifestFile,
+  type AudiobookManifestTtsReceipt,
   type AudiobookProjectRecord,
 } from "./audiobook-contract.js";
 
@@ -35,6 +36,8 @@ export interface AudiobookReleaseInput {
   readonly cost: AudiobookManifest["cost"];
   readonly licenses?: readonly AudiobookManifest["licenses"][number][];
   readonly providerReceipts?: readonly AudiobookAssetProviderReceipt[];
+  /** TTS 回执（model/voice/chars/requests）；缺省为空数组，不含密钥。 */
+  readonly ttsReceipts?: readonly AudiobookManifestTtsReceipt[];
   readonly checksum?: string;
 }
 
@@ -175,6 +178,7 @@ export async function writeReleaseManifest(
     cast: project.project.cast.map((member) => ({ id: member.id, name: member.name, voice: member.voice })),
     licenses: input.licenses ?? [],
     providerReceipts: input.providerReceipts ?? [],
+    ttsReceipts: input.ttsReceipts ?? [],
     cost: input.cost,
     checksum,
   };

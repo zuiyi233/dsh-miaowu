@@ -2,7 +2,11 @@ import type { FsTarget } from "@deepseek-ai/dsh-fs";
 import { mapFsError, readVersionedFile, WorkspaceHttpError, type WorkspaceRealm } from "../workspace-route.js";
 import type { BinaryFileStore } from "./audiobook-binary.js";
 import { segmentAudioPath, type CachedAudioExtension } from "./audiobook-cache.js";
-import { AUDIOBOOK_CACHE_ROOT, AUDIOBOOK_SCHEMA_VERSION } from "./audiobook-contract.js";
+import {
+  AUDIOBOOK_CACHE_ROOT,
+  AUDIOBOOK_SCHEMA_VERSION,
+  type AudiobookJobWarning,
+} from "./audiobook-contract.js";
 import type { CommandResult, CommandRunner } from "./audiobook-export.js";
 
 /**
@@ -194,4 +198,60 @@ export async function measureAudioDuration(
   const info = await runtime.binary.stat(target);
   if (info === undefined || info.size <= 0) throw new WorkspaceHttpError(409, "音频文件不存在或为空。");
   return await probeDuration(runtime, target);
+}
+
+/** 时长质检区间：实测/预期比值落在 [0.5, 1.8] 视为正常，超出只告警不失败。 */
+export const TTS_DURATION_QC_MIN_RATIO = 0.5;
+export const TTS_DURATION_QC_MAX_RATIO = 1.8;
+/** 预期语速：每 4 个字符约 1 秒（`expectedSeconds = chars / 4`）。 */
+export const TTS_CHARS_PER_SECOND = 4;
+const QC_EPSILON = 1e-9;
+
+/** 预期朗读秒数；字符数为 0（空文本）时返回 0，质检无法判定。 */
+export function expectedSpeechSeconds(chars: number): number {
+  return chars / TTS_CHARS_PER_SECOND;
+}
+
+function roundSeconds(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+/**
+ * TTS 时长质检：按字符数/4 得预期秒数，实测/预期比值在 0.5–1.8（含边界）内
+ * 返回 undefined，否则返回一条 `duration-qc` 告警。空文本或非法时长不做判定，
+ * 由调用方改用 `durationUnavailableWarning` 明确标记不可用。
+ */
+export function durationQcWarning(segmentId: string, chars: number, actualMs: number): AudiobookJobWarning | undefined {
+  const expectedSeconds = expectedSpeechSeconds(chars);
+  if (!Number.isFinite(actualMs) || actualMs < 0 || expectedSeconds <= 0) return undefined;
+  const actualSeconds = actualMs / 1_000;
+  const ratio = actualSeconds / expectedSeconds;
+  if (!Number.isFinite(ratio)) return undefined;
+  if (ratio >= TTS_DURATION_QC_MIN_RATIO - QC_EPSILON && ratio <= TTS_DURATION_QC_MAX_RATIO + QC_EPSILON) return undefined;
+  return {
+    segmentId,
+    code: "duration-qc",
+    message: `实测 ${actualSeconds.toFixed(2)} 秒，与预计 ${expectedSeconds.toFixed(2)} 秒（字符数/4）相差过大。`,
+    expectedSeconds: roundSeconds(expectedSeconds),
+    actualSeconds: roundSeconds(actualSeconds),
+    ratio: roundSeconds(ratio),
+  };
+}
+
+/** ffprobe 不可用或测不出时长时的显式标记；绝不冒充“质检通过”。 */
+export function durationUnavailableWarning(segmentId: string, message: string): AudiobookJobWarning {
+  return { segmentId, code: "duration-unavailable", message, expectedSeconds: null, actualSeconds: null, ratio: null };
+}
+
+/**
+ * 探测 ffprobe 是否可用：`ffprobe -version` 退出码 0 才算可用，超时/启动失败
+ * 一律 false。任务执行前探测一次，避免每段都起一个探测进程。
+ */
+export async function probeFfprobe(runtime: AudiobookDurationRuntime): Promise<boolean> {
+  try {
+    const result = await runtime.runner.run("ffprobe", ["-version"], { timeoutMs: 5_000 });
+    return result.code === 0;
+  } catch {
+    return false;
+  }
 }

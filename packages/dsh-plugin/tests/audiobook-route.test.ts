@@ -13,7 +13,9 @@ import {
 } from "../src/services/audiobook-binary.js";
 import { segmentAudioPath, ttsCacheKey } from "../src/services/audiobook-cache.js";
 import {
+  AUDIOBOOK_AUDIT_FILE,
   AUDIOBOOK_JOB_ROOT,
+  AUDIOBOOK_WAVEFORM_ROOT,
   type AudiobookJob,
   type AudiobookOverview,
   type AudiobookProject,
@@ -140,6 +142,10 @@ function jobDocument(
     chars: 6,
     estimatedCost: 0.00009,
     actualRequests: 0,
+    cacheHits: 0,
+    autoResume: false,
+    warnings: [],
+    recoveryReason: null,
     createdAt: NOW,
     updatedAt: NOW,
     outputPath: null,
@@ -1546,5 +1552,176 @@ describe("POST /oh-story/audiobook/export 完整导出", () => {
     });
     expect(badConfirm.status).toBe(400);
     expect(harness.writes).toHaveLength(0);
+  });
+});
+
+describe("N4-D 批量创建路由", () => {
+  it("chapters 预览零写入，确认后只创建有脚本的章节并串行启动", async () => {
+    const harness = fixture();
+    const preview = await callRoute(harness, "POST", "/oh-story/audiobook/jobs", {
+      path: PROJECT_PATH,
+      chapters: [CHAPTER],
+      dryRun: true,
+    });
+    expect(preview.status).toBe(200);
+    const previewBody = asRecord(preview.json)["preview"];
+    expect(asRecord(previewBody)["total"]).toEqual({ segments: 2, chars: 6, cacheHits: 0, requests: 2, estimatedCost: 0.00009 });
+    expect(harness.writes).toHaveLength(0);
+
+    const started = await callRoute(harness, "POST", "/oh-story/audiobook/jobs", {
+      path: PROJECT_PATH,
+      chapters: [CHAPTER],
+      autoResume: true,
+      confirm: true,
+    });
+    expect(started.status).toBe(202);
+    const jobs = asRecord(started.json)["jobs"];
+    expect(Array.isArray(jobs)).toBe(true);
+    expect((jobs as unknown[]).length).toBe(1);
+    expect(asRecord((jobs as unknown[])[0])["autoResume"]).toBe(true);
+    expect(harness.runCalls).toHaveLength(1);
+    expect(harness.writes.filter((path) => path.startsWith(`${AUDIOBOOK_JOB_ROOT}/`))).toHaveLength(1);
+  });
+
+  it("all:true 跳过缺少脚本的章节；batch 未确认/参数不合法一律 400 且零写入", async () => {
+    const harness = fixture();
+    const started = await callRoute(harness, "POST", "/oh-story/audiobook/jobs", {
+      path: PROJECT_PATH,
+      all: true,
+      confirm: true,
+    });
+    expect(started.status).toBe(202);
+    const skipped = asRecord(started.json)["skipped"] as { readonly chapter: string; readonly reason: string }[];
+    expect(skipped.map((item) => [item.chapter, item.reason])).toEqual([[SECOND_CHAPTER, "missing-script"]]);
+
+    const empty = fixture();
+    const unconfirmed = await callRoute(empty, "POST", "/oh-story/audiobook/jobs", {
+      path: PROJECT_PATH,
+      all: true,
+    });
+    expect(unconfirmed.status).toBe(400);
+    expect(empty.writes).toHaveLength(0);
+
+    const cases: readonly unknown[] = [
+      { path: PROJECT_PATH, chapter: CHAPTER, chapters: [CHAPTER], confirm: true },
+      { path: PROJECT_PATH, chapters: "第0001章", confirm: true },
+      { path: PROJECT_PATH, chapters: ["第9999章_不存在"], confirm: true },
+      { path: PROJECT_PATH, all: "yes", confirm: true },
+      { path: PROJECT_PATH, all: false, confirm: true },
+    ];
+    for (const body of cases) {
+      const bad = await callRoute(empty, "POST", "/oh-story/audiobook/jobs", body);
+      expect(bad.status).toBe(400);
+    }
+    expect(empty.writes).toHaveLength(0);
+  });
+});
+
+describe("N4-D 恢复、审计与治理路由", () => {
+  it("recover 未确认 400；确认后只把残留 running 标成 paused", async () => {
+    const harness = fixture({ seed: { [`${AUDIOBOOK_JOB_ROOT}/${JOB_ID}.json`]: jobDocument(JOB_ID, "running") } });
+    const unconfirmed = await callRoute(harness, "POST", "/oh-story/audiobook/recover", {});
+    expect(unconfirmed.status).toBe(400);
+    expect(harness.writes).toHaveLength(0);
+
+    const result = await callRoute(harness, "POST", "/oh-story/audiobook/recover", { confirm: true });
+    expect(result.status).toBe(200);
+    const report = asRecord(asRecord(result.json)["report"]);
+    expect((report["paused"] as unknown[]).length).toBe(1);
+    expect((report["resumed"] as unknown[]).length).toBe(0);
+    const job = asRecord(asRecord((await callRoute(harness, "GET", `/oh-story/audiobook/jobs/${JOB_ID}`)).json)["job"]);
+    expect(job["status"]).toBe("paused");
+  });
+
+  it("GET /audit 返回最近记录与汇总，limit 非法 400", async () => {
+    const record = (jobId: string, at: number): string => JSON.stringify({
+      jobId, chapter: CHAPTER, event: "created", model: "tts-1", voice: "alloy",
+      chars: 6, cacheHits: 0, requests: 2, estimatedCost: 0.00009, actualRequests: 0, at,
+    });
+    const harness = fixture({
+      seed: { [AUDIOBOOK_AUDIT_FILE]: `${record("job-a", NOW - 1)}\n${record("job-b", NOW)}\n${"{broken"}\n` },
+    });
+
+    const result = await callRoute(harness, "GET", "/oh-story/audiobook/audit?limit=1");
+    expect(result.status).toBe(200);
+    const view = asRecord(result.json);
+    expect((view["records"] as unknown[]).length).toBe(1);
+    expect(asRecord((view["records"] as unknown[])[0])["jobId"]).toBe("job-b");
+    expect(asRecord(view["summary"])["records"]).toBe(2);
+    expect(harness.writes).toHaveLength(0);
+
+    for (const query of ["limit=0", "limit=201", "limit=abc"]) {
+      const bad = await callRoute(harness, "GET", `/oh-story/audiobook/audit?${query}`);
+      expect(bad.status).toBe(400);
+    }
+  });
+
+  it("gc 默认预览零删除，confirm 才删；confirm 非布尔 400", async () => {
+    const key = "f".repeat(64);
+    const orphan = `.oh-story/audiobook/cache/${key}/audio.mp3`;
+    const binary = memoryBinaryFileStore();
+    binary.files.set(orphan, new Uint8Array([1, 2]));
+    const harness = fixture({ seed: { [orphan]: "xx" }, binary });
+
+    const preview = await callRoute(harness, "POST", "/oh-story/audiobook/gc", {});
+    expect(preview.status).toBe(200);
+    const previewResult = asRecord(asRecord(preview.json)["gc"]);
+    expect((previewResult["candidates"] as unknown[]).length).toBe(1);
+    expect(previewResult["mode"]).toBe("preview");
+    expect(binary.files.has(orphan)).toBe(true);
+    expect(harness.writes).toHaveLength(0);
+
+    const bad = await callRoute(harness, "POST", "/oh-story/audiobook/gc", { confirm: "yes" });
+    expect(bad.status).toBe(400);
+
+    const confirmed = await callRoute(harness, "POST", "/oh-story/audiobook/gc", { confirm: true });
+    expect(confirmed.status).toBe(200);
+    expect(binary.files.has(orphan)).toBe(false);
+  });
+});
+
+describe("N4-D 波形路由", () => {
+  const waveformJob = (): string => jobDocument(JOB_ID, "completed");
+
+  it("缺 segment 400、未知 segment 404、ffmpeg 不可用 503", async () => {
+    const harness = fixture({ seed: { [`${AUDIOBOOK_JOB_ROOT}/${JOB_ID}.json`]: waveformJob() } });
+    const missing = await callRoute(harness, "GET", `/oh-story/audiobook/jobs/${JOB_ID}/waveform`);
+    expect(missing.status).toBe(400);
+
+    const unknown = await callRoute(harness, "GET", `/oh-story/audiobook/jobs/${JOB_ID}/waveform?segment=nope`);
+    expect(unknown.status).toBe(404);
+
+    const noFfmpeg = fixture({
+      seed: { [`${AUDIOBOOK_JOB_ROOT}/${JOB_ID}.json`]: waveformJob() },
+      run: () => ({ code: 1, stdout: "", stderr: "missing" }),
+    });
+    const unavailable = await callRoute(noFfmpeg, "GET", `/oh-story/audiobook/jobs/${JOB_ID}/waveform?segment=s-1`);
+    expect(unavailable.status).toBe(503);
+  });
+
+  it("ffmpeg 可用时返回峰值并写内容寻址波形缓存", async () => {
+    const binary = memoryBinaryFileStore();
+    const key = cacheKeyFor("你好。");
+    binary.files.set(segmentAudioPath(key, "mp3"), new Uint8Array([1, 2]));
+    const pcm = new Uint8Array(8);
+    new DataView(pcm.buffer).setInt16(0, 32_000, true);
+    new DataView(pcm.buffer).setInt16(2, -32_000, true);
+    const harness = fixture({
+      seed: { [`${AUDIOBOOK_JOB_ROOT}/${JOB_ID}.json`]: waveformJob() },
+      binary,
+      run: (command, args) => {
+        if (args.includes("-version")) return { code: 0, stdout: "", stderr: "" };
+        binary.files.set(String(args.at(-1)), pcm);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+
+    const result = await callRoute(harness, "GET", `/oh-story/audiobook/jobs/${JOB_ID}/waveform?segment=s-1&buckets=2`);
+
+    expect(result.status).toBe(200);
+    const waveform = asRecord(asRecord(result.json)["waveform"]);
+    expect(waveform["segmentId"]).toBe("s-1");
+    expect(waveform["peaks"]).toHaveLength(2);
+    expect(harness.writes).toContain(`${AUDIOBOOK_WAVEFORM_ROOT}/${key}.json`);
   });
 });

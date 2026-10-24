@@ -7,6 +7,7 @@ import type {
   AudiobookAssetGenerationResponse,
   AudiobookAssetKind,
   AudiobookAssetView,
+  AudiobookAuditView,
   AudiobookCastMember,
   AudiobookChapterSummary,
   AudiobookCostEstimate,
@@ -14,15 +15,18 @@ import type {
   AudiobookExportFormats,
   AudiobookExportFullResult,
   AudiobookExportPreflight,
+  AudiobookGcResult,
   AudiobookJob,
   AudiobookJobStatus,
   AudiobookOverview,
   AudiobookProjectRecord,
   AudiobookProjectView,
+  AudiobookRecoveryReport,
   AudiobookScriptParseResponse,
   AudiobookScriptRecord,
   AudiobookScriptViewResponse,
   AudiobookSegment,
+  AudiobookWaveform,
 } from "../../services/audiobook-contract.js";
 import { endpoint } from "../workbench-ui.js";
 import { registerWorkbenchFeature, type WorkbenchFeatureProps } from "./registry.js";
@@ -267,11 +271,31 @@ interface SegmentEditorProps {
   readonly busy: boolean;
   readonly onClose?: (() => void) | undefined;
   readonly onSave?: ((chapter: string, assignments: readonly AudiobookAssignment[]) => void) | undefined;
+  /** 返回该片段的波形只读地址；缺省或返回 undefined 时不显示波形入口。 */
+  readonly waveformUrl?: ((segmentId: string) => string | undefined) | undefined;
+}
+
+interface WaveformState {
+  readonly status: "loading" | "ok" | "error";
+  readonly peaks?: readonly number[];
+  readonly error?: string;
+}
+
+/** 紧凑波形条：高度取峰值百分比，容器固定高度，失败/加载态直接显示文本。 */
+function WaveformBars({ peaks }: { readonly peaks: readonly number[] }): JSX.Element {
+  return <span className="oh-audiobook-waveform" role="img" aria-label="片段波形">
+    {peaks.map((peak, index) => <i
+      key={String(index)}
+      className="oh-audiobook-waveform-bar"
+      style={{ height: `${String(Math.max(4, Math.round(peak * 100)))}%` }}
+    />)}
+  </span>;
 }
 
 /** 章节分段指派：只把改动过的 segmentId 发给服务端，未指派段保持可见并阻止生成。 */
-function SegmentEditor({ view, cast, busy, onClose, onSave }: SegmentEditorProps): JSX.Element {
+function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: SegmentEditorProps): JSX.Element {
   const [edits, setEdits] = useState<ReadonlyMap<string, string>>(new Map());
+  const [waveforms, setWaveforms] = useState<ReadonlyMap<string, WaveformState>>(new Map());
   const castIds = new Set(cast.map((member) => member.id));
   const assignments = view.record.script.segments
     .filter((segment) => edits.has(segment.id) && edits.get(segment.id) !== segment.speakerId)
@@ -286,14 +310,38 @@ function SegmentEditor({ view, cast, busy, onClose, onSave }: SegmentEditorProps
     next.set(segmentId, speakerId);
     setEdits(next);
   };
+  const setWaveform = (segmentId: string, state: WaveformState): void => {
+    const next = new Map(waveforms);
+    next.set(segmentId, state);
+    setWaveforms(next);
+  };
+  /** 波形按需加载：点了才请求，失败把错误挂在该段行里，不静默。 */
+  const loadWaveform = (segmentId: string): void => {
+    if (waveformUrl === undefined || waveforms.get(segmentId)?.status === "loading") return;
+    const url = waveformUrl(segmentId);
+    if (url === undefined) return;
+    setWaveform(segmentId, { status: "loading" });
+    void fetch(url)
+      .then(async (response) => {
+        const payload = await jsonOrThrow<{ readonly waveform: AudiobookWaveform }>(response);
+        setWaveform(segmentId, { status: "ok", peaks: payload.waveform.peaks });
+      })
+      .catch((reason: unknown) => {
+        setWaveform(segmentId, {
+          status: "error",
+          error: reason instanceof Error ? reason.message : "波形加载失败。",
+        });
+      });
+  };
   return <Group label="有声剧分段" title={`分段指派 · ${view.chapter}`}>
     <table className="oh-audiobook-table oh-audiobook-segments">
-      <thead><tr><th>类型</th><th>文本</th><th>说话人</th></tr></thead>
+      <thead><tr><th>类型</th><th>文本</th><th>说话人</th>{waveformUrl === undefined ? null : <th>波形</th>}</tr></thead>
       <tbody>
         {view.record.script.segments.map((segment) => {
           const speaker = effectiveSpeaker(segment);
           const missing = speaker !== "unknown" && !castIds.has(speaker);
           const unassignedRow = segment.kind === "dialogue" && (speaker === "unknown" || missing);
+          const waveform = waveforms.get(segment.id);
           return <tr key={segment.id} data-unassigned={unassignedRow ? "" : undefined}>
             <td>{segment.kind === "narration" ? "旁白" : "对白"}</td>
             <td className="oh-audiobook-segment-text" title={segment.text}>{segment.text}</td>
@@ -311,6 +359,15 @@ function SegmentEditor({ view, cast, busy, onClose, onSave }: SegmentEditorProps
                   {member.name}{member.kind === "narrator" ? "（旁白）" : ""}
                 </option>)}
               </select>}</td>
+            {waveformUrl === undefined ? null : <td>
+              {waveform?.status === "loading"
+                ? <span className="oh-diag-meta">加载中…</span>
+                : waveform?.status === "error"
+                  ? <span className="oh-diag-error" role="alert">{waveform.error}</span>
+                  : waveform?.status === "ok" && waveform.peaks !== undefined
+                    ? <WaveformBars peaks={waveform.peaks} />
+                    : <Action text="波形" disabled={busy} onClick={() => { loadWaveform(segment.id); }} />}
+            </td>}
           </tr>;
         })}
       </tbody>
@@ -521,6 +578,20 @@ export interface AudiobookViewProps {
   readonly onGenerateAssets?: ((input: AssetGenerateInput) => void) | undefined;
   readonly onPreviewExport?: ((formats: AudiobookExportFormats) => void) | undefined;
   readonly onExportAll?: ((formats: AudiobookExportFormats) => void) | undefined;
+  /** N4-D 批量创建：章节清单由面板按“全部/未生成”生成，确认由容器执行。 */
+  readonly onBatchGenerate?: ((chapters: readonly string[], autoResume: boolean) => void) | undefined;
+  /** N4-D 运维：审计摘要、恢复中断任务、孤儿 GC。 */
+  readonly audit?: AudiobookAuditView | undefined;
+  readonly auditError?: string | undefined;
+  readonly gc?: AudiobookGcResult | undefined;
+  readonly gcError?: string | undefined;
+  readonly recovery?: AudiobookRecoveryReport | undefined;
+  readonly onLoadAudit?: (() => void) | undefined;
+  readonly onRecover?: (() => void) | undefined;
+  readonly onGcPreview?: ((includeJobs: boolean) => void) | undefined;
+  readonly onGcConfirm?: ((includeJobs: boolean) => void) | undefined;
+  /** 分段波形懒加载地址；省略时不渲染波形列。 */
+  readonly waveformUrl?: ((segmentId: string) => string | undefined) | undefined;
 }
 
 /** 纯展示组件：只吃 props，可在 SSR/测试里直接渲染。 */

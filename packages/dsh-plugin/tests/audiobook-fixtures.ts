@@ -1,4 +1,4 @@
-import { FsError, type FileSystem, type FsDirEntry, type FsInfo, type FsTarget, type FsVersion, type FsWriteIntent, type FsWriteOutcome } from "@deepseek-ai/dsh-fs";
+import { FsError, type FileSystem, type FsDirEntry, type FsInfo, type FsPathInfo, type FsTarget, type FsVersion, type FsWriteIntent, type FsWriteOutcome } from "@deepseek-ai/dsh-fs";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 
 /**
@@ -31,8 +31,17 @@ export interface MemoryWrite {
 
 type MemoryFs = Pick<
   FileSystem,
-  "resolve" | "contains" | "stat" | "listDir" | "readBytes" | "writeText" | "processPath"
+  "resolve" | "contains" | "stat" | "lstat" | "listDir" | "readBytes" | "writeText" | "processPath"
 >;
+
+export interface MemoryRealmOptions {
+  /**
+   * 按工作区相对路径声明符号链接。内存 fs 无法真的把链接指向工作区外，这里只
+   * 用于验证调用方“看到符号链接就拒绝”：`lstat` 返回 `symlink`，`stat` 视为不存在，
+   * 父目录枚举里以 `other` 条目出现。
+   */
+  readonly symlinks?: readonly string[];
+}
 
 export interface MemoryRealm {
   readonly realm: WorkspaceRealm;
@@ -51,8 +60,9 @@ export const CHAPTERS: Record<string, string> = {
   "正文/第0002章_回声.md": "第二章。\n",
 };
 
-export function memoryRealm(seed: Record<string, string> = {}): MemoryRealm {
+export function memoryRealm(seed: Record<string, string> = {}, options: MemoryRealmOptions = {}): MemoryRealm {
   const files = new Map<string, { content: string; version: string }>();
+  const symlinks = new Set(options.symlinks ?? []);
   const writes: string[] = [];
   const writeCalls: MemoryWrite[] = [];
   const policyRequests: { session?: unknown }[] = [];
@@ -70,6 +80,10 @@ export function memoryRealm(seed: Record<string, string> = {}): MemoryRealm {
     if (file !== undefined) return { type: "file", version: file.version as FsVersion, size: Buffer.byteLength(file.content) };
     const prefix = path === "" ? "" : `${path}/`;
     for (const key of files.keys()) if (key.startsWith(prefix)) return { type: "directory", version: "dir" as FsVersion };
+    // 只有符号链接的中间目录也要能被 stat 成目录，否则树扫描根本看不到链接。
+    if (path !== "" && [...symlinks].some((link) => link.startsWith(prefix))) {
+      return { type: "directory", version: "dir" as FsVersion };
+    }
     return undefined;
   };
   const fs = {
@@ -82,6 +96,15 @@ export function memoryRealm(seed: Record<string, string> = {}): MemoryRealm {
       || child.displayPath === parent.displayPath
       || child.displayPath.startsWith(`${parent.displayPath}/`),
     stat: async (target: FsTarget): Promise<FsInfo | undefined> => info(target.displayPath),
+    lstat: async (path: string): Promise<FsPathInfo | undefined> => {
+      const normalized = path.replace(/^\/+/u, "");
+      if (symlinks.has(normalized)) return { type: "symlink", version: "link" as FsVersion };
+      const found = info(normalized);
+      if (found === undefined) return undefined;
+      return found.size === undefined
+        ? { type: found.type, version: found.version }
+        : { type: found.type, version: found.version, size: found.size };
+    },
     listDir: async (target: FsTarget): Promise<FsDirEntry[]> => {
       const prefix = target.displayPath === "" ? "" : `${target.displayPath}/`;
       const dirs = new Set<string>();
@@ -93,9 +116,19 @@ export function memoryRealm(seed: Record<string, string> = {}): MemoryRealm {
         if (slash < 0) names.add(rest);
         else dirs.add(rest.slice(0, slash));
       }
+      for (const link of symlinks) {
+        if (!link.startsWith(prefix)) continue;
+        const rest = link.slice(prefix.length);
+        if (rest === "") continue;
+        const slash = rest.indexOf("/");
+        if (slash >= 0) dirs.add(rest.slice(0, slash));
+      }
       return [
         ...[...dirs].map((name) => ({ name, type: "directory" as const, target: { targetKey: `${prefix}${name}` as FsTarget["targetKey"], displayPath: `${prefix}${name}` } })),
         ...[...names].map((name) => ({ name, type: "file" as const, target: { targetKey: `${prefix}${name}` as FsTarget["targetKey"], displayPath: `${prefix}${name}` } })),
+        ...[...symlinks]
+          .filter((link) => link.startsWith(prefix) && !link.slice(prefix.length).includes("/") && !names.has(link.slice(prefix.length)))
+          .map((link) => ({ name: link.slice(prefix.length), type: "other" as const, target: { targetKey: link as FsTarget["targetKey"], displayPath: link } })),
       ];
     },
     readBytes: async (target: FsTarget): Promise<Uint8Array> => {

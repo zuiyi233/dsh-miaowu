@@ -9,7 +9,7 @@ import {
   type WorkspaceRealm,
   type WorkspaceRouteOptions,
 } from "../workspace-route.js";
-import { resolveCast, unassignedSegmentsIn } from "./audiobook-cast.js";
+import { resolveCast, requiredSegmentVoice, unassignedSegmentsIn } from "./audiobook-cast.js";
 import {
   COMFYUI_ASSET_PROVIDER_ID,
   LocalAssetProvider,
@@ -26,6 +26,9 @@ import {
   saveAssetAuthorizations,
 } from "./audiobook-assets.js";
 import { hostBinaryFileStore } from "./audiobook-binary.js";
+import { AUDIOBOOK_AUDIT_MAX_LIMIT, readAudiobookAudit } from "./audiobook-audit.js";
+import { ttsCacheKey } from "./audiobook-cache.js";
+import { gcAudiobookFiles } from "./audiobook-gc.js";
 import {
   AUDIOBOOK_ACTIVE_JOB_STATUSES,
   AUDIOBOOK_CACHE_ROOT,
@@ -38,8 +41,12 @@ import {
   type AudiobookAssetProviderReceipt,
   type AudiobookAssetProviderSummary,
   type AudiobookAssignment,
+  type AudiobookAuditView,
+  type AudiobookBatchCreateResult,
+  type AudiobookBatchPreview,
   type AudiobookChapterSummary,
   type AudiobookExportFormats,
+  type AudiobookGcResult,
   type AudiobookJob,
   type AudiobookOverview,
   type AudiobookPreflight,
@@ -47,6 +54,7 @@ import {
   type AudiobookProjectRecord,
   type AudiobookProjectSummary,
   type AudiobookProjectView,
+  type AudiobookRecoveryReport,
 } from "./audiobook-contract.js";
 import {
   chapterAudioPathFor,
@@ -60,11 +68,14 @@ import {
 import {
   cancelAudiobookJob,
   createChapterJob,
+  createChapterJobs,
   isAudiobookJobInFlight,
   listAudiobookJobs,
   loadAudiobookJob,
   markAudiobookJobFailed,
+  planChapterBatch,
   planChapterJob,
+  recoverAudiobookJobs,
   runChapterJob,
   type AudiobookJobRuntime,
 } from "./audiobook-jobs.js";
@@ -79,6 +90,7 @@ import {
 import { registerWorkspaceExtension } from "./registry.js";
 import { assignChapterSpeakers, loadChapterScript, parseChapterScript, scriptPathFor, assertScriptSourceFresh } from "./audiobook-script.js";
 import { OpenAiCompatibleTtsClient } from "./audiobook-tts.js";
+import { segmentWaveform, waveformBuckets } from "./audiobook-waveform.js";
 
 /**
  * 有声剧宿主路由。
@@ -98,7 +110,7 @@ const TTS_KEY_ENV = "OH_STORY_TTS_API_KEY";
 const TTS_BASE_URL_ENV = "OH_STORY_TTS_BASE_URL";
 const TTS_MODEL_ENV = "OH_STORY_TTS_MODEL";
 const SECRET_KEY_PATTERN = /api.?key|authorization|token|secret/iu;
-const JOB_ROUTE = /^\/oh-story\/audiobook\/jobs\/([^/]+)(?:\/(cancel|run))?$/u;
+const JOB_ROUTE = /^\/oh-story\/audiobook\/jobs\/([^/]+)(?:\/(cancel|run|waveform))?$/u;
 const SOURCE_EXTENSION = ".md";
 
 export interface AudiobookRuntime extends AudiobookJobRuntime {
@@ -444,6 +456,51 @@ function optionalBoolean(body: Readonly<Record<string, unknown>>, key: string): 
   return raw;
 }
 
+/** 审计条数：1–200 的整数，省略默认 50；越界/非整数 400。 */
+function auditLimitOf(url: URL): number {
+  const raw = url.searchParams.get("limit");
+  if (raw === null) return 50;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > AUDIOBOOK_AUDIT_MAX_LIMIT) {
+    throw new WorkspaceHttpError(400, `limit 必须是 1–${String(AUDIOBOOK_AUDIT_MAX_LIMIT)} 的整数。`);
+  }
+  return value;
+}
+
+/** 波形桶数：1–512 的整数，省略交给纯函数默认值。 */
+function waveformBucketsOf(url: URL): number | undefined {
+  const raw = url.searchParams.get("buckets");
+  if (raw === null) return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 512) {
+    throw new WorkspaceHttpError(400, "buckets 必须是 1–512 的整数。");
+  }
+  return waveformBuckets(value);
+}
+
+/**
+ * 批量任务按创建顺序串行执行：一次批量 200 章全部并发会打爆 TTS 端点，串行
+ * 还能让单章失败只影响自己。错误只写日志，已返回的 202 不因异步失败改成 5xx。
+ */
+function launchJobs(
+  context: Context,
+  realm: WorkspaceRealm,
+  jobIds: readonly string[],
+  runtime: AudiobookRuntime,
+  deps: AudiobookRouteDeps,
+): void {
+  const run = deps.runJob ?? ((targetRealm, id, targetRuntime) => runChapterJob(targetRealm, id, targetRuntime));
+  void (async (): Promise<void> => {
+    for (const jobId of jobIds) {
+      try {
+        await run(realm, jobId, runtime);
+      } catch (error) {
+        context.logger("oh-story").error(`audiobook job ${jobId} failed`, error);
+      }
+    }
+  })();
+}
+
 function providerSummary(provider: AudioAssetProvider): AudiobookAssetProviderSummary {
   return { id: provider.id, label: provider.label, configured: provider.configured };
 }
@@ -624,10 +681,49 @@ export async function handleAudiobookRequest(
     if (url.pathname === AUDIOBOOK_ROUTES.jobs && method === "POST") {
       const body = await jsonBody(request, BODY_LIMIT);
       assertNoSecretKeys(body, "body");
-      const chapter = requiredString(body, "chapter");
+      const path = requiredString(body, "path");
       const realm = await workspaceRealm(context, url);
       const runtime = runtimeOf(realm, deps);
-      const record = await loadAudiobookProject(realm, requiredString(body, "path"));
+      const record = await loadAudiobookProject(realm, path);
+      const batchChapters = body["chapters"];
+      const all = optionalBoolean(body, "all");
+      if (body["chapter"] !== undefined && (batchChapters !== undefined || all !== undefined)) {
+        throw new WorkspaceHttpError(400, "chapter 不能与 chapters/all 同时出现。");
+      }
+      if (batchChapters !== undefined || all !== undefined) {
+        if (batchChapters !== undefined && all !== undefined) {
+          throw new WorkspaceHttpError(400, "chapters 与 all 只能二选一。");
+        }
+        const available = record.project.source.chapters.map((sourcePath) => chapterNameOf(sourcePath));
+        let chapters: readonly string[];
+        if (all === true) {
+          chapters = available;
+        } else {
+          const selected = chapterSelection(batchChapters) ?? [];
+          if (selected.length === 0) throw new WorkspaceHttpError(400, "chapters 必须是非空的章节名数组（或使用 all: true）。");
+          selected.forEach((chapter, index) => {
+            if (!available.includes(chapter)) {
+              throw new WorkspaceHttpError(400, `chapters[${String(index)}] 不是该项目里的章节：${chapter}。`);
+            }
+          });
+          chapters = selected;
+        }
+        const autoResume = optionalBoolean(body, "autoResume") ?? false;
+        if (optionalBoolean(body, "dryRun") === true) {
+          const preview: AudiobookBatchPreview = await planChapterBatch(realm, record, chapters, runtime);
+          send(response, 200, { preview });
+          return true;
+        }
+        if (body["confirm"] !== true) {
+          throw new WorkspaceHttpError(400, "批量创建会调用 TTS 服务并产生费用，需要显式确认（confirm: true）。");
+        }
+        const created: AudiobookBatchCreateResult = await createChapterJobs(realm, record, chapters, runtime, { autoResume });
+        launchJobs(context, realm, created.jobs.map((job) => job.id), runtime, deps);
+        send(response, 202, { jobs: created.jobs, skipped: created.skipped });
+        return true;
+      }
+
+      const chapter = requiredString(body, "chapter");
       const scriptRecord = await loadChapterScript(realm, record.path, chapter);
       if (scriptRecord === undefined) throw new WorkspaceHttpError(409, "章节脚本不存在，请先生成脚本。");
       // 预估与实际生成都基于脚本里的 sha256：源文件在解析后改过就要求先重新解析。
@@ -640,8 +736,9 @@ export async function handleAudiobookRequest(
       if (body["confirm"] !== true) {
         throw new WorkspaceHttpError(400, "启动任务会调用 TTS 服务并产生费用，需要显式确认（confirm: true）。");
       }
-      const created = await createChapterJob(realm, record, chapter, runtime);
-      launchJob(context, realm, created.job.id, runtime, deps);
+      const autoResume = optionalBoolean(body, "autoResume") ?? false;
+      const created = await createChapterJob(realm, record, chapter, runtime, { autoResume });
+      launchJobs(context, realm, [created.job.id], runtime, deps);
       send(response, 202, { job: created.job, estimate });
       return true;
     }
@@ -658,6 +755,39 @@ export async function handleAudiobookRequest(
         const realm = await workspaceRealm(context, url);
         cancelAudiobookJob(jobId);
         send(response, 200, { job: (await loadAudiobookJob(realm, jobId)).job });
+        return true;
+      }
+      if (action === "waveform" && method === "GET") {
+        const segmentId = url.searchParams.get("segment")?.trim() ?? "";
+        if (segmentId === "") throw new WorkspaceHttpError(400, "缺少片段 ID（segment）。");
+        const buckets = waveformBucketsOf(url);
+        const realm = await workspaceRealm(context, url);
+        const runtime = runtimeOf(realm, deps);
+        const loaded = await loadAudiobookJob(realm, jobId);
+        const projectRecord = await loadAudiobookProject(realm, loaded.job.projectPath);
+        const scriptRecord = await loadChapterScript(realm, projectRecord.path, loaded.job.chapter);
+        if (scriptRecord === undefined) throw new WorkspaceHttpError(404, "章节脚本不存在，无法生成波形。");
+        const segment = scriptRecord.script.segments.find((candidate) => candidate.id === segmentId);
+        if (segment === undefined) throw new WorkspaceHttpError(404, "章节脚本里没有该片段。");
+        if (!await probeTool(runtime.runner, "ffmpeg")) {
+          throw new WorkspaceHttpError(503, "本机缺少 ffmpeg，无法生成波形。");
+        }
+        const cast = resolveCast(projectRecord.project);
+        const cacheKey = ttsCacheKey({
+          baseUrl: projectRecord.project.tts.baseUrl,
+          model: projectRecord.project.tts.model,
+          voice: requiredSegmentVoice(cast, segment),
+          speed: projectRecord.project.tts.speed,
+          responseFormat: projectRecord.project.tts.responseFormat,
+          text: segment.text,
+        });
+        const waveform = await segmentWaveform(realm, runtime, {
+          cacheKey,
+          extension: projectRecord.project.tts.responseFormat,
+          segmentId,
+          ...(buckets === undefined ? {} : { buckets }),
+        });
+        send(response, 200, { waveform });
         return true;
       }
       if (action === "run" && method === "POST") {
@@ -706,6 +836,37 @@ export async function handleAudiobookRequest(
         send(response, 202, { job: loaded.job });
         return true;
       }
+    }
+
+    if (url.pathname === AUDIOBOOK_ROUTES.recover && method === "POST") {
+      const body = await jsonBody(request, BODY_LIMIT);
+      assertNoSecretKeys(body, "body");
+      if (body["confirm"] !== true) {
+        throw new WorkspaceHttpError(400, "恢复中断任务会继续调用 TTS 服务并产生费用，需要显式确认（confirm: true）。");
+      }
+      const realm = await workspaceRealm(context, url);
+      const report: AudiobookRecoveryReport = await recoverAudiobookJobs(realm, runtimeOf(realm, deps));
+      send(response, 200, { report });
+      return true;
+    }
+
+    if (url.pathname === AUDIOBOOK_ROUTES.audit && method === "GET") {
+      const realm = await workspaceRealm(context, url);
+      const view: AudiobookAuditView = await readAudiobookAudit(realm, auditLimitOf(url));
+      send(response, 200, view);
+      return true;
+    }
+
+    if (url.pathname === AUDIOBOOK_ROUTES.gc && method === "POST") {
+      const body = await jsonBody(request, BODY_LIMIT);
+      assertNoSecretKeys(body, "body");
+      const confirm = optionalBoolean(body, "confirm") === true;
+      const includeJobs = optionalBoolean(body, "includeJobs") === true;
+      const realm = await workspaceRealm(context, url);
+      const runtime = runtimeOf(realm, deps);
+      const result: AudiobookGcResult = await gcAudiobookFiles(realm, runtime, { confirm, includeJobs });
+      send(response, 200, { gc: result });
+      return true;
     }
 
     if (url.pathname === AUDIOBOOK_ROUTES.assets) {

@@ -28,10 +28,17 @@ export interface BinaryFileStore {
   rename(from: FsTarget, to: FsTarget): Promise<void>;
   /** 删除目标；目标缺失不算错误。 */
   remove(target: FsTarget): Promise<void>;
+  /** 递归删除目录（含内容）；目标缺失不算错误，符号链接只删链接本身。 */
+  removeTree?(target: FsTarget): Promise<void>;
   /** 目标内容的 sha256 十六进制；目标缺失或不是普通文件时返回 undefined。 */
   hash(target: FsTarget): Promise<string | undefined>;
   /** 复制字节到目标；目标父目录不存在时自动创建。 */
   copy(from: FsTarget, to: FsTarget): Promise<void>;
+  /**
+   * 目标的修改时间（毫秒）；目标缺失或后端不支持时返回 undefined。孤儿治理用它
+   * 判断暂存目录是否超龄，拿不到时间就保守跳过，不按“看起来旧”猜。
+   */
+  mtimeMs?(target: FsTarget): Promise<number | undefined>;
 }
 
 /** 宿主文件系统实现：路径来自当前 realm 的执行世界。 */
@@ -61,6 +68,9 @@ export function hostBinaryFileStore(realm: WorkspaceRealm): BinaryFileStore {
     remove: async (target) => {
       await rm(realm.fs.processPath(target), { force: true });
     },
+    removeTree: async (target) => {
+      await rm(realm.fs.processPath(target), { force: true, recursive: true });
+    },
     hash: async (target) => {
       const path = realm.fs.processPath(target);
       const info = await stat(path).catch(() => undefined);
@@ -72,6 +82,10 @@ export function hostBinaryFileStore(realm: WorkspaceRealm): BinaryFileStore {
     copy: async (from, to) => {
       await mkdir(dirname(realm.fs.processPath(to)), { recursive: true });
       await copyFile(realm.fs.processPath(from), realm.fs.processPath(to));
+    },
+    mtimeMs: async (target) => {
+      const info = await stat(realm.fs.processPath(target)).catch(() => undefined);
+      return info === undefined ? undefined : info.mtimeMs;
     },
   };
 }
@@ -109,6 +123,13 @@ export function memoryBinaryFileStore(): MemoryBinaryFileStore {
     },
     remove: (target) => {
       files.delete(target.displayPath);
+      return Promise.resolve();
+    },
+    removeTree: (target) => {
+      const prefix = target.displayPath === "" ? "" : `${target.displayPath}/`;
+      for (const key of [...files.keys()]) {
+        if (key === target.displayPath || key.startsWith(prefix)) files.delete(key);
+      }
       return Promise.resolve();
     },
     hash: (target) => {

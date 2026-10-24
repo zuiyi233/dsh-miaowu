@@ -23,6 +23,7 @@ import {
   type AudiobookManifestChapter,
   type AudiobookManifestFile,
   type AudiobookManifestLicense,
+  type AudiobookManifestTtsReceipt,
   type AudiobookProject,
   type AudiobookProjectRecord,
   type AudiobookScript,
@@ -43,6 +44,7 @@ import {
   type MixCue,
 } from "./audiobook-mix.js";
 import { releaseDirectoryFor, writeReleaseManifest } from "./audiobook-package.js";
+import { listAudiobookJobs } from "./audiobook-jobs.js";
 import { assertScriptSourceFresh, loadChapterScript } from "./audiobook-script.js";
 import { buildSubtitleCues, formatLrc, formatSrt, subtitlePathsFor } from "./audiobook-subtitles.js";
 import { buildTimeline, cueWindow } from "./audiobook-timeline.js";
@@ -444,6 +446,8 @@ interface ExportInspection {
   readonly assets: AudiobookAssetView;
   readonly authorization: AudiobookAuthorizationRecord | undefined;
   readonly chars: number;
+  /** 按音色汇总的 TTS 回执：model/voice/chars/requests，不含密钥与端点。 */
+  readonly ttsReceipts: readonly AudiobookManifestTtsReceipt[];
 }
 
 interface ChapterStage {
@@ -604,6 +608,7 @@ async function inspectExport(
   const cast = resolveCast(project);
   const scripts = new Map<string, AudiobookScript>();
   const assignable = new Set<string>();
+  const receiptMap = new Map<string, AudiobookManifestTtsReceipt>();
   let chars = 0;
 
   for (const name of ordered) {
@@ -646,6 +651,16 @@ async function inspectExport(
       assignable.add(name);
       // 成本只统计可导出（新鲜且可指派）的脚本，坏脚本不计入预览费用。
       chars += loaded.script.segments.reduce((sum, segment) => sum + segment.text.length, 0);
+      // TTS 回执按音色汇总：一段对应一次（历史）合成请求，不含密钥与端点。
+      for (const segment of loaded.script.segments) {
+        const voice = requiredSegmentVoice(cast, segment);
+        const current = receiptMap.get(voice) ?? { model: project.tts.model, voice, chars: 0, requests: 0 };
+        receiptMap.set(voice, {
+          ...current,
+          chars: current.chars + segment.text.length,
+          requests: current.requests + 1,
+        });
+      }
     } catch (error) {
       if (error instanceof WorkspaceHttpError && error.status === 409) {
         issues.push({ code: "unassigned", message: error.message, path: loaded.path });
@@ -729,13 +744,34 @@ async function inspectExport(
     }
   }
 
-  return { issues, selected: ordered, scripts, assets, authorization, chars };
+  const ttsReceipts = [...receiptMap.values()].sort((left, right) =>
+    left.voice.localeCompare(right.voice, "zh-Hans-CN"));
+  return { issues, selected: ordered, scripts, assets, authorization, chars, ttsReceipts };
+}
+
+/**
+ * 导出成本：字符数取本次选中章节的脚本总量；请求数与预估费用按任务文件累计
+ * （每个章节任务的 `actualRequests` 是真实发出的 TTS 请求数，`estimatedCost`
+ * 是创建时按未命中字符算的费用）。没有任务文件时请求与费用为 0，不伪造历史。
+ */
+async function accumulatedExportCost(
+  realm: WorkspaceRealm,
+  record: AudiobookProjectRecord,
+  selected: readonly string[],
+  chars: number,
+): Promise<{ chars: number; requests: number; estimatedCost: number }> {
+  const selectedSet = new Set(selected);
+  const jobs = (await listAudiobookJobs(realm)).filter((job) =>
+    job.projectPath === record.path && selectedSet.has(job.chapter));
+  const requests = jobs.reduce((sum, job) => sum + job.actualRequests, 0);
+  const estimatedCost = jobs.reduce((sum, job) => sum + job.estimatedCost, 0);
+  return { chars, requests, estimatedCost: Math.round(estimatedCost * 1_000_000) / 1_000_000 };
 }
 
 /**
  * 导出预检（只读）：返回 issues 而不是抛错，`ready` 为假时由调用方决定是否阻断。
- * `cost` 只按选中章节中可导出（脚本非空、新鲜且可指派）的脚本字符数统计；导出
- * 复用缓存，不产生新的 TTS 请求与费用。
+ * `cost` 的字符数只按选中章节中可导出（脚本非空、新鲜且可指派）的脚本统计，
+ * 请求数与费用按任务文件累计；导出复用缓存，不产生新的 TTS 请求与费用。
  */
 export async function preflightAudiobookExport(
   realm: WorkspaceRealm,
@@ -745,11 +781,12 @@ export async function preflightAudiobookExport(
   chapters?: readonly string[],
 ): Promise<AudiobookExportPreflight> {
   const inspection = await inspectExport(realm, record, runtime, formats, chapters);
+  const cost = await accumulatedExportCost(realm, record, inspection.selected, inspection.chars);
   return {
     ready: inspection.issues.length === 0,
     issues: inspection.issues,
     chapters: inspection.selected.length,
-    cost: { chars: inspection.chars, requests: 0, estimatedCost: 0 },
+    cost,
   };
 }
 
@@ -1099,12 +1136,14 @@ export async function exportAudiobook(
           subtitles: effective.subtitles.map((format) => `${RELEASE_DIRECTORY}/${name}.${format}`),
         }));
         const rights = releaseRights(project, selected, inspection.authorization);
+        const cost = await accumulatedExportCost(realm, record, selected, inspection.chars);
         const written = await writeReleaseManifest(realm, record, {
           files: [...manifestFiles].sort((left, right) => left.path.localeCompare(right.path, "zh-Hans-CN")),
           chapters,
-          cost: { chars: inspection.chars, requests: 0, estimatedCost: 0 },
+          cost,
           licenses: rights.licenses,
           providerReceipts: rights.providerReceipts,
+          ttsReceipts: inspection.ttsReceipts,
         });
         manifestPath = written.path;
       } catch (error) {
