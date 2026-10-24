@@ -55,7 +55,7 @@ export async function handleConsistencyRequest(
         chapterPath: body.chapterPath,
         ...(untilChapter === undefined ? {} : { untilChapter }),
         ...(untilMs === undefined ? {} : { untilMs })
-      }));
+      }, options.maxBytes));
       return true;
     }
     return false;
