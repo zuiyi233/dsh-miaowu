@@ -12,6 +12,7 @@ test-results/
 .oh-story/
 .omc/
 .omx/
+.tmp/
 release/
 参考项目/
 __pycache__/

@@ -11,6 +11,8 @@ import "./bookshelf-feature.js";
 import "./diagnostics-feature.js";
 import "./continuity-feature.js";
 import "./audiobook-feature.js";
+import "./fleet-feature.js";
+import "./consistency-feature.js";
 import "./vault-feature.js";
 
 export function registerClientFeatures(): void {

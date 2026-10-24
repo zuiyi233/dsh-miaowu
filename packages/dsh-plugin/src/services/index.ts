@@ -12,6 +12,8 @@ import "./vault.js";
 import "./diagnostics-route.js";
 import "./continuity-route.js";
 import "./audiobook-route.js";
+import "./fleet-route.js";
+import "./consistency-route.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {
