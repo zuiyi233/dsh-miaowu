@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +15,7 @@ import {
   estimatePlan,
   loadBaseReport,
   resolveApiKey,
+  sanitizeSecret,
 } from "./eval-model.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -60,6 +61,9 @@ async function runCli(args, { env = {}, cwd } = {}) {
       encoding: "utf8",
       windowsHide: true,
       maxBuffer: 20 * 1024 * 1024,
+      // 防止 CLI 挂起把测试（以及未来的 verify）拖死；超时后强杀。
+      timeout: 90_000,
+      killSignal: "SIGKILL",
       env: cleanEnv(env),
       ...(cwd === undefined ? {} : { cwd }),
     });
@@ -112,6 +116,9 @@ async function startMockProvider(t, {
   usage = { input: 100, output: 50 },
   failures = [],
   echoKey = false,
+  omitUsage = false,
+  invalidJsonCount = 0,
+  hangBodyCount = 0,
 } = {}) {
   const state = {
     attempts: 0,
@@ -122,9 +129,14 @@ async function startMockProvider(t, {
     content,
     usage,
     failures: [...failures],
+    omitUsage,
+    invalidJsonRemaining: invalidJsonCount,
+    hangBodyRemaining: hangBodyCount,
   };
   const server = createServer((request, response) => {
     let raw = "";
+    request.on("error", () => {});
+    response.on("error", () => {});
     request.on("data", (chunk) => {
       raw += chunk.toString("utf8");
     });
@@ -159,6 +171,24 @@ async function startMockProvider(t, {
       }
 
       state.requests += 1;
+
+      // 先发 200 头再挂起 body：模拟“body 阶段超时”，客户端应把它当作可重试。
+      if (state.hangBodyRemaining > 0) {
+        state.hangBodyRemaining -= 1;
+        response.writeHead(200, { "content-type": "application/json" });
+        response.write('{"id":"msg_partial"');
+        return;
+      }
+
+      // 2xx 但不是合法 JSON：该响应已经计费，解析失败不能回滚请求数。
+      if (state.invalidJsonRemaining > 0) {
+        state.invalidJsonRemaining -= 1;
+        response
+          .writeHead(200, { "content-type": "application/json" })
+          .end('{"broken":');
+        return;
+      }
+
       if (request.url === "/v1/messages") {
         response
           .writeHead(200, { "content-type": "application/json" })
@@ -170,10 +200,12 @@ async function startMockProvider(t, {
               model: "mock-model",
               content: [{ type: "text", text: state.content }],
               stop_reason: "end_turn",
-              usage: {
-                input_tokens: state.usage.input,
-                output_tokens: state.usage.output,
-              },
+              usage: state.omitUsage
+                ? undefined
+                : {
+                    input_tokens: state.usage.input,
+                    output_tokens: state.usage.output,
+                  },
             }),
           );
         return;
@@ -193,15 +225,47 @@ async function startMockProvider(t, {
                   finish_reason: "stop",
                 },
               ],
-              usage: {
-                prompt_tokens: state.usage.input,
-                completion_tokens: state.usage.output,
-              },
+              usage: state.omitUsage
+                ? undefined
+                : {
+                    prompt_tokens: state.usage.input,
+                    completion_tokens: state.usage.output,
+                  },
             }),
           );
         return;
       }
       response.writeHead(404, { "content-type": "text/plain" }).end("not found");
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(
+    () =>
+      new Promise((resolve) => {
+        // 挂起的 body 测试会留下未关闭的 socket，先强关再 close，避免测试进程挂住。
+        server.closeAllConnections?.();
+        server.close(resolve);
+      }),
+  );
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  return { baseUrl: `http://127.0.0.1:${address.port}`, state };
+}
+
+async function startRedirectServer(t, location) {
+  const state = { attempts: 0, paths: [], headers: [] };
+  const server = createServer((request, response) => {
+    request.on("error", () => {});
+    response.on("error", () => {});
+    request.resume();
+    request.on("end", () => {
+      state.attempts += 1;
+      state.paths.push(request.url);
+      state.headers.push(request.headers);
+      response.writeHead(307, { location, "content-type": "text/plain" }).end("redirect");
     });
   });
   await new Promise((resolve, reject) => {
@@ -214,7 +278,14 @@ async function startMockProvider(t, {
   return { baseUrl: `http://127.0.0.1:${address.port}`, state };
 }
 
-function liveArgs({ baseUrl, corpus, out, protocol = "anthropic", extra = [] }) {
+function liveArgs({
+  baseUrl,
+  corpus,
+  out,
+  protocol = "anthropic",
+  badcases = null,
+  extra = [],
+}) {
   return [
     "--run",
     "--confirm",
@@ -232,7 +303,7 @@ function liveArgs({ baseUrl, corpus, out, protocol = "anthropic", extra = [] }) 
     out,
     "--retry-delay-ms",
     "1",
-    "--no-badcases",
+    ...(badcases === null ? ["--no-badcases"] : ["--badcases", badcases]),
     ...extra,
   ];
 }
@@ -381,6 +452,54 @@ test("openai protocol uses Bearer auth and OpenAI usage fields", async (t) => {
   assert.equal(report.usage.outputTokens, 50);
   assert.equal(report.samples[0].status, "ok");
   assert.equal(report.samples[0].assertionsPassed, true);
+});
+
+test("request bodies carry system/messages and clamp max_tokens to the remaining output budget", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-body")]);
+  const server = await startMockProvider(t, { usage: { input: 100, output: 10 } });
+  const env = { DSH_EVAL_API_KEY: SECRET };
+
+  const anthropicOut = path.join(root, "anthropic.json");
+  const anthropicRun = await runCli(
+    liveArgs({
+      baseUrl: server.baseUrl,
+      corpus,
+      out: anthropicOut,
+      extra: ["--max-output-tokens", "40"],
+    }),
+    { env },
+  );
+  assert.equal(anthropicRun.code, 0, anthropicRun.stderr);
+  const anthropicBody = server.state.bodies[0];
+  assert.equal(anthropicBody.model, "mock-model");
+  assert.equal(anthropicBody.system, "你是测试写手。");
+  assert.deepEqual(anthropicBody.messages, [
+    { role: "user", content: "写一个 sample-body 的片段。" },
+  ]);
+  assert.equal(anthropicBody.max_tokens, 40, "max_tokens 必须夹到剩余输出预算");
+  assert.equal(anthropicBody.stream, undefined);
+  const anthropicReport = await readJsonFile(anthropicOut);
+  assert.equal(anthropicReport.samples[0].status, "ok");
+  assert.ok(
+    anthropicReport.warnings.some((entry) => /max_tokens 被剩余预算夹到 40/u.test(entry)),
+    `warnings=${JSON.stringify(anthropicReport.warnings)}`,
+  );
+
+  const openaiOut = path.join(root, "openai.json");
+  const openaiRun = await runCli(
+    liveArgs({ baseUrl: server.baseUrl, corpus, out: openaiOut, protocol: "openai" }),
+    { env },
+  );
+  assert.equal(openaiRun.code, 0, openaiRun.stderr);
+  const openaiBody = server.state.bodies[1];
+  assert.equal(openaiBody.model, "mock-model");
+  assert.equal(openaiBody.max_tokens, 100);
+  assert.deepEqual(openaiBody.messages, [
+    { role: "system", content: "你是测试写手。" },
+    { role: "user", content: "写一个 sample-body 的片段。" },
+  ]);
+  assert.equal(openaiBody.system, undefined);
 });
 
 test("DSH_EVAL_CONFIRM=1 confirms a --run request", async (t) => {
@@ -562,6 +681,226 @@ test("a provider error echoing the key is redacted everywhere", async (t) => {
   assert.equal(report.verdict.status, "error");
 });
 
+test("a 3xx redirect is refused and the redirect target never sees the key", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-redirect")]);
+  const out = path.join(root, "report.json");
+  const target = await startMockProvider(t);
+  const source = await startRedirectServer(t, `${target.baseUrl}/v1/messages`);
+
+  const run = await runCli(
+    liveArgs({ baseUrl: source.baseUrl, corpus, out }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(source.state.attempts, 1);
+  assert.equal(target.state.attempts, 0, "重定向目标不能收到任何请求");
+  assert.equal(target.state.headers.length, 0);
+
+  const raw = await readFile(out, "utf8");
+  const report = JSON.parse(raw);
+  assert.equal(report.samples[0].status, "error");
+  assert.equal(report.samples[0].error.httpStatus, 307);
+  assert.match(report.samples[0].error.message, /重定向/u);
+  assert.equal(report.paidModelCalls, 0);
+  assert.equal(report.httpSuccessResponses, 0);
+  assert.equal(report.networkCalls, 1, "3xx 不能重试");
+  assert.equal(report.verdict.status, "error");
+  assert.doesNotMatch(raw, new RegExp(SECRET, "u"));
+});
+
+test("base-url rejects non-loopback http and userinfo before any request", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-url")]);
+
+  const insecure = await runCli([
+    "--dry-run",
+    "--base-url",
+    "http://example.com",
+    "--corpus",
+    corpus,
+  ]);
+  assert.equal(insecure.code, 2);
+  assert.match(insecure.stderr, /回环|https/u);
+
+  const password = "hunter2-plain-password";
+  const userinfo = await runCli([
+    "--dry-run",
+    "--base-url",
+    `http://user:${password}@127.0.0.1:9`,
+    "--corpus",
+    corpus,
+  ]);
+  assert.equal(userinfo.code, 2);
+  assert.match(userinfo.stderr, /userinfo|用户名/u);
+  assert.doesNotMatch(userinfo.stderr, new RegExp(password, "u"));
+  assert.doesNotMatch(userinfo.stdout, new RegExp(password, "u"));
+});
+
+test("a body-stage timeout is retried within the paid-request budget", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-body-timeout")]);
+  const out = path.join(root, "report.json");
+  const server = await startMockProvider(t, { hangBodyCount: 1 });
+
+  const run = await runCli(
+    liveArgs({
+      baseUrl: server.baseUrl,
+      corpus,
+      out,
+      extra: ["--timeout-ms", "300", "--retries", "2", "--max-requests", "3"],
+    }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(server.state.attempts, 2);
+  const report = await readJsonFile(out);
+  assert.equal(report.samples[0].status, "ok");
+  assert.equal(report.samples[0].retries, 1);
+  assert.equal(report.networkCalls, 2);
+  // 两次都是 2xx：第一次读 body 超时，第二次成功；两个响应都计费。
+  assert.equal(report.paidModelCalls, 2);
+  assert.equal(report.httpSuccessResponses, 2);
+  assert.equal(report.usage.parsedResponses, 1);
+  assert.equal(report.verdict.status, "structure-pass");
+
+  // 预算只剩 1 个请求时，不再为重试付费，错误信息必须写明“未重试”。
+  const limitedRoot = await makeWorkspace(t);
+  const limitedCorpus = await writeCorpus(limitedRoot, [
+    makeSample("sample-body-timeout-limited"),
+  ]);
+  const limitedOut = path.join(limitedRoot, "report.json");
+  server.state.hangBodyRemaining = 1;
+  const limited = await runCli(
+    liveArgs({
+      baseUrl: server.baseUrl,
+      corpus: limitedCorpus,
+      out: limitedOut,
+      extra: ["--timeout-ms", "300", "--retries", "2", "--max-requests", "1"],
+    }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(limited.code, 1, limited.stderr);
+  const limitedReport = await readJsonFile(limitedOut);
+  assert.equal(limitedReport.samples[0].status, "error");
+  assert.match(limitedReport.samples[0].error.message, /未重试/u);
+  assert.equal(limitedReport.paidModelCalls, 1);
+});
+
+test("a 2xx response with invalid JSON is billed and consumes max-requests", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [
+    makeSample("sample-invalid-json"),
+    makeSample("sample-after-invalid"),
+  ]);
+  const out = path.join(root, "report.json");
+  const server = await startMockProvider(t, { invalidJsonCount: 1 });
+
+  const run = await runCli(
+    liveArgs({
+      baseUrl: server.baseUrl,
+      corpus,
+      out,
+      extra: ["--max-requests", "1"],
+    }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(server.state.attempts, 1, "max-requests 用尽后不能再发请求");
+
+  const report = await readJsonFile(out);
+  assert.equal(report.paidModelCalls, 1);
+  assert.equal(report.httpSuccessResponses, 1);
+  assert.equal(report.usage.requests, 1);
+  assert.equal(report.usage.parsedResponses, 0);
+  assert.equal(report.samples[0].status, "error");
+  assert.equal(report.samples[0].error.httpStatus, 200);
+  assert.match(report.samples[0].error.message, /JSON/u);
+  assert.equal(report.samples[1].status, "budget-skipped");
+  assert.equal(report.samples[1].skipReason, "max-requests");
+  assert.deepEqual(report.budgetExceeded.reasons, ["max-requests"]);
+  assert.equal(report.verdict.status, "error");
+  assert.equal(report.verdict.exitCode, 1);
+});
+
+test("missing usage is incomplete-usage: no pass verdict, no further paid requests", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [
+    makeSample("sample-no-usage"),
+    makeSample("sample-not-requested"),
+  ]);
+  const out = path.join(root, "report.json");
+  const server = await startMockProvider(t, { omitUsage: true });
+
+  const run = await runCli(
+    liveArgs({ baseUrl: server.baseUrl, corpus, out }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(run.code, 1, run.stderr);
+  assert.equal(server.state.attempts, 1, "usage 缺失后不能继续发后续付费请求");
+  assert.equal(server.state.requests, 1);
+
+  const report = await readJsonFile(out);
+  assert.equal(report.samples[0].status, "usage-incomplete");
+  assert.equal(report.samples[0].usage.available, false);
+  assert.equal(report.samples[0].usage.inputTokens, 0);
+  assert.equal(report.samples[0].usage.costUsd, 0);
+  assert.equal(report.samples[1].status, "stopped");
+  assert.equal(report.samples[1].skipReason, "incomplete-usage");
+  assert.equal(report.usage.incompleteUsage, true);
+  assert.deepEqual(report.usage.usageMissingSamples, ["sample-no-usage"]);
+  assert.equal(report.paidModelCalls, 1);
+  assert.equal(report.verdict.status, "incomplete-usage");
+  assert.equal(report.verdict.exitCode, 1);
+  assert.deepEqual(report.verdict.usageIncompleteSamples, ["sample-no-usage"]);
+  assert.deepEqual(report.verdict.stoppedSamples, ["sample-not-requested"]);
+  assert.ok(
+    report.warnings.some((entry) => /incomplete-usage/u.test(entry)),
+    `warnings=${JSON.stringify(report.warnings)}`,
+  );
+});
+
+test("a singleton run that crosses a token or cost cap still fails as incomplete-budget", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-single")]);
+  const server = await startMockProvider(t);
+  const env = { DSH_EVAL_API_KEY: SECRET };
+  const cases = [
+    {
+      name: "cost",
+      extra: ["--input-usd-per-mtok", "1", "--output-usd-per-mtok", "1", "--max-cost-usd", "0.0001"],
+      reason: "max-cost-usd",
+    },
+    {
+      name: "output",
+      extra: ["--max-output-tokens", "40"],
+      reason: "max-output-tokens",
+    },
+    {
+      name: "input",
+      extra: ["--max-input-tokens", "50"],
+      reason: "max-input-tokens",
+    },
+  ];
+
+  for (const testCase of cases) {
+    const out = path.join(root, `${testCase.name}.json`);
+    const run = await runCli(
+      liveArgs({ baseUrl: server.baseUrl, corpus, out, extra: testCase.extra }),
+      { env },
+    );
+    assert.equal(run.code, 1, `${testCase.name}: ${run.stderr}`);
+    const report = await readJsonFile(out);
+    assert.equal(report.samples.length, 1, `${testCase.name}: 只有一个样本`);
+    assert.notEqual(report.samples[0].status, "budget-skipped", testCase.name);
+    assert.equal(report.budgetExceeded.exceeded, true, testCase.name);
+    assert.deepEqual(report.budgetExceeded.reasons, [testCase.reason], testCase.name);
+    assert.deepEqual(report.budgetExceeded.skippedSamples, [], testCase.name);
+    assert.equal(report.verdict.status, "incomplete-budget", testCase.name);
+    assert.equal(report.verdict.exitCode, 1, testCase.name);
+  }
+});
+
 test("base-report marks regression and fixed from assertion outcomes", async (t) => {
   const root = await makeWorkspace(t);
   const corpus = await writeCorpus(root, [makeSample("sample-a"), makeSample("sample-b")]);
@@ -619,6 +958,103 @@ test("base-report marks regression and fixed from assertion outcomes", async (t)
   assert.equal(fixed.verdict.status, "structure-pass");
 });
 
+test("base-report reports removed samples instead of dropping them silently", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-a"), makeSample("sample-b")]);
+  const out = path.join(root, "report.json");
+  const server = await startMockProvider(t);
+  const base = await writeJson(path.join(root, "base.json"), {
+    kind: "model-quality",
+    deterministic: false,
+    modelRuns: true,
+    generatedAt: "2026-10-01T00:00:00.000Z",
+    provider: "mock-provider",
+    model: "mock-model",
+    samples: [
+      { promptId: "sample-a", status: "ok", assertionsPassed: true },
+      { promptId: "sample-removed", status: "ok", assertionsPassed: false },
+    ],
+  });
+
+  const run = await runCli(
+    liveArgs({ baseUrl: server.baseUrl, corpus, out, extra: ["--base-report", base] }),
+    { env: { DSH_EVAL_API_KEY: SECRET } },
+  );
+  assert.equal(run.code, 0, run.stderr);
+  const report = await readJsonFile(out);
+  assert.equal(report.comparison.summary.pass, 1);
+  assert.equal(report.comparison.summary.new, 1);
+  assert.equal(report.comparison.summary.removed, 1);
+  assert.deepEqual(report.comparison.removedIds, ["sample-removed"]);
+  assert.ok(
+    report.warnings.some((entry) => /sample-removed/u.test(entry)),
+    `warnings=${JSON.stringify(report.warnings)}`,
+  );
+});
+
+test("the default report path is .tmp/model-report.json and writes atomically", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-default-out")]);
+  const server = await startMockProvider(t);
+
+  const run = await runCli(
+    [
+      "--run",
+      "--confirm",
+      "--base-url",
+      server.baseUrl,
+      "--corpus",
+      corpus,
+      "--no-badcases",
+    ],
+    { env: { DSH_EVAL_API_KEY: SECRET }, cwd: root },
+  );
+  assert.equal(run.code, 0, run.stderr);
+  const reportPath = path.join(root, ".tmp", "model-report.json");
+  assert.equal(await exists(reportPath), true, `stdout=${run.stdout} stderr=${run.stderr}`);
+  assert.equal(await exists(path.join(root, "model-report.json")), false);
+  const report = await readJsonFile(reportPath);
+  assert.equal(report.paidModelCalls, 1);
+  const leftovers = (await readdir(path.join(root, ".tmp"))).filter((name) => name.endsWith(".tmp"));
+  assert.deepEqual(leftovers, [], "原子替换不能留下临时文件");
+});
+
+test("mutually exclusive or out-of-range options are usage errors", async (t) => {
+  const root = await makeWorkspace(t);
+  const corpus = await writeCorpus(root, [makeSample("sample-usage")]);
+  await writeBadcases(root, []);
+
+  const conflict = await runCli([
+    "--dry-run",
+    "--no-badcases",
+    "--badcases",
+    path.join(root, "badcases.json"),
+    "--corpus",
+    corpus,
+  ]);
+  assert.equal(conflict.code, 2);
+  assert.match(conflict.stderr, /--no-badcases.*--badcases|--badcases.*--no-badcases/u);
+
+  const slowRetry = await runCli([
+    "--dry-run",
+    "--retry-delay-ms",
+    "30000",
+    "--corpus",
+    corpus,
+  ]);
+  assert.equal(slowRetry.code, 2);
+  assert.match(slowRetry.stderr, /retry-delay-ms/u);
+});
+
+test("sanitizeSecret redacts every provided secret", () => {
+  const text = sanitizeSecret(
+    "first=key-alpha second=key-beta header Authorization: Bearer key-alpha",
+    ["key-alpha", "key-beta"],
+  );
+  assert.doesNotMatch(text, /key-alpha|key-beta/u);
+  assert.match(text, /\[redacted\]/u);
+});
+
 test("badcases participate in the verdict and --no-badcases filters them", async (t) => {
   const root = await makeWorkspace(t);
   const corpus = await writeCorpus(root, [makeSample("sample-a")]);
@@ -650,7 +1086,7 @@ test("badcases participate in the verdict and --no-badcases filters them", async
       baseUrl: server.baseUrl,
       corpus,
       out,
-      extra: ["--badcases", badcases],
+      badcases,
     }),
     { env },
   );
@@ -670,7 +1106,6 @@ test("badcases participate in the verdict and --no-badcases filters them", async
       baseUrl: server.baseUrl,
       corpus,
       out: filteredOut,
-      extra: ["--no-badcases"],
     }),
     { env },
   );

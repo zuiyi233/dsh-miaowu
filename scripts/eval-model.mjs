@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +31,9 @@ const EXPECTED_ASSERTIONS = new Set([
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_RETRIES = 2;
 const DEFAULT_RETRY_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 5000;
 const DEFAULT_MAX_INPUT_TOKENS = 200_000;
+const DEFAULT_OUT_PATH = path.join(".tmp", "model-report.json");
 // 中文语料没有本地 tokenizer，只用字符数做保守粗估；报告不会把估算当实际值。
 const ESTIMATED_TOKENS_PER_CHAR = 0.7;
 
@@ -57,12 +59,12 @@ Provider：
 输入与输出：
   --corpus <path>       语料（默认 scripts/eval/model-corpus.json）
   --badcases <path>     badcase 清单（默认 scripts/eval/model-badcases.json）
-  --no-badcases         跳过 badcase 清单
-  --out <path>          报告路径（默认 model-report.json）
-  --base-report <path>  读取旧的 model-quality 报告做 persistent/regression/fixed 对比
+  --no-badcases         跳过 badcase 清单（与 --badcases 互斥）
+  --out <path>          报告路径（默认 .tmp/model-report.json，.tmp/ 已被 .gitignore 忽略）
+  --base-report <path>  读取旧的 model-quality 报告做 persistent/regression/fixed/removed 对比
 
 预算：
-  --max-requests <n>            最多成功付费请求数（默认等于样本数）
+  --max-requests <n>            最多 2xx 付费响应数（默认等于样本数，含解析失败的 2xx）
   --max-input-tokens <n>        输入 token 上限（默认 200000）
   --max-output-tokens <n>       输出 token 上限（默认样本 maxOutputTokens 之和）
   --max-cost-usd <n>            费用上限（默认 0，表示不启用；启用需配置单价）
@@ -70,17 +72,26 @@ Provider：
   --output-usd-per-mtok <n>     输出单价（美元 / 百万 token，默认 0）
 
 网络：
-  --timeout-ms <n>              单次请求超时（默认 60000）
-  --retries <n>                 429/5xx/网络错误重试次数（默认 2）
-  --retry-delay-ms <n>          重试基础间隔（默认 500，指数退避，最大 5000）
+  --timeout-ms <n>              单次请求超时（含读取响应体，默认 60000）
+  --retries <n>                 429/5xx、网络错误、2xx 后读 body 失败的重试次数（默认 2）
+  --retry-delay-ms <n>          重试基础间隔（默认 500，指数退避，单次最大 5000）
 
 密钥读取顺序（只在真实运行时读取）：
   DSH_EVAL_API_KEY -> DEEPSEEK_API_KEY -> DEEPSEEK_API_KEY_FILE
 
 退出码：
   0  dry-run 成功，或真实运行结构检查通过
-  1  真实运行存在断言失败、请求错误、fixed badcase 回归或预算未跑完
+  1  真实运行存在断言失败、请求错误、fixed badcase 回归、usage 不完整或预算未跑完
   2  用法错误、输入错误或缺少确认 / 密钥
+
+安全与计费策略：
+  - 3xx 一律按失败处理（redirect: manual），不跟随重定向，避免把密钥转发到其他源；
+  - 非回环地址只接受 https，http 仅允许 localhost / 127.0.0.1 / ::1；
+  - --base-url 不允许包含用户名或密码（userinfo），避免 dry-run 与报告泄露凭据；
+  - 收到 2xx 立即计入付费请求数并受 --max-requests 约束（含 JSON 解析失败的响应）；
+  - 预算在每个响应后立即评估（含最后一个样本）：任一样本越过 token / 费用上限，
+    verdict 为 incomplete-budget、退出码 1；请求前会按剩余费用粗估输入成本并夹取 max_tokens；
+  - provider 未返回完整 usage 视为 incomplete-usage：停止后续付费请求、verdict 非 pass、退出码 1。
 
 报告与确定性评测完全分离：本工具不会写入 eval-quality 的 samples / verdict。
 本工具不是发布门禁，也不评价文笔、叙事质量或模型能力。`;
@@ -200,10 +211,24 @@ function sleep(milliseconds) {
   return delay(milliseconds);
 }
 
+// 顶层错误处理用的密钥清单：包含本次已解析出的密钥（可能来自 key 文件）与环境变量。
+let activeApiKey = "";
+
+function collectRedactionSecrets(env = process.env) {
+  const values = [activeApiKey];
+  for (const name of ["DSH_EVAL_API_KEY", "DEEPSEEK_API_KEY"]) {
+    const value = env[name];
+    if (typeof value === "string" && value.trim() !== "") values.push(value.trim());
+  }
+  return values.filter((value) => typeof value === "string" && value !== "");
+}
+
 export function sanitizeSecret(value, secret = "") {
   let text = String(value ?? "");
-  if (typeof secret === "string" && secret !== "") {
-    text = text.split(secret).join("[redacted]");
+  const secrets = Array.isArray(secret) ? secret : [secret];
+  for (const entry of secrets) {
+    if (typeof entry !== "string" || entry === "") continue;
+    text = text.split(entry).join("[redacted]");
   }
   text = text.replace(/(authorization|x-api-key)\s*[:=]\s*[^\s,;"']+/giu, "$1: [redacted]");
   return text.replace(
@@ -364,6 +389,7 @@ export function parseArgs(argv = []) {
     confirm: false,
     includeBadcases: true,
     badcasesExplicit: false,
+    noBadcasesExplicit: false,
     help: false,
   };
   const valueFlags = new Set([
@@ -409,6 +435,7 @@ export function parseArgs(argv = []) {
     }
     if (argument === "--no-badcases") {
       options.includeBadcases = false;
+      options.noBadcasesExplicit = true;
       continue;
     }
     const match = /^--([a-z][a-z-]*)(?:=(.*))?$/u.exec(argument);
@@ -437,6 +464,9 @@ export function parseArgs(argv = []) {
   }
   if (options.dryRunExplicit && options.confirm) {
     throw new UsageError("--dry-run 与 --confirm 不能同时使用");
+  }
+  if (options.noBadcasesExplicit && options.badcasesExplicit) {
+    throw new UsageError("--no-badcases 与 --badcases 不能同时使用");
   }
   return options;
 }
@@ -470,7 +500,10 @@ function parseNumericOptions(parsed) {
     outputUsdPerMtok: nonNegative("output-usd-per-mtok", 0),
     timeoutMs: integer("timeout-ms", DEFAULT_TIMEOUT_MS, { min: 100, max: 600_000 }),
     retries: integer("retries", DEFAULT_RETRIES, { min: 0, max: 5 }),
-    retryDelayMs: integer("retry-delay-ms", DEFAULT_RETRY_DELAY_MS, { min: 0, max: 30_000 }),
+    retryDelayMs: integer("retry-delay-ms", DEFAULT_RETRY_DELAY_MS, {
+      min: 0,
+      max: MAX_RETRY_DELAY_MS,
+    }),
   };
 }
 
@@ -509,6 +542,15 @@ export function buildOptions(parsed, corpus) {
     parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:",
     "--base-url 只支持 http/https",
   );
+  invariant(
+    parsedUrl.username === "" && parsedUrl.password === "",
+    "--base-url 不能包含用户名或密码（userinfo）；凭据会出现在 dry-run 输出与报告里，请改用请求头/密钥环境变量",
+  );
+  const loopbackHosts = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+  invariant(
+    parsedUrl.protocol !== "http:" || loopbackHosts.has(parsedUrl.hostname),
+    "--base-url 的 http 只允许本机回环地址（localhost / 127.0.0.1 / ::1）；远程地址必须用 https，避免明文传输密钥",
+  );
   return {
     protocol,
     baseUrl,
@@ -522,7 +564,7 @@ export function buildOptions(parsed, corpus) {
     retryDelayMs: numbers.retryDelayMs,
     includeBadcases: parsed.includeBadcases !== false,
     badcasesExplicit: parsed.badcasesExplicit === true,
-    out: path.resolve(parsed.out ?? "model-report.json"),
+    out: path.resolve(parsed.out ?? DEFAULT_OUT_PATH),
     baseReportPath: parsed["base-report"] === undefined ? null : path.resolve(parsed["base-report"]),
   };
 }
@@ -570,7 +612,7 @@ function formatPlan(corpus, options, plan, badcases) {
     `- badcase：${badcases.loaded ? `${badcases.path}（${badcases.total} 条，当前语料适用 ${badcases.cases.length} 条）` : "未加载（已禁用或文件不存在）"}`,
   );
   lines.push("");
-  lines.push("预算上限（超出任一上限即停止后续请求）：");
+  lines.push("预算上限（每个响应后立即评估，含最后一个样本；越过即停止后续请求）：");
   lines.push(`- max requests：${options.limits.maxRequests}`);
   lines.push(`- max input tokens：${options.limits.maxInputTokens}`);
   lines.push(`- max output tokens：${options.limits.maxOutputTokens}`);
@@ -649,13 +691,15 @@ function parseRetryAfter(value) {
   return null;
 }
 
-async function callProvider({ request, timeoutMs, apiKey, fetchImpl }) {
+async function callProvider({ request, timeoutMs, apiKey, fetchImpl, onHttpSuccess }) {
   let response;
   try {
     response = await fetchImpl(request.url, {
       method: "POST",
       headers: request.headers,
       body: JSON.stringify(request.body),
+      // 不跟随重定向：3xx 在跨源时会把 x-api-key / Authorization 转发给重定向目标。
+      redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
@@ -663,7 +707,39 @@ async function callProvider({ request, timeoutMs, apiKey, fetchImpl }) {
     throw new ProviderError(`请求失败（超时或网络错误）：${detail}`, { retryable: true });
   }
 
-  const raw = await response.text();
+  // 2xx 是计费请求的边界：即使后续读 body / 解析失败，也已经计入付费请求数。
+  if (response.ok) onHttpSuccess();
+
+  let raw;
+  try {
+    raw = await response.text();
+  } catch (error) {
+    const detail = truncate(sanitizeSecret(error?.message ?? String(error), apiKey), 300);
+    const status = response.status;
+    throw new ProviderError(
+      `读取响应体失败（超时或网络中断，HTTP ${status}）：${detail}`,
+      {
+        httpStatus: status,
+        retryable: response.ok || status === 429 || (status >= 500 && status <= 599),
+      },
+    );
+  }
+
+  if (response.status >= 300 && response.status <= 399) {
+    let target = "";
+    const location = response.headers.get("location");
+    if (location) {
+      try {
+        target = new URL(location, request.url).origin;
+      } catch {
+        target = "";
+      }
+    }
+    throw new ProviderError(
+      `provider 返回 HTTP ${response.status} 重定向${target === "" ? "" : `（目标 ${target}）`}：已拒绝跟随，避免把密钥转发到其他源`,
+      { httpStatus: response.status, retryable: false },
+    );
+  }
   if (!response.ok) {
     const status = response.status;
     const detail = truncate(sanitizeSecret(providerMessage(raw), apiKey), 400);
@@ -677,7 +753,7 @@ async function callProvider({ request, timeoutMs, apiKey, fetchImpl }) {
   try {
     payload = JSON.parse(raw);
   } catch {
-    throw new ProviderError("provider 响应不是合法 JSON", {
+    throw new ProviderError("provider 响应不是合法 JSON（该响应已计入付费请求数）", {
       httpStatus: response.status,
       retryable: false,
     });
@@ -685,7 +761,15 @@ async function callProvider({ request, timeoutMs, apiKey, fetchImpl }) {
   return { payload, httpStatus: response.status };
 }
 
-async function requestWithRetry({ request, options, apiKey, onAttempt, fetchImpl }) {
+async function requestWithRetry({
+  request,
+  options,
+  apiKey,
+  onAttempt,
+  onHttpSuccess,
+  canRetry,
+  fetchImpl,
+}) {
   let lastError;
   let attemptsMade = 0;
   for (let attempt = 0; attempt <= options.retries; attempt += 1) {
@@ -697,6 +781,7 @@ async function requestWithRetry({ request, options, apiKey, onAttempt, fetchImpl
         timeoutMs: options.timeoutMs,
         apiKey,
         fetchImpl,
+        onHttpSuccess,
       });
       return { response, attempts: attemptsMade };
     } catch (error) {
@@ -706,9 +791,13 @@ async function requestWithRetry({ request, options, apiKey, onAttempt, fetchImpl
             retryable: false,
           });
       if (!lastError.retryable || attempt === options.retries) break;
+      if (canRetry && !canRetry()) {
+        lastError.message = `${lastError.message}（已达 --max-requests 付费请求上限，未重试）`;
+        break;
+      }
       const delay =
         lastError.retryAfterMs ?? options.retryDelayMs * 2 ** attempt;
-      await sleep(Math.min(Math.max(delay, 0), 5000));
+      await sleep(Math.min(Math.max(delay, 0), MAX_RETRY_DELAY_MS));
     }
   }
   lastError.attempts = attemptsMade;
@@ -835,19 +924,47 @@ function zeroUsage() {
   };
 }
 
-function budgetStopReason(state, limits) {
-  if (state.requests >= limits.maxRequests) return "max-requests";
-  if (state.inputTokens >= limits.maxInputTokens) return "max-input-tokens";
-  if (state.outputTokens >= limits.maxOutputTokens) return "max-output-tokens";
-  if (limits.maxCostUsd > 0 && state.costUsd >= limits.maxCostUsd) return "max-cost-usd";
-  return null;
+// 每个响应之后立即评估 token / 费用上限（含最后一个样本）。
+// 这里是“越过”而不是“达到”：请求前已把 max_tokens 夹到剩余输出预算，
+// 正常跑满恰好等于上限不应被误判为越界。
+function reasonsAfterResponse(state, limits) {
+  const reasons = [];
+  if (state.inputTokens > limits.maxInputTokens) reasons.push("max-input-tokens");
+  if (state.outputTokens > limits.maxOutputTokens) reasons.push("max-output-tokens");
+  if (limits.maxCostUsd > 0 && state.costUsd > limits.maxCostUsd) reasons.push("max-cost-usd");
+  return reasons;
 }
 
-function makeSkippedSample(sample, reason) {
+// 请求前预算：剩余输出预算、剩余费用（粗估输入成本 + 输出单价）共同夹取 max_tokens。
+function planRequestBudget({ state, limits, pricing, sample }) {
+  if (state.requests >= limits.maxRequests) return { skipReason: "max-requests" };
+  const remainingOutput = limits.maxOutputTokens - state.outputTokens;
+  if (remainingOutput <= 0) return { skipReason: "max-output-tokens" };
+  const estimatedInput = estimateTokens(sample.system) + estimateTokens(sample.prompt) + 16;
+  if (state.inputTokens + estimatedInput > limits.maxInputTokens) {
+    return { skipReason: "max-input-tokens" };
+  }
+  let maxTokensByCost = Number.POSITIVE_INFINITY;
+  if (limits.maxCostUsd > 0) {
+    const remainingCost = limits.maxCostUsd - state.costUsd;
+    const estimatedInputCost = (estimatedInput / 1_000_000) * pricing.inputUsdPerMtok;
+    if (estimatedInputCost >= remainingCost) return { skipReason: "max-cost-usd" };
+    if (pricing.outputUsdPerMtok > 0) {
+      maxTokensByCost = Math.floor(
+        ((remainingCost - estimatedInputCost) / pricing.outputUsdPerMtok) * 1_000_000,
+      );
+    }
+  }
+  const maxTokens = Math.min(sample.maxOutputTokens, remainingOutput, maxTokensByCost);
+  if (!Number.isFinite(maxTokens) || maxTokens < 1) return { skipReason: "max-cost-usd" };
+  return { maxTokens: Math.floor(maxTokens) };
+}
+
+function makeSkippedSample(sample, reason, status = "budget-skipped") {
   return {
     promptId: sample.id,
     kind: sample.kind,
-    status: "budget-skipped",
+    status,
     retries: 0,
     usage: zeroUsage(),
     assertions: [],
@@ -878,7 +995,10 @@ function evaluateBadcases(cases, samplesByPrompt) {
     if (!sample) {
       reason = "sample-not-run";
     } else if (sample.status !== "ok") {
-      reason = sample.status === "budget-skipped" ? "budget-skipped" : "sample-error";
+      if (sample.status === "budget-skipped") reason = "budget-skipped";
+      else if (sample.status === "usage-incomplete") reason = "usage-incomplete";
+      else if (sample.status === "stopped") reason = "policy-stopped";
+      else reason = "sample-error";
     } else if (badcase.expected === "assertions-pass") {
       observed = sample.assertionsPassed === true;
     } else {
@@ -952,12 +1072,14 @@ export async function loadBaseReport(file) {
 
 function compareWithBase(samples, baseReport, options) {
   const baseByPrompt = new Map(baseReport.samples.map((sample) => [sample.promptId, sample]));
+  const currentIds = new Set(samples.map((sample) => sample.promptId));
   const summary = {
     pass: 0,
     persistent: 0,
     regression: 0,
     fixed: 0,
     new: 0,
+    removed: 0,
     incomparable: 0,
   };
   for (const sample of samples) {
@@ -984,38 +1106,50 @@ function compareWithBase(samples, baseReport, options) {
     sample.comparison = status;
     summary[status] += 1;
   }
+  // 基线里有、本次语料里没有的样本：不能静默消失，否则删除样本会被当成“全部通过”。
+  const removedIds = baseReport.samples
+    .filter((sample) => !currentIds.has(sample.promptId))
+    .map((sample) => sample.promptId);
+  summary.removed = removedIds.length;
   return {
     baseReport: baseReport.path,
     generatedAt: baseReport.generatedAt,
     provider: baseReport.provider,
     model: baseReport.model,
     differentModel: baseReport.model !== options.model || baseReport.provider !== options.provider,
+    removedIds,
     summary,
   };
 }
 
 function buildVerdict(samples, badcases, budgetExceeded) {
+  const completed = (sample) =>
+    sample.status === "ok" || sample.status === "usage-incomplete";
   const failedSamples = samples
-    .filter((sample) => sample.status === "ok" && sample.assertionsPassed === false)
+    .filter((sample) => completed(sample) && sample.assertionsPassed === false)
     .map((sample) => sample.promptId);
   const erroredSamples = samples
     .filter((sample) => sample.status === "error")
     .map((sample) => sample.promptId);
+  const usageIncompleteSamples = samples
+    .filter((sample) => sample.status === "usage-incomplete")
+    .map((sample) => sample.promptId);
   const skippedSamples = samples
     .filter((sample) => sample.status === "budget-skipped")
+    .map((sample) => sample.promptId);
+  const stoppedSamples = samples
+    .filter((sample) => sample.status === "stopped")
     .map((sample) => sample.promptId);
   const regressedBadcases = badcases.loaded
     ? badcases.entries.filter((entry) => entry.outcome === "regressed").map((entry) => entry.id)
     : [];
   const passedAssertions = samples.reduce(
     (sum, sample) =>
-      sample.status === "ok"
-        ? sum + (sample.assertionCount - sample.assertionFailedCount)
-        : sum,
+      completed(sample) ? sum + (sample.assertionCount - sample.assertionFailedCount) : sum,
     0,
   );
   const failedAssertions = samples.reduce(
-    (sum, sample) => (sample.status === "ok" ? sum + sample.assertionFailedCount : sum),
+    (sum, sample) => (completed(sample) ? sum + sample.assertionFailedCount : sum),
     0,
   );
 
@@ -1023,7 +1157,11 @@ function buildVerdict(samples, badcases, budgetExceeded) {
   if (erroredSamples.length > 0) status = "error";
   else if (regressedBadcases.length > 0) status = "badcase-regression";
   else if (failedSamples.length > 0) status = "structure-fail";
-  else if (skippedSamples.length > 0 || budgetExceeded.exceeded) status = "incomplete-budget";
+  else if (usageIncompleteSamples.length > 0 || stoppedSamples.length > 0) {
+    status = "incomplete-usage";
+  } else if (skippedSamples.length > 0 || budgetExceeded.exceeded) {
+    status = "incomplete-budget";
+  }
 
   return {
     status,
@@ -1032,6 +1170,8 @@ function buildVerdict(samples, badcases, budgetExceeded) {
     assertionsFailed: failedAssertions,
     failedSamples,
     erroredSamples,
+    usageIncompleteSamples,
+    stoppedSamples,
     skippedSamples,
     badcases: badcases.loaded
       ? {
@@ -1058,47 +1198,56 @@ export async function runModelEvaluation({
 }) {
   const startedAt = Date.now();
   const state = {
+    // requests / httpSuccessResponses 都是收到的 2xx 响应数：2xx 一到达就计为付费请求，
+    // 后续读 body / JSON 解析失败也不回滚。
     requests: 0,
+    httpSuccessResponses: 0,
+    parsedResponses: 0,
     networkCalls: 0,
     inputTokens: 0,
     outputTokens: 0,
     costUsd: 0,
+    stopped: false,
+    stopReason: null,
   };
   const budgetState = {
     exceeded: false,
     reasons: new Set(),
     skippedSamples: [],
   };
+  const stoppedSamples = [];
   const warnings = [];
   const samples = [];
 
+  const markBudgetSkipped = (sample, reason) => {
+    budgetState.exceeded = true;
+    budgetState.reasons.add(reason);
+    budgetState.skippedSamples.push(sample.id);
+    samples.push(makeSkippedSample(sample, reason));
+  };
+
   for (const sample of corpus.samples) {
-    const stopReason = budgetStopReason(state, options.limits);
-    if (stopReason) {
-      budgetState.exceeded = true;
-      budgetState.reasons.add(stopReason);
-      budgetState.skippedSamples.push(sample.id);
-      samples.push(makeSkippedSample(sample, stopReason));
+    if (state.stopped) {
+      stoppedSamples.push(sample.id);
+      warnings.push(`${sample.id}: 因策略停止（${state.stopReason}）未发起请求`);
+      samples.push(makeSkippedSample(sample, state.stopReason, "stopped"));
       continue;
     }
 
-    const remainingOutput = options.limits.maxOutputTokens - state.outputTokens;
-    if (remainingOutput <= 0) {
-      budgetState.exceeded = true;
-      budgetState.reasons.add("max-output-tokens");
-      budgetState.skippedSamples.push(sample.id);
-      samples.push(makeSkippedSample(sample, "max-output-tokens"));
+    const planned = planRequestBudget({
+      state,
+      limits: options.limits,
+      pricing: options.pricing,
+      sample,
+    });
+    if (planned.skipReason) {
+      markBudgetSkipped(sample, planned.skipReason);
       continue;
     }
-    const requestMaxTokens = Math.min(sample.maxOutputTokens, remainingOutput);
-    const estimatedInput =
-      estimateTokens(sample.system) + estimateTokens(sample.prompt) + 16;
-    if (state.inputTokens + estimatedInput > options.limits.maxInputTokens) {
-      budgetState.exceeded = true;
-      budgetState.reasons.add("max-input-tokens");
-      budgetState.skippedSamples.push(sample.id);
-      samples.push(makeSkippedSample(sample, "max-input-tokens"));
-      continue;
+    if (planned.maxTokens < sample.maxOutputTokens) {
+      warnings.push(
+        `${sample.id}: 请求 max_tokens 被剩余预算夹到 ${planned.maxTokens}（样本上限 ${sample.maxOutputTokens}）`,
+      );
     }
 
     const request = buildProviderRequest({
@@ -1106,7 +1255,7 @@ export async function runModelEvaluation({
       apiKey,
       system: sample.system,
       prompt: sample.prompt,
-      maxTokens: requestMaxTokens,
+      maxTokens: planned.maxTokens,
     });
 
     try {
@@ -1118,8 +1267,15 @@ export async function runModelEvaluation({
         onAttempt: () => {
           state.networkCalls += 1;
         },
+        onHttpSuccess: () => {
+          state.requests += 1;
+          state.httpSuccessResponses += 1;
+        },
+        // 2xx 之后读 body 失败的重试会再次计费：只有付费请求预算还有余额才允许重试。
+        canRetry: () => state.requests < options.limits.maxRequests,
       });
       const parsed = parseProviderResponse(options.protocol, response.payload);
+      state.parsedResponses += 1;
       if (parsed.text.trim() === "") {
         throw new ProviderError("provider 响应缺少文本内容", {
           httpStatus: response.httpStatus,
@@ -1127,26 +1283,38 @@ export async function runModelEvaluation({
         });
       }
       const usageAvailable = parsed.inputTokens !== null && parsed.outputTokens !== null;
-      if (!usageAvailable) {
-        warnings.push(`${sample.id}: provider 未返回完整 usage，token 与费用按已返回字段记录`);
-      }
       const inputTokens = parsed.inputTokens ?? 0;
       const outputTokens = parsed.outputTokens ?? 0;
       const costUsd = roundCost(
         (inputTokens / 1_000_000) * options.pricing.inputUsdPerMtok +
           (outputTokens / 1_000_000) * options.pricing.outputUsdPerMtok,
       );
-      state.requests += 1;
       state.inputTokens += inputTokens;
       state.outputTokens += outputTokens;
       state.costUsd = roundCost(state.costUsd + costUsd);
 
-      const assertionResult = computeAssertions(sample, parsed.text, { outputTokens: parsed.outputTokens });
+      // 每个响应后立即评估所有上限（含费用），最后一个样本越界同样要失败。
+      for (const reason of reasonsAfterResponse(state, options.limits)) {
+        budgetState.exceeded = true;
+        budgetState.reasons.add(reason);
+      }
+
+      if (!usageAvailable) {
+        state.stopped = true;
+        state.stopReason = "incomplete-usage";
+        warnings.push(
+          `${sample.id}: provider 未返回完整 usage（incomplete-usage），token 与费用按已返回字段记为 0，实际用量未知；按策略停止后续付费请求`,
+        );
+      }
+
+      const assertionResult = computeAssertions(sample, parsed.text, {
+        outputTokens: parsed.outputTokens,
+      });
       const text = parsed.text;
       samples.push({
         promptId: sample.id,
         kind: sample.kind,
-        status: "ok",
+        status: usageAvailable ? "ok" : "usage-incomplete",
         retries: attempts - 1,
         usage: {
           inputTokens,
@@ -1227,6 +1395,8 @@ export async function runModelEvaluation({
     exceeded: budgetState.exceeded,
     reasons: [...budgetState.reasons].sort(),
     skippedSamples: [...budgetState.skippedSamples],
+    stoppedSamples: [...stoppedSamples],
+    stopReason: state.stopped ? state.stopReason : null,
   };
   const verdict = buildVerdict(samples, badcaseReport, budgetExceeded);
   const comparison = baseReport
@@ -1235,10 +1405,15 @@ export async function runModelEvaluation({
   if (comparison?.differentModel) {
     warnings.push("base-report 的 provider/model 与本次不同，对比只反映结构断言变化，不能归因于模型能力");
   }
+  if (comparison && comparison.removedIds.length > 0) {
+    warnings.push(
+      `base-report 中有 ${comparison.removedIds.length} 个样本不在本次语料中（removed）：${comparison.removedIds.join(", ")}；它们不会出现在 comparison.samples 里，需人工确认是否被有意删除`,
+    );
+  }
   const plan = estimatePlan(corpus, options.limits, options.pricing);
   const durationMs = Date.now() - startedAt;
   const usageMissingSamples = samples
-    .filter((sample) => sample.status === "ok" && !sample.usage.available)
+    .filter((sample) => sample.status === "usage-incomplete")
     .map((sample) => sample.promptId);
 
   return {
@@ -1252,8 +1427,16 @@ export async function runModelEvaluation({
     baseUrl: sanitizeSecret(options.baseUrl, apiKey),
     deterministic: false,
     modelRuns: true,
+    // paidModelCalls 与 httpSuccessResponses 都统计收到的 2xx 响应（多数 provider 2xx 即计费）；
+    // 二者拆开是为了让“解析失败的 2xx”仍然可见。usage.parsedResponses 才是成功解析的响应数。
     paidModelCalls: state.requests,
+    httpSuccessResponses: state.httpSuccessResponses,
     networkCalls: state.networkCalls,
+    policies: {
+      redirect: "manual",
+      usageIncomplete: "stop-subsequent-requests",
+      bodyReadFailure: "retry-within-max-requests",
+    },
     inputs: {
       corpus: corpus.path,
       badcases: badcases.loaded ? badcases.path : null,
@@ -1267,6 +1450,8 @@ export async function runModelEvaluation({
     budgetExceeded,
     usage: {
       requests: state.requests,
+      httpSuccessResponses: state.httpSuccessResponses,
+      parsedResponses: state.parsedResponses,
       networkCalls: state.networkCalls,
       inputTokens: state.inputTokens,
       outputTokens: state.outputTokens,
@@ -1274,6 +1459,7 @@ export async function runModelEvaluation({
       costUsd: state.costUsd,
       pricingConfigured: options.pricing.configured,
       usageMissingSamples,
+      incompleteUsage: usageMissingSamples.length > 0,
       durationMs,
     },
     badcases: badcaseReport,
@@ -1287,21 +1473,37 @@ export async function runModelEvaluation({
 
 async function writeOutput(file, content) {
   const absolute = path.resolve(file);
-  await mkdir(path.dirname(absolute), { recursive: true });
-  await writeFile(absolute, content, "utf8");
+  const directory = path.dirname(absolute);
+  await mkdir(directory, { recursive: true });
+  // 临时文件 + rename 原子替换：中途失败不会留下半个报告，也不会覆盖旧报告。
+  const temporary = path.join(
+    directory,
+    `.${path.basename(absolute)}.${process.pid}.${Date.now()}.tmp`,
+  );
+  try {
+    await writeFile(temporary, content, "utf8");
+    await rename(temporary, absolute);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 function printLiveSummary(report, keySource, reportPath) {
   const lines = [];
-  const okCount = report.samples.filter((sample) => sample.status === "ok").length;
-  const errorCount = report.samples.filter((sample) => sample.status === "error").length;
-  const skippedCount = report.samples.filter((sample) => sample.status === "budget-skipped").length;
+  const countByStatus = (status) =>
+    report.samples.filter((sample) => sample.status === status).length;
+  const okCount = countByStatus("ok");
+  const usageIncompleteCount = countByStatus("usage-incomplete");
+  const errorCount = countByStatus("error");
+  const skippedCount = countByStatus("budget-skipped");
+  const stoppedCount = countByStatus("stopped");
   lines.push("dsh-miaowu 真实 provider 质量评测完成");
   lines.push(
-    `- 样本：${okCount} ok / ${errorCount} error / ${skippedCount} budget-skipped`,
+    `- 样本：${okCount} ok / ${usageIncompleteCount} usage-incomplete / ${errorCount} error / ${skippedCount} budget-skipped / ${stoppedCount} stopped`,
   );
   lines.push(
-    `- 请求：${report.usage.requests} 付费请求，${report.usage.networkCalls} 次网络尝试`,
+    `- 请求：${report.usage.requests} 个 2xx 付费响应（其中 ${report.usage.parsedResponses} 个解析成功），${report.usage.networkCalls} 次网络尝试`,
   );
   lines.push(
     `- usage：输入 ${report.usage.inputTokens} / 输出 ${report.usage.outputTokens} / 合计 ${report.usage.totalTokens} tokens`,
@@ -1309,6 +1511,11 @@ function printLiveSummary(report, keySource, reportPath) {
   lines.push(
     `- 费用：${report.usage.pricingConfigured ? `$${report.usage.costUsd.toFixed(6)}（按实际 usage 与配置单价）` : "未配置单价，费用按 0 记录"}`,
   );
+  if (report.usage.incompleteUsage) {
+    lines.push(
+      `- 注意：${report.usage.usageMissingSamples.length} 个样本 usage 不完整，token / 费用只是下限，实际用量未知`,
+    );
+  }
   lines.push(
     `- 断言：通过 ${report.verdict.assertionsPassed} / 失败 ${report.verdict.assertionsFailed}`,
   );
@@ -1339,6 +1546,7 @@ function modeFrom(parsed, env) {
 }
 
 export async function main(argv = process.argv.slice(2), env = process.env) {
+  activeApiKey = "";
   const parsed = parseArgs(argv);
   if (parsed.help) {
     process.stdout.write(`${USAGE}\n`);
@@ -1368,6 +1576,16 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
       "缺少 API 密钥：请设置 DSH_EVAL_API_KEY、DEEPSEEK_API_KEY 或 DEEPSEEK_API_KEY_FILE。密钥值不会写入报告或日志。",
     );
   }
+  activeApiKey = key;
+
+  try {
+    // 运行前先确认报告目录可写：付费请求跑完之后才发现路径不可写是最坏情况。
+    await mkdir(path.dirname(options.out), { recursive: true });
+  } catch (error) {
+    throw new UsageError(
+      `无法创建报告目录: ${path.dirname(options.out)} (${error?.code ?? error?.message ?? "mkdir-error"})`,
+    );
+  }
 
   const report = await runModelEvaluation({
     options,
@@ -1388,9 +1606,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === modulePath) {
       process.exitCode = code;
     },
     (error) => {
+      const secrets = collectRedactionSecrets();
       const message =
         error instanceof UsageError ? error.message : (error?.stack ?? String(error));
-      process.stderr.write(`eval-model: ${sanitizeSecret(message)}\n`);
+      process.stderr.write(`eval-model: ${sanitizeSecret(message, secrets)}\n`);
       process.exitCode = 2;
     },
   );
