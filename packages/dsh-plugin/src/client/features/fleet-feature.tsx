@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   FleetOverview,
   FleetWorkspaceSkip,
@@ -17,13 +17,14 @@ import styles from "./fleet-feature.css?inline";
  */
 
 const STATUS_LABELS: Readonly<Record<FleetWorkspaceStatus, string>> = {
-  ok: "正常",
+  // status=ok 只表示元数据可读，不代表没有风险（可能仍带 P1 issue），所以不写“正常”。
+  ok: "可读",
   partial: "部分可读",
   unreadable: "不可读",
 };
 
 const STATUS_GROUPS: readonly { readonly status: FleetWorkspaceStatus; readonly label: string }[] = [
-  { status: "ok", label: "正常" },
+  { status: "ok", label: "可读" },
   { status: "partial", label: "部分可读" },
   { status: "unreadable", label: "不可读" },
 ];
@@ -128,26 +129,28 @@ export function FleetView({ overview, busy, onRefresh, error }: FleetViewProps):
         {overview.reason !== undefined
           ? <p className="oh-fleet-notice">{overview.reason}</p>
           : null}
-        {overview.workspaces.length === 0
-          ? <p className="oh-fleet-empty">注册表里还没有工作区。</p>
-          : STATUS_GROUPS.map((group) => {
-            const summaries = overview.workspaces.filter((summary) => summary.status === group.status);
-            if (summaries.length === 0) return null;
-            return <section className="oh-fleet-group" data-group={group.status} key={group.status}>
-              <h3 className="oh-fleet-group-title">{group.label}（{summaries.length}）</h3>
-              {summaries.map((summary) => <WorkspaceCard key={summary.id} summary={summary} />)}
-            </section>;
-          })}
-        {overview.skipped.length > 0
-          ? <section className="oh-fleet-group" data-group="skipped">
-            <h3 className="oh-fleet-group-title">跳过的工作区（{overview.skipped.length}）</h3>
-            <ul className="oh-fleet-skip-list">
-              {overview.skipped.map((skip, index) => <li key={`${skip.id}:${String(index)}`}>
-                {skip.title} · {SKIP_REASONS[skip.reason]}
-              </li>)}
-            </ul>
-          </section>
-          : null}
+        <div className="oh-fleet-groups">
+          {overview.workspaces.length === 0
+            ? <p className="oh-fleet-empty">注册表里还没有工作区。</p>
+            : STATUS_GROUPS.map((group) => {
+              const summaries = overview.workspaces.filter((summary) => summary.status === group.status);
+              if (summaries.length === 0) return null;
+              return <section className="oh-fleet-group" data-group={group.status} key={group.status}>
+                <h3 className="oh-fleet-group-title">{group.label}（{summaries.length}）</h3>
+                {summaries.map((summary) => <WorkspaceCard key={summary.id} summary={summary} />)}
+              </section>;
+            })}
+          {overview.skipped.length > 0
+            ? <section className="oh-fleet-group" data-group="skipped">
+              <h3 className="oh-fleet-group-title">跳过的工作区（{overview.skipped.length}）</h3>
+              <ul className="oh-fleet-skip-list">
+                {overview.skipped.map((skip, index) => <li key={`${skip.id}:${String(index)}`}>
+                  {skip.title} · {SKIP_REASONS[skip.reason]}
+                </li>)}
+              </ul>
+            </section>
+            : null}
+        </div>
       </>}
   </div>;
 }
@@ -156,31 +159,43 @@ function FleetPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
   const [overview, setOverview] = useState<FleetOverview | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(true);
+  // 并发守卫：刷新可能重叠，旧响应不能覆盖新数据；每次加载同时中止上一请求。
+  const requestId = useRef(0);
+  const abortRef = useRef<AbortController | undefined>(undefined);
 
-  const load = useCallback(async (refresh: boolean, signal?: AbortSignal): Promise<void> => {
+  const load = useCallback(async (refresh: boolean): Promise<void> => {
+    const id = ++requestId.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setError(undefined);
     try {
       const response = await fetch(
         endpoint(refresh ? "fleet/refresh" : "fleet", sessionId),
         refresh
-          ? { method: "POST", ...(signal === undefined ? {} : { signal }) }
-          : signal === undefined ? undefined : { signal }
+          ? { method: "POST", signal: controller.signal }
+          : { signal: controller.signal }
       );
       const payload = await jsonOrThrow<FleetOverview>(response);
+      if (id !== requestId.current) return;
       setOverview(payload);
     } catch (failure) {
+      if (id !== requestId.current) return;
       if (failure instanceof DOMException && failure.name === "AbortError") return;
       setError(failure instanceof Error ? failure.message : "书库总览读取失败。");
     } finally {
-      setBusy(false);
+      if (id === requestId.current) setBusy(false);
     }
   }, [sessionId]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void load(false, controller.signal);
-    return () => { controller.abort(); };
+    void load(false);
+    return () => {
+      // 卸载时让在途响应失效，避免 finally 再写已卸载组件的 state。
+      requestId.current += 1;
+      abortRef.current?.abort();
+    };
   }, [load]);
 
   if (overview === undefined) {
@@ -194,7 +209,7 @@ function FleetPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
               重试
             </button>
           </>
-          : <p className="oh-fleet-meta">{busy ? "正在读取书库总览…" : "尚无书库数据，点「刷新」重试。"}</p>}
+          : <p className="oh-fleet-meta">{busy ? "正在读取书库总览…" : "尚无书库数据。"}</p>}
       </div>
     </div>;
   }

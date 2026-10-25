@@ -16,7 +16,7 @@ const REPORT: ConsistencyReport = {
     relations: 2,
     timeline: 4,
     trackingStateRevision: 7,
-    trackingLastChapter: 1
+    trackingLastChapter: 3
   },
   chapter: { path: "长夜行/正文/第2章 雨夜.md", ordinal: 2, title: "第2章 雨夜" },
   chapters: [
@@ -29,7 +29,7 @@ const REPORT: ConsistencyReport = {
       rule: "premature-reveal",
       level: "P1",
       subject: "E001",
-      message: "追踪计划在第 5 章才揭示「铜钥匙的来历」，本章（第 2 章）已出现原文「铜钥匙的来历」。",
+      message: "追踪记录该事实在第 3 章揭示，但本章（第 2 章）早于揭示章，已出现原文「铜钥匙的来历」。",
       evidence: [
         { path: "长夜行/正文/第2章 雨夜.md", line: 3, text: "林远握紧铜钥匙的来历。" },
         { path: "长夜行/追踪/_tracking-state.json", line: 42 }

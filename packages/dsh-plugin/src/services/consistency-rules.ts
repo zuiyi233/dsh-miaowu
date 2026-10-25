@@ -4,7 +4,10 @@
  * 三类规则：
  * - alias-ambiguity（P2）：设定别名同时映射多个实体 / 撞另一个 canonical 名；
  * - location-conflict（P2）：追踪角色位置与本章明确移动/身处句冲突；
- * - premature-reveal（P1）：追踪计划在第 N 章才揭示的事实，本章已出现原文。
+ * - premature-reveal（P1）：追踪记录该事实在第 N 章揭示；回看更早的第 M < N 章时
+ *   发现原文已经出现。追踪 schema 要求已揭示事件的 reveal_chapter <=
+ *   last_committed_chapter，所以这条规则只用于回看旧章节，不会对“计划未来第 N 章揭示”
+ *   的当前写作章生效（那种状态本身非法）。
  *
  * 关系冲突（relation-conflict）暂不实现：设定关系抽取多为表格/自然语言，
  * 反向关系（师徒/父子/敌对）缺少可靠的“相反关系”判定，做出来只会制造假阳性。
@@ -42,8 +45,10 @@ interface Paragraph {
   readonly text: string;
 }
 
-const MIN_REVEAL_WINDOW = 8;
-const MIN_REVEAL_MEANINGFUL = 6;
+/** 事实 meaningful 字符 <= 该长度时，公共片段必须覆盖全长（短事实不允许近似）。 */
+const REVEAL_FULL_COVERAGE_MAX = 12;
+/** 长事实的最长公共片段至少覆盖 meaningful 字符的比例。 */
+const REVEAL_MIN_COVERAGE = 0.6;
 const MAX_EVIDENCE_TEXT = 160;
 // 地点语境抑制：回忆、梦境、过去、计划与明确的离开/前往都不算“本章身处”。
 const LOCATION_SUPPRESS = /回忆|想起|记得|梦见|梦到|梦境|梦|曾|以前|过去|原本|原定|计划|打算|将要|未来|想象|如果|离开|前往|说过|提到|当年|那时|小时候/u;
@@ -262,25 +267,60 @@ function meaningfulCount(text: string): number {
   return [...text.matchAll(MEANINGFUL_CHAR)].length;
 }
 
-/** 在本章逐行找 objective_fact 的 8 字连续原文；跨行不算连续。 */
-function findRevealWindow(lines: readonly Line[], fact: string): { line: Line; window: string } | undefined {
-  const compactFact = fact.replace(/\s+/gu, "");
-  if (compactFact.length < MIN_REVEAL_WINDOW) return undefined;
-  const compactLines = lines.map((line) => ({ line, compact: line.text.replace(/\s+/gu, "") }));
-  for (let index = 0; index + MIN_REVEAL_WINDOW <= compactFact.length; index += 1) {
-    const window = compactFact.slice(index, index + MIN_REVEAL_WINDOW);
-    if (meaningfulCount(window) < MIN_REVEAL_MEANINGFUL) continue;
-    const hit = compactLines.find((item) => item.compact.includes(window));
-    if (hit !== undefined) return { line: hit.line, window };
+/** 紧凑文本与事实的最长公共连续片段；空片段返回 ""。 */
+function longestCommonExcerpt(fact: string, text: string): string {
+  if (fact === "" || text === "") return "";
+  let previous = new Uint32Array(text.length + 1);
+  let current = new Uint32Array(text.length + 1);
+  let bestLength = 0;
+  let bestEnd = 0;
+  for (let left = 1; left <= fact.length; left += 1) {
+    const factChar = fact[left - 1];
+    for (let right = 1; right <= text.length; right += 1) {
+      const length = factChar === text[right - 1] ? (previous[right - 1] ?? 0) + 1 : 0;
+      current[right] = length;
+      if (length > bestLength) {
+        bestLength = length;
+        bestEnd = right;
+      }
+    }
+    const swap = previous;
+    previous = current;
+    current = swap;
+    current.fill(0);
   }
-  return undefined;
+  return text.slice(bestEnd - bestLength, bestEnd);
+}
+
+/**
+ * 在本章逐行找与 objective_fact 的最长公共连续片段（跨行不算连续）。
+ * 只有片段覆盖事实 meaningful 字符的足够比例才命中：短事实（<=12 字）要求全长，
+ * 长事实要求至少 60%，避免“共享场景前缀但事实并未出现”的 P1 假阳性。
+ */
+function findRevealExcerpt(lines: readonly Line[], fact: string): { line: Line; window: string } | undefined {
+  const compactFact = fact.replace(/\s+/gu, "");
+  const factMeaningful = meaningfulCount(compactFact);
+  if (factMeaningful === 0) return undefined;
+  const required = factMeaningful <= REVEAL_FULL_COVERAGE_MAX
+    ? factMeaningful
+    : Math.ceil(factMeaningful * REVEAL_MIN_COVERAGE);
+  let best: { line: Line; window: string; score: number } | undefined;
+  for (const line of lines) {
+    const compact = line.text.replace(/\s+/gu, "");
+    if (compact === "") continue;
+    const window = longestCommonExcerpt(compactFact, compact);
+    if (window === "") continue;
+    const score = meaningfulCount(window);
+    if (best === undefined || score > best.score) best = { line, window, score };
+  }
+  if (best === undefined || best.score < required) return undefined;
+  return { line: best.line, window: best.window };
 }
 
 function runPrematureRevealRule(input: ConsistencyRuleInput, collector: Collector, skipped: string[]): void {
   const tracking = input.index.tracking;
   if (tracking === null) return;
-  const pending = tracking.events.filter((event) => event.revealChapter !== null);
-  if (pending.length === 0) return;
+  if (tracking.events.length === 0) return;
   if (input.chapterOrdinal === null) {
     skipped.push("章节文件名没有章序号，提前揭示检查已跳过。");
     return;
@@ -288,7 +328,7 @@ function runPrematureRevealRule(input: ConsistencyRuleInput, collector: Collecto
   const lines = linesOf(input.chapterText);
   for (const event of tracking.events) {
     if (event.revealChapter === null || event.revealChapter <= input.chapterOrdinal) continue;
-    const hit = findRevealWindow(lines, event.objectiveFact);
+    const hit = findRevealExcerpt(lines, event.objectiveFact);
     if (hit === undefined) continue;
     const summary = event.objectiveFact.length > 40
       ? `${event.objectiveFact.slice(0, 40)}…`
@@ -297,7 +337,8 @@ function runPrematureRevealRule(input: ConsistencyRuleInput, collector: Collecto
       "premature-reveal",
       "P1",
       event.id,
-      `追踪计划在第 ${String(event.revealChapter)} 章才揭示「${summary}」，本章（第 ${String(input.chapterOrdinal)} 章）已出现原文「${hit.window}」。`,
+      `追踪记录该事实在第 ${String(event.revealChapter)} 章揭示，但本章（第 ${String(input.chapterOrdinal)} 章）`
+        + `早于揭示章，已出现原文「${hit.window}」：${summary}。请核对是否提前揭示，或更新追踪的 reveal_chapter。`,
       [
         { path: input.chapterPath, line: hit.line.line, text: evidenceText(hit.line.text) },
         { path: tracking.path, line: event.factLine }

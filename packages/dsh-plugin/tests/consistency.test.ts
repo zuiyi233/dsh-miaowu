@@ -4,8 +4,10 @@ import type {
   FsInfo,
   FsTarget,
   FsVersion,
+  FsWriteIntent,
   FsWriteOutcome
 } from "@deepseek-ai/dsh-fs";
+import { FsError } from "@deepseek-ai/dsh-fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 import { WorkspaceHttpError } from "../src/workspace-route.js";
@@ -35,7 +37,10 @@ function targetOf(path: string): FsTarget {
 let clock = 0;
 
 /** 内存 FileSystem：工作区相对坐标，写入逐条记录，便于断言 GET 零写入。 */
-function memoryFs(seed: Readonly<Record<string, string>> = {}): MemoryWorkspace {
+function memoryFs(
+  seed: Readonly<Record<string, string>> = {},
+  options: { readonly writeFailure?: unknown } = {}
+): MemoryWorkspace {
   const files = new Map<string, { content: string; version: string }>();
   const writes: { readonly path: string; readonly content: string }[] = [];
   const nextVersion = (): string => {
@@ -114,8 +119,21 @@ function memoryFs(seed: Readonly<Record<string, string>> = {}): MemoryWorkspace 
       if (bytes.byteLength > max) throw new Error("FS_TOO_LARGE");
       return bytes;
     },
-    writeText: async (target: FsTarget, content: string): Promise<FsWriteOutcome> => {
-      const before = files.get(target.displayPath)?.content ?? null;
+    writeText: async (
+      target: FsTarget,
+      content: string,
+      intent?: FsWriteIntent
+    ): Promise<FsWriteOutcome> => {
+      if (options.writeFailure !== undefined) throw options.writeFailure;
+      const current = files.get(target.displayPath);
+      if (intent?.kind === "replaceIfVersion"
+        && (current === undefined || current.version !== String(intent.version))) {
+        throw new FsError("stale write", "FS_STALE_VERSION");
+      }
+      if (intent?.kind === "createIfAbsent" && current !== undefined) {
+        throw new FsError("already exists", "FS_NOT_OBSERVED");
+      }
+      const before = current?.content ?? null;
       const version = nextVersion();
       files.set(target.displayPath, { content, version });
       writes.push({ path: target.displayPath, content });
@@ -128,7 +146,13 @@ function memoryFs(seed: Readonly<Record<string, string>> = {}): MemoryWorkspace 
     }
   };
 
-  const realm = { fs, cwd: CWD, root: targetOf(WS) } as unknown as WorkspaceRealm;
+  const realm = {
+    fs,
+    cwd: CWD,
+    root: targetOf(WS),
+    sandboxPolicy: { resolve: () => undefined },
+    agent: { session: { header: { cwd: CWD } } }
+  } as unknown as WorkspaceRealm;
   return {
     realm,
     writes,
@@ -149,7 +173,8 @@ function tracking(overrides: Record<string, unknown> = {}): string {
       E001: {
         id: "E001",
         objective_fact: "江晨在仓库发现带血玉佩",
-        reveal_chapter: 5
+        // schema 要求已揭示事件 reveal_chapter <= last_committed_chapter。
+        reveal_chapter: 2
       }
     },
     ...overrides
@@ -163,9 +188,9 @@ function baseFixture(): Record<string, string> {
     "设定/地点/文工团.md": "# 文工团\n",
     "设定/地点/医院.md": "# 医院\n",
     "追踪/_tracking-state.json": tracking(),
-    "正文/第1章 开端.md": "第1章 开端\n\n江晨来到文工团。",
+    "正文/第1章 开端.md": "第1章 开端\n\n江晨来到文工团。\n\n江晨在仓库发现带血玉佩。",
     "正文/第2章 医院.md": "第2章 医院\n\n江晨来到医院。",
-    "正文/第3章 仓库.md": "第3章 仓库\n\n江晨在仓库发现带血玉佩。",
+    "正文/第3章 仓库.md": "第3章 仓库\n\n江晨在仓库找到一些线索。",
     "正文/第4章 别名.md": "第4章 别名\n\n阿甲推门而入。",
     "正文/第5章 消歧.md": "第5章 消歧\n\n乙看着阿甲推门而入。",
     "正文/第6章 回忆.md": "第6章 回忆\n\n她回忆起江晨来到医院的场景。"
@@ -181,7 +206,7 @@ beforeEach(() => {
 });
 
 describe("checkConsistency 索引与默认章", () => {
-  it("默认选 tracking 的 last_committed_chapter + 1，并给出双侧证据", async () => {
+  it("默认选 tracking 的 last_committed_chapter + 1，并构建只读索引", async () => {
     const state = memoryFs(baseFixture());
     const report = await checkConsistency(state.realm);
     expect(report.chapter?.path).toBe("正文/第3章 仓库.md");
@@ -194,11 +219,8 @@ describe("checkConsistency 索引与默认章", () => {
       trackingStateRevision: 3,
       trackingLastChapter: 2
     });
-    const finding = reportAt(report, "premature-reveal");
-    expect(finding).toBeDefined();
-    expect(finding?.level).toBe("P1");
-    expect(finding?.evidence).toContainEqual(expect.objectContaining({ path: "正文/第3章 仓库.md", line: 3 }));
-    expect(finding?.evidence).toContainEqual(expect.objectContaining({ path: "追踪/_tracking-state.json" }));
+    // 默认章（last + 1）晚于揭示章，提前揭示规则不应命中。
+    expect(reportAt(report, "premature-reveal")).toBeUndefined();
     expect(state.writes).toHaveLength(0);
   });
 
@@ -284,29 +306,56 @@ describe("location-conflict", () => {
 });
 
 describe("premature-reveal", () => {
-  it("计划章节晚于本章且出现 8 字原文时命中 P1", async () => {
-    const report = await checkConsistency(memoryFs(baseFixture()).realm, { chapter: "第3章 仓库.md" });
+  it("回看早于揭示章的旧章节且完整事实出现时命中 P1，并给出双侧证据", async () => {
+    const report = await checkConsistency(memoryFs(baseFixture()).realm, { chapter: "第1章 开端.md" });
     const finding = reportAt(report, "premature-reveal");
     expect(finding?.level).toBe("P1");
-    expect(finding?.message).toContain("第 5 章");
-    expect(finding?.message).toContain("第 3 章");
+    expect(finding?.subject).toBe("E001");
+    expect(finding?.message).toContain("第 2 章");
+    expect(finding?.message).toContain("第 1 章");
+    expect(finding?.message).toContain("江晨在仓库发现带血玉佩");
     expect(finding?.evidence).toHaveLength(2);
+    expect(finding?.evidence).toContainEqual(expect.objectContaining({ path: "正文/第1章 开端.md", line: 5 }));
+    expect(finding?.evidence).toContainEqual(expect.objectContaining({ path: "追踪/_tracking-state.json" }));
   });
 
-  it("计划章节已到或没有连续原文时不报", async () => {
+  it("揭示章已到或本章没有完整事实时不报", async () => {
     const seed = baseFixture();
     seed["追踪/_tracking-state.json"] = tracking({
       timeline: {
-        E001: { id: "E001", objective_fact: "江晨在仓库发现带血玉佩", reveal_chapter: 3 }
+        E001: { id: "E001", objective_fact: "江晨在仓库发现带血玉佩", reveal_chapter: 1 }
       }
     });
-    const reached = await checkConsistency(memoryFs(seed).realm, { chapter: "第3章 仓库.md" });
+    const reached = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 开端.md" });
     expect(reportAt(reached, "premature-reveal")).toBeUndefined();
 
     const changed = baseFixture();
-    changed["正文/第3章 仓库.md"] = "第3章 仓库\n\n江晨在仓库捡到一枚玉佩。";
-    const mismatch = await checkConsistency(memoryFs(changed).realm, { chapter: "第3章 仓库.md" });
+    changed["正文/第1章 开端.md"] = "第1章 开端\n\n江晨在仓库捡到一枚玉佩。";
+    const mismatch = await checkConsistency(memoryFs(changed).realm, { chapter: "第1章 开端.md" });
     expect(reportAt(mismatch, "premature-reveal")).toBeUndefined();
+  });
+
+  it("只共享场景前缀、事实未出现时不报；完整事实出现才报", async () => {
+    const seed = baseFixture();
+    seed["追踪/_tracking-state.json"] = tracking({
+      last_committed_chapter: 3,
+      timeline: {
+        E001: {
+          id: "E001",
+          objective_fact: "江晨在文工团排练厅晕倒并失去记忆",
+          reveal_chapter: 3
+        }
+      }
+    });
+    seed["正文/第1章 开端.md"] = "第1章 开端\n\n江晨在文工团排练厅里唱了一下午。";
+    const sharedPrefix = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 开端.md" });
+    expect(reportAt(sharedPrefix, "premature-reveal")).toBeUndefined();
+
+    seed["正文/第1章 开端.md"] = "第1章 开端\n\n江晨在文工团排练厅晕倒并失去记忆。";
+    const fullFact = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 开端.md" });
+    const finding = reportAt(fullFact, "premature-reveal");
+    expect(finding?.level).toBe("P1");
+    expect(finding?.message).toContain("晕倒并失去记忆");
   });
 });
 
@@ -355,6 +404,70 @@ describe("降级与只读", () => {
     const report = await checkConsistency(state.realm);
     expect(report.book.root).toBe("书A");
     expect(report.chapter?.path).toBe("书A/正文/第1章 起.md");
+  });
+
+  it("书名/正文 布局缺自己的追踪时不回退工作区根的另一本书", async () => {
+    const seed = {
+      ".active-book": "书A",
+      "书A/设定/角色/甲.md": "# 甲\n",
+      "书A/正文/第1章 起.md": "第1章 起\n\n江晨来到医院。",
+      // 工作区根的追踪属于书B：不能被书A 当成权威。
+      "追踪/_tracking-state.json": tracking({
+        book_title: "书B",
+        last_committed_chapter: 5,
+        state_revision: 9,
+        characters: { 江晨: { location: "文工团" } },
+        timeline: {
+          E900: {
+            id: "E900",
+            objective_fact: "江晨在仓库发现带血玉佩",
+            reveal_chapter: 4
+          }
+        }
+      })
+    };
+    const report = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 起.md" });
+    expect(report.book.root).toBe("书A");
+    expect(report.book.title).toBe("书A");
+    expect(report.book.trackingLastChapter).toBeNull();
+    expect(report.book.trackingStateRevision).toBeNull();
+    expect(report.skipped.some((reason) => reason.includes("书A/追踪/_tracking-state.json"))).toBe(true);
+    expect(report.findings).toEqual([]);
+    expect(JSON.stringify(report)).not.toContain("书B");
+    expect(JSON.stringify(report)).not.toContain("E900");
+  });
+
+  it("空的工作区根 正文/ 不会与真实书目录并列成 409", async () => {
+    const seed = {
+      "正文/.keep": "",
+      "书A/设定/角色/甲.md": "# 甲\n",
+      "书A/正文/第1章 起.md": "第1章 起\n\n甲登场。"
+    };
+    const report = await checkConsistency(memoryFs(seed).realm);
+    expect(report.book.root).toBe("书A");
+    expect(report.chapter?.path).toBe("书A/正文/第1章 起.md");
+
+    const emptyOnly = await checkConsistency(memoryFs({ "正文/.keep": "" }).realm);
+    expect(emptyOnly.chapter).toBeNull();
+    expect(emptyOnly.chapters).toEqual([]);
+  });
+
+  it("正文/<书名>/第N章.md 布局用 root='' + 根级设定/追踪即可检查", async () => {
+    const seed = {
+      "设定/角色/江晨.md": "# 江晨\n",
+      "设定/地点/医院.md": "# 医院\n",
+      "追踪/_tracking-state.json": tracking(),
+      "正文/.keep": "",
+      "正文/书A/第1章 起.md": "第1章 起\n\n江晨来到医院。",
+      "正文/书A/第2章 续.md": "第2章 续\n\n江晨回到文工团。"
+    };
+    const report = await checkConsistency(memoryFs(seed).realm, { chapter: "正文/书A/第2章 续.md" });
+    expect(report.book.root).toBe("");
+    expect(report.chapter?.path).toBe("正文/书A/第2章 续.md");
+    expect(report.chapters.map((chapter) => chapter.path)).toEqual([
+      "正文/书A/第1章 起.md",
+      "正文/书A/第2章 续.md"
+    ]);
   });
 
   it("损坏的 .active-book 显式 409", async () => {
@@ -466,6 +579,38 @@ describe("snooze", () => {
     expect(reportAt(report, "location-conflict")).toBeDefined();
     expect(state.writes).toHaveLength(0);
   });
+
+  it("版本冲突返回 409 固定文案，不覆盖并发修改", async () => {
+    const state = memoryFs({
+      ...baseFixture(),
+      ".oh-story/consistency-snooze.json": JSON.stringify({
+        schemaVersion: 1,
+        updatedAt: new Date(0).toISOString(),
+        items: []
+      })
+    }, { writeFailure: new FsError("stale write", "FS_STALE_VERSION") });
+    await expect(snoozeConsistencyFinding(state.realm, {
+      fingerprint: "f",
+      chapterPath: "正文/第2章 医院.md"
+    })).rejects.toMatchObject({
+      status: 409,
+      message: "忽略记录已被其他操作修改，请重试。"
+    });
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it("未知写入错误只回固定文案，不把原始错误（可能含绝对路径）带进响应", async () => {
+    const leak = new Error(`EACCES: permission denied, open '${CWD}/.oh-story/consistency-snooze.json'`);
+    const state = memoryFs(baseFixture(), { writeFailure: leak });
+    const error = await snoozeConsistencyFinding(state.realm, {
+      fingerprint: "f",
+      chapterPath: "正文/第2章 医院.md"
+    }).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(WorkspaceHttpError);
+    expect(error).toMatchObject({ status: 500, message: "写入忽略记录失败。" });
+    expect((error as Error).message).not.toContain(CWD);
+    expect(state.writes).toHaveLength(0);
+  });
 });
 
 describe("loadConsistencyIndex", () => {
@@ -483,5 +628,15 @@ describe("loadConsistencyIndex", () => {
     expect(index.tracking?.characters[0]?.location).toBe("文工团");
     expect(index.tracking?.events[0]?.factLine).toBeGreaterThan(1);
     expect(state.writes).toHaveLength(0);
+  });
+
+  it("正文/<书名> 布局允许回退工作区根的追踪", async () => {
+    const state = memoryFs({
+      "追踪/_tracking-state.json": tracking(),
+      "正文/书A/第1章 起.md": "第1章 起\n\n江晨来到文工团。"
+    });
+    const index = await loadConsistencyIndex(state.realm, "正文/书A");
+    expect(index.tracking?.bookTitle).toBe("测试书");
+    expect(index.tracking?.path).toBe("追踪/_tracking-state.json");
   });
 });

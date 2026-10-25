@@ -375,6 +375,7 @@ export async function scanFleetWorkspace(
   const discoveredBooks = await discoverBookDirectories(fs, rootReal, skipUnreadable);
 
   let books = 0;
+  let booksFromDiscovery = false;
   const shelf = await readTextFile(fs, rootReal, [".oh-story", "shelf.json"], METADATA_MAX_BYTES);
   if (shelf.state === "ok") {
     const parsed = parseJsonText(shelf.text);
@@ -387,45 +388,93 @@ export async function scanFleetWorkspace(
   } else if (shelf.state === "unreadable") {
     skipUnreadable(SHELF_PATH);
   } else {
-    // A workspace the bookshelf has not indexed yet still knows its book dirs.
-    books = discoveredBooks.length;
+    // 书架尚未建立索引时按目录发现回退；具体数量在章节统计后确定，
+    // 空 正文/ 或没有章节的书目录不算一本书。
+    booksFromDiscovery = true;
   }
 
   let chapters = 0;
-  const countChapters = async (absolute: string, id: string): Promise<boolean> => {
+  interface ChapterTally {
+    readonly truncated: boolean;
+    readonly found: boolean;
+    /** 仅根级 正文/ 使用：直接章节算 1 本，每个有章节的子目录各算 1 本。 */
+    readonly books: number;
+  }
+  /**
+   * 数一个目录的直接 `.md`；nested=true 时再数一层子目录的直接 `.md`
+   * （`正文/<书名>/第N章.md`、`正文/<卷>/第N章.md`）。
+   */
+  const countChapters = async (absolute: string, id: string, nested: boolean): Promise<ChapterTally> => {
     const directory = await resolveDirectory(fs, rootReal, absolute);
-    if (directory.state === "absent") return false;
+    if (directory.state === "absent") return { truncated: false, found: false, books: 0 };
     if (directory.state !== "ok") {
       skipUnreadable(id);
-      return false;
+      return { truncated: false, found: false, books: 0 };
     }
     let entries: readonly FleetDirent[];
     try {
       entries = await fs.readdir(directory.real);
     } catch {
       skipUnreadable(id);
-      return false;
+      return { truncated: false, found: false, books: 0 };
     }
-    for (const entry of entries) {
-      if (!entry.isFile() || entry.isSymbolicLink()) continue;
-      if (!entry.name.toLowerCase().endsWith(".md")) continue;
-      chapters += 1;
-      if (chapters > maxChapters) {
-        chapters = maxChapters;
-        return true;
+    let found = false;
+    const countFiles = (list: readonly FleetDirent[]): boolean => {
+      for (const entry of list) {
+        if (!entry.isFile() || entry.isSymbolicLink()) continue;
+        if (!entry.name.toLowerCase().endsWith(".md")) continue;
+        chapters += 1;
+        found = true;
+        if (chapters > maxChapters) {
+          chapters = maxChapters;
+          return true;
+        }
+      }
+      return false;
+    };
+    if (countFiles(entries)) return { truncated: true, found, books: found && nested ? 1 : 0 };
+    const directBooks = nested && found ? 1 : 0;
+    let nestedBooks = 0;
+    if (nested) {
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith(".")) continue;
+        const childDirectory = await resolveDirectory(fs, rootReal, join(directory.real, entry.name));
+        if (childDirectory.state === "absent") continue;
+        if (childDirectory.state !== "ok") {
+          skipUnreadable(`${id}/${entry.name}`);
+          continue;
+        }
+        let childEntries: readonly FleetDirent[];
+        try {
+          childEntries = await fs.readdir(childDirectory.real);
+        } catch {
+          skipUnreadable(`${id}/${entry.name}`);
+          continue;
+        }
+        const before = chapters;
+        const childTruncated = countFiles(childEntries);
+        if (chapters > before) nestedBooks += 1;
+        if (childTruncated) return { truncated: true, found, books: directBooks + nestedBooks };
       }
     }
-    return false;
+    return { truncated: false, found, books: directBooks + nestedBooks };
   };
-  let truncated = await countChapters(join(rootReal, STORY_DIRECTORY), STORY_DIRECTORY);
+  const rootChapters = await countChapters(join(rootReal, STORY_DIRECTORY), STORY_DIRECTORY, true);
+  let truncated = rootChapters.truncated;
+  let booksWithChapters = 0;
   if (!truncated) {
     for (const book of discoveredBooks) {
-      if (await countChapters(join(rootReal, book, STORY_DIRECTORY), `${book}/${STORY_DIRECTORY}`)) {
+      // 根级 正文/ 已单独统计过，不能再把 discoveredBooks 里的 "正文" 当作书名。
+      if (book === STORY_DIRECTORY) continue;
+      const tally = await countChapters(join(rootReal, book, STORY_DIRECTORY), `${book}/${STORY_DIRECTORY}`, false);
+      if (tally.found) booksWithChapters += 1;
+      if (tally.truncated) {
         truncated = true;
         break;
       }
     }
   }
+  if (booksFromDiscovery) books = rootChapters.books + booksWithChapters;
 
   let activeRuns = 0;
   let pausedRuns = 0;
@@ -516,6 +565,7 @@ export async function scanFleetWorkspace(
 
   let tracking = false;
   let trackingInvalid = false;
+  let trackingUnprobed = false;
   const applyTracking = (read: TrackingRead, id: string): void => {
     if (read.state === "ok") tracking = true;
     else if (read.state === "invalid") {
@@ -538,6 +588,11 @@ export async function scanFleetWorkspace(
         bookTrackingPath
       );
       if (tracking) break;
+    }
+    // 超过探测预算且仍未命中：明确标注“未全量探测”，并抑制无解释的 tracking-missing。
+    if (!tracking && discoveredBooks.length > TRACKING_BOOK_LIMIT) {
+      trackingUnprobed = true;
+      skip("tracking-unprobed");
     }
   }
 
@@ -573,7 +628,7 @@ export async function scanFleetWorkspace(
       pushIssue(issues, "search-index-missing", "P2", "检索索引缺失", `未发现可用的 ${INDEX_META_PATH}。`);
     }
   }
-  if (chapters > 0 && !tracking && !trackingInvalid) {
+  if (chapters > 0 && !tracking && !trackingInvalid && !trackingUnprobed) {
     pushIssue(issues, "tracking-missing", "P2", "追踪状态缺失", `已有正文，但未找到 ${TRACKING_PATH}。`);
   }
   if (truncated) {

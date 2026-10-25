@@ -177,7 +177,7 @@ describe("buildFleetOverview", () => {
     expect(summary).toBeDefined();
     if (summary === undefined) return;
     expect(summary.status).toBe("ok");
-    expect(summary.books).toBe(1);
+    expect(summary.books).toBe(2);
     expect(summary.chapters).toBe(2);
     expect(summary.backupCount).toBe(0);
     expect(summary.lastBackupAt).toBeNull();
@@ -350,6 +350,21 @@ describe("fleet root resolution", () => {
     expectNoPath(overview, root);
   });
 
+  it("未 inject 的 workspaceRegistry 属性读取抛错时视为宿主未提供，而不是读取失败", async () => {
+    const context = {
+      get: (): unknown => undefined,
+      get workspaceRegistry(): unknown {
+        throw new Error("cannot get property workspaceRegistry without inject");
+      },
+      logger: () => ({ warn: () => undefined, error: () => undefined }),
+    } as unknown as Context;
+
+    const overview = await buildFleetOverview(context, REALM, { env: {}, now: NOW });
+    expect(overview.supported).toBe(false);
+    expect(overview.reason).toContain(FLEET_ROOTS_ENV);
+    expect(overview.reason).not.toContain("读取失败");
+  });
+
   it("最多扫描 100 个工作区，其余标记为 limit", async () => {
     const base = await makeRoot("fleet-limit-");
     const roots: string[] = [];
@@ -405,6 +420,41 @@ describe("fleet scan limits", () => {
     expect(overview.skipped).toEqual([{ id: "slow", title: "慢", reason: "timeout" }]);
   });
 
+  it("统计 正文/<书名>/第N章.md，空 正文/ 与无章节书目录不增加作品数", async () => {
+    const root = await makeRoot();
+    await writeAt(root, "正文/书A/第1章.md", "一");
+    await writeAt(root, "正文/书A/第2章.md", "二");
+    await writeAt(root, "正文/书A/笔记.txt", "不是章节");
+    await writeAt(root, "正文/.keep", "");
+    await mkdir(join(root, "书B", "正文"), { recursive: true });
+    await mkdir(join(root, "空目录"), { recursive: true });
+
+    const summary = await scanFleetWorkspace(rootOf(root, "嵌套正文"), { now: NOW });
+    expect(summary.chapters).toBe(2);
+    expect(summary.books).toBe(1);
+    expect(summary.issues.map((issue) => issue.id)).toContain("tracking-missing");
+  });
+
+  it("追踪探测受前 20 本预算限制时标记 tracking-unprobed 并抑制 tracking-missing", async () => {
+    const root = await makeRoot();
+    for (let index = 0; index < 21; index += 1) {
+      await writeAt(root, `书${pad(index)}/正文/第1章.md`, "第一章");
+    }
+    // 第 21 本（排序最后）才有追踪；前 20 本预算内探测不到。
+    await writeJsonAt(root, "书20/追踪/_tracking-state.json", {
+      last_committed_chapter: 1,
+      state_revision: 1,
+    });
+
+    const summary = await scanFleetWorkspace(rootOf(root, "大书库"), { now: NOW });
+    expect(summary.chapters).toBe(21);
+    expect(summary.books).toBe(21);
+    expect(summary.tracking).toBe(false);
+    expect(summary.status).toBe("partial");
+    expect(summary.skipped).toContain("tracking-unprobed");
+    expect(summary.issues.map((issue) => issue.id)).not.toContain("tracking-missing");
+  });
+
   it("根目录不可读进入 skipped", async () => {
     const missing = join(await makeRoot("fleet-base-"), "does-not-exist");
     const overview = await build(registryOf([{ id: "gone", path: missing, title: "消失" }]), { now: NOW });
@@ -456,5 +506,25 @@ describe("fleet cache", () => {
       now: NOW + FLEET_REFRESH_INTERVAL_MS + 1 + FLEET_CACHE_TTL_MS,
     });
     expect(expired.workspaces[0]?.books).toBe(3);
+  });
+
+  it("扫描预算参数进入缓存签名，不同超时配置不会复用旧结果", async () => {
+    const root = await makeRoot();
+    const registry = registryOf([{ id: "w1", path: root, title: "预算" }]);
+    await writeJsonAt(root, ".oh-story/shelf.json", { schemaVersion: 1, entries: [shelfEntry("甲")] });
+
+    const first = await build(registry, { now: NOW, perWorkspaceTimeoutMs: 300 });
+    expect(first.workspaces[0]?.books).toBe(1);
+
+    await writeJsonAt(root, ".oh-story/shelf.json", {
+      schemaVersion: 1,
+      entries: [shelfEntry("甲"), shelfEntry("乙")],
+    });
+    const differentBudget = await build(registry, { now: NOW + 1_000, perWorkspaceTimeoutMs: 600 });
+    expect(differentBudget.workspaces[0]?.books).toBe(2);
+
+    const sameBudgetCached = await build(registry, { now: NOW + 2_000, perWorkspaceTimeoutMs: 600 });
+    expect(sameBudgetCached.workspaces[0]?.books).toBe(2);
+    expect(sameBudgetCached.generatedAt).toBe(differentBudget.generatedAt);
   });
 });

@@ -13,7 +13,7 @@
  */
 import type { BookDocInput, BookSidecar, EntityType } from "./analysis.js";
 import { parseBookTree } from "./analysis.js";
-import type { FsTarget } from "@deepseek-ai/dsh-fs";
+import type { FsDirEntry, FsTarget } from "@deepseek-ai/dsh-fs";
 import {
   CONSISTENCY_MAX_CHAPTERS,
   CONSISTENCY_MAX_SETTING_FILES,
@@ -34,6 +34,8 @@ export const CONSISTENCY_DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const ACTIVE_BOOK_MAX_BYTES = 4 * 1024;
 const SETTING_WALK_DEPTH = 6;
 const SETTING_SCAN_LIMIT = 2_000;
+/** 正文/ 下一层书名目录的枚举上限，避免超长连载目录拖慢检查。 */
+const NESTED_BOOK_DIRECTORY_LIMIT = 200;
 const TRACKING_LINE_WINDOW = 80;
 const MAX_ENTITY_NAME_LENGTH = 16;
 const MAX_ALIAS_LENGTH = 12;
@@ -43,6 +45,7 @@ const SECTION_TITLE = /^(?:角色|人物|档案|势力|门派|家族|组织|宗�
 const ALIAS_HEADING = /^##\s*别名\s*$/u;
 const HEADING_ANY = /^#{1,6}\s+/u;
 const H1_HEADING = /^#\s+(.+?)\s*$/u;
+const CHAPTER_FILE = /^第0*(\d+)章/u;
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
 const FRONT_MATTER_NAME = /^name\s*[:：]\s*(.+?)\s*$/mu;
 const UNKNOWN_LOCATIONS = new Set(["", "未明确", "未知", "不详", "不明", "无"]);
@@ -216,6 +219,85 @@ async function isDirectory(realm: WorkspaceRealm, relative: string): Promise<boo
   }
 }
 
+/** 列目录；路径不可解析/越界/读取失败都返回 undefined，由调用方决定降级方式。 */
+async function listEntries(realm: WorkspaceRealm, relative: string): Promise<FsDirEntry[] | undefined> {
+  try {
+    const target = await realm.fs.resolve(relative, { cwd: realm.cwd });
+    if (!realm.fs.contains(realm.root, target)) return undefined;
+    return await realm.fs.listDir(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/** 把 `正文/` 下的文件名解析成章节；不符合 `第N章*.md` 的文件一律忽略。 */
+function chapterFromEntry(realm: WorkspaceRealm, directory: string, entry: FsDirEntry): ConsistencyChapterFile | undefined {
+  if (entry.type !== "file" || !entry.name.endsWith(".md") || !realm.fs.contains(realm.root, entry.target)) {
+    return undefined;
+  }
+  const title = entry.name.slice(0, -3);
+  const match = CHAPTER_FILE.exec(title);
+  if (match?.[1] === undefined) return undefined;
+  const ordinal = Number(match[1]);
+  if (!Number.isSafeInteger(ordinal) || ordinal < 0) return undefined;
+  return {
+    path: directory === "" ? entry.name : `${directory}/${entry.name}`,
+    ordinal,
+    title
+  };
+}
+
+async function collectChapterFiles(
+  realm: WorkspaceRealm,
+  directory: string,
+  chapters: ConsistencyChapterFile[]
+): Promise<void> {
+  const entries = await listEntries(realm, directory);
+  if (entries === undefined) return;
+  for (const entry of entries) {
+    const chapter = chapterFromEntry(realm, directory, entry);
+    if (chapter !== undefined) chapters.push(chapter);
+  }
+}
+
+/**
+ * `正文/<书名>/第N章.md`（一层）布局：书正文在 正文/ 子目录里、设定/追踪在工作区根。
+ * 只枚举一层，避免把深层目录当章节；受路径包含约束。
+ */
+async function collectNestedChapterFiles(
+  realm: WorkspaceRealm,
+  directory: string,
+  chapters: ConsistencyChapterFile[]
+): Promise<void> {
+  const entries = await listEntries(realm, directory);
+  if (entries === undefined) return;
+  let probed = 0;
+  for (const entry of entries) {
+    if (entry.type !== "directory" || entry.name.startsWith(".")) continue;
+    if (probed >= NESTED_BOOK_DIRECTORY_LIMIT) return;
+    probed += 1;
+    if (!realm.fs.contains(realm.root, entry.target)) continue;
+    await collectChapterFiles(realm, `${directory}/${entry.name}`, chapters);
+  }
+}
+
+/** 根级 `正文/` 是否有直接或一层嵌套的章节文件；空目录不算。 */
+async function storyDirectoryHasChapters(realm: WorkspaceRealm): Promise<boolean> {
+  const entries = await listEntries(realm, CONSISTENCY_CHAPTER_DIRECTORY);
+  if (entries === undefined) return false;
+  let probed = 0;
+  for (const entry of entries) {
+    if (chapterFromEntry(realm, CONSISTENCY_CHAPTER_DIRECTORY, entry) !== undefined) return true;
+    if (entry.type !== "directory" || entry.name.startsWith(".")) continue;
+    if (probed >= NESTED_BOOK_DIRECTORY_LIMIT) return false;
+    probed += 1;
+    if (!realm.fs.contains(realm.root, entry.target)) continue;
+    const children = await listEntries(realm, `${CONSISTENCY_CHAPTER_DIRECTORY}/${entry.name}`);
+    if (children?.some((child) => chapterFromEntry(realm, "", child) !== undefined)) return true;
+  }
+  return false;
+}
+
 /** `.active-book` 优先；没有时只在候选唯一的情况下选中，多书一律显式报错。 */
 export async function detectConsistencyBook(realm: WorkspaceRealm): Promise<ConsistencyBookDetection> {
   const active = await readWorkspaceText(realm, CONSISTENCY_ACTIVE_BOOK_FILE, ACTIVE_BOOK_MAX_BYTES);
@@ -240,9 +322,11 @@ export async function detectConsistencyBook(realm: WorkspaceRealm): Promise<Cons
 
   const candidates = new Set<string>();
   for (const name of await discoverBookDirectories(realm).catch(() => [])) candidates.add(name);
+  // 工作区根只有在确实是“根级书”（根级 设定/追踪，或 正文/ 里真的有章节）时才算候选；
+  // 空 正文/ 目录不能被当成一本书与真实书目录并列，否则会误报多书 409。
   if (await isDirectory(realm, CONSISTENCY_SETTING_DIRECTORY)
     || await isDirectory(realm, "追踪")
-    || await isDirectory(realm, CONSISTENCY_CHAPTER_DIRECTORY)) {
+    || await storyDirectoryHasChapters(realm)) {
     candidates.add("");
   }
   const sorted = [...candidates].sort(compareText);
@@ -559,9 +643,16 @@ async function readTracking(
   maxBytes: number,
   skipped: string[]
 ): Promise<ConsistencyTrackingIndex | null> {
+  /*
+   * 只有 `正文/<书名>` 布局（书正文在 正文/ 子目录、设定/追踪在工作区根）才允许回退根级追踪。
+   * `书名/正文/` 布局（root="书名"）缺自己的追踪时必须返回 null：工作区根的追踪属于另一本书，
+   * 拿来当本书权威会产生假 P2 和另一本书的书名。
+   */
   const candidates = root === ""
     ? [CONSISTENCY_TRACKING_FILE]
-    : [joinPath(root, CONSISTENCY_TRACKING_FILE), CONSISTENCY_TRACKING_FILE];
+    : root.startsWith(`${CONSISTENCY_CHAPTER_DIRECTORY}/`)
+      ? [joinPath(root, CONSISTENCY_TRACKING_FILE), CONSISTENCY_TRACKING_FILE]
+      : [joinPath(root, CONSISTENCY_TRACKING_FILE)];
   for (const path of candidates) {
     const read = await readWorkspaceText(realm, path, maxBytes);
     if (read.kind === "content") return parseTracking(path, read.content, skipped);
@@ -570,7 +661,7 @@ async function readTracking(
       return null;
     }
   }
-  skipped.push("没有找到 追踪/_tracking-state.json，角色位置与提前揭示检查已跳过。");
+  skipped.push(`没有找到 ${joinPath(root, CONSISTENCY_TRACKING_FILE)}，角色位置与提前揭示检查已跳过。`);
   return null;
 }
 
@@ -633,38 +724,19 @@ export async function loadConsistencyIndex(
   };
 }
 
-/** 正文/ 下的 `第N章*.md`；没有 正文/ 时回退到书根。 */
+/** 正文/ 下的 `第N章*.md`（含一层 `正文/<书名|卷>/`）；没有 正文/ 时回退到书根。 */
 export async function listConsistencyChapters(
   realm: WorkspaceRealm,
   root: string
 ): Promise<ConsistencyChapterFile[]> {
   const storyDirectory = joinPath(root, CONSISTENCY_CHAPTER_DIRECTORY);
-  const directory = await isDirectory(realm, storyDirectory) ? storyDirectory : root;
+  const hasStoryDirectory = await isDirectory(realm, storyDirectory);
+  const directory = hasStoryDirectory ? storyDirectory : root;
   if (directory === "" && !await isDirectory(realm, "")) return [];
-  let entries;
-  try {
-    const target = await realm.fs.resolve(directory, { cwd: realm.cwd });
-    if (!realm.fs.contains(realm.root, target)) return [];
-    entries = await realm.fs.listDir(target);
-  } catch {
-    return [];
-  }
   const chapters: ConsistencyChapterFile[] = [];
-  for (const entry of entries) {
-    if (entry.type !== "file" || !entry.name.endsWith(".md") || !realm.fs.contains(realm.root, entry.target)) {
-      continue;
-    }
-    const title = entry.name.slice(0, -3);
-    const match = /^第0*(\d+)章/u.exec(title);
-    if (match?.[1] === undefined) continue;
-    const ordinal = Number(match[1]);
-    if (!Number.isSafeInteger(ordinal) || ordinal < 0) continue;
-    chapters.push({
-      path: directory === "" ? entry.name : `${directory}/${entry.name}`,
-      ordinal,
-      title
-    });
-  }
+  await collectChapterFiles(realm, directory, chapters);
+  // 单书放在 正文/<书名>/ 或 正文/<卷>/ 时也纳入（一层），受路径包含约束。
+  if (hasStoryDirectory) await collectNestedChapterFiles(realm, storyDirectory, chapters);
   chapters.sort((left, right) => (left.ordinal ?? 0) - (right.ordinal ?? 0) || compareText(left.path, right.path));
   // 超长连载只保留最近的章节，默认章（最新章）才不会被截掉。
   return chapters.length > CONSISTENCY_MAX_CHAPTERS

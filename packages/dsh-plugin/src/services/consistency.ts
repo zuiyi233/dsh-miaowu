@@ -5,8 +5,13 @@
  * `.oh-story/consistency-snooze.json`（schemaVersion 1）。
  * 设定缺失、追踪损坏、章节不可读都降级为空报告 + skipped，不返回 500。
  */
+import type { FsVersion } from "@deepseek-ai/dsh-fs";
 import type { WorkspaceRealm } from "../workspace-route.js";
-import { WorkspaceHttpError } from "../workspace-route.js";
+import {
+  mapFsError,
+  readVersionedFile,
+  WorkspaceHttpError
+} from "../workspace-route.js";
 import {
   CONSISTENCY_RULESET_VERSION,
   CONSISTENCY_SCHEMA_VERSION,
@@ -51,7 +56,14 @@ interface SnoozeLoad {
   readonly records: readonly ConsistencySnoozeRecord[];
   readonly skipped: readonly string[];
   readonly corrupt: boolean;
+  /** 读取时的文件版本；缺失（首次创建）时为 undefined，用于 CAS 写入。 */
+  readonly version: FsVersion | undefined;
 }
+
+type SnoozeFileRead =
+  | { readonly state: "content"; readonly content: string; readonly version: FsVersion }
+  | { readonly state: "missing" }
+  | { readonly state: "skipped"; readonly reason: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -90,14 +102,38 @@ function asSnoozeRecord(value: unknown): ConsistencySnoozeRecord | undefined {
   };
 }
 
+/** 读取忽略记录并保留版本号；读取与版本必须来自同一快照（readVersionedFile 已重试）。 */
+async function readSnoozeFile(realm: WorkspaceRealm, maxBytes: number): Promise<SnoozeFileRead> {
+  let target;
+  try {
+    target = await realm.fs.resolve(CONSISTENCY_SNOOZE_FILE, { cwd: realm.cwd });
+  } catch {
+    return { state: "skipped", reason: "路径无法解析" };
+  }
+  if (!realm.fs.contains(realm.root, target)) return { state: "missing" };
+  try {
+    const file = await readVersionedFile(realm.fs, target, maxBytes);
+    return { state: "content", content: file.content, version: file.version };
+  } catch (error) {
+    if (error instanceof WorkspaceHttpError) {
+      if (error.status === 404) return { state: "missing" };
+      if (error.status === 413) return { state: "skipped", reason: `超过 ${String(maxBytes)} 字节上限` };
+      if (error.status === 415) return { state: "skipped", reason: "不是普通文件或不是有效的 UTF-8 文本" };
+      return { state: "skipped", reason: "文件正在被修改" };
+    }
+    return { state: "skipped", reason: "读取失败" };
+  }
+}
+
 async function loadSnoozes(realm: WorkspaceRealm, maxBytes: number): Promise<SnoozeLoad> {
-  const read = await readWorkspaceText(realm, CONSISTENCY_SNOOZE_FILE, maxBytes);
-  if (read.kind === "missing") return { records: [], skipped: [], corrupt: false };
-  if (read.kind === "skipped") {
+  const read = await readSnoozeFile(realm, maxBytes);
+  if (read.state === "missing") return { records: [], skipped: [], corrupt: false, version: undefined };
+  if (read.state === "skipped") {
     return {
       records: [],
       skipped: [`忽略记录无法读取（${read.reason}），已按无忽略记录继续。`],
-      corrupt: true
+      corrupt: true,
+      version: undefined
     };
   }
   let value: unknown;
@@ -107,21 +143,24 @@ async function loadSnoozes(realm: WorkspaceRealm, maxBytes: number): Promise<Sno
     return {
       records: [],
       skipped: ["忽略记录 .oh-story/consistency-snooze.json 不是合法 JSON，已按无忽略记录继续。"],
-      corrupt: true
+      corrupt: true,
+      version: read.version
     };
   }
   if (!isRecord(value) || !Array.isArray(value["items"])) {
     return {
       records: [],
       skipped: ["忽略记录 .oh-story/consistency-snooze.json 结构不合法，已按无忽略记录继续。"],
-      corrupt: true
+      corrupt: true,
+      version: read.version
     };
   }
   if (value["schemaVersion"] !== CONSISTENCY_SNOOZE_SCHEMA_VERSION) {
     return {
       records: [],
       skipped: ["忽略记录 schemaVersion 不是 1，已按无忽略记录继续。"],
-      corrupt: true
+      corrupt: true,
+      version: read.version
     };
   }
   const records: ConsistencySnoozeRecord[] = [];
@@ -134,7 +173,8 @@ async function loadSnoozes(realm: WorkspaceRealm, maxBytes: number): Promise<Sno
   return {
     records,
     skipped: dropped === 0 ? [] : [`忽略记录中有 ${String(dropped)} 条结构不合法，已跳过。`],
-    corrupt: false
+    corrupt: false,
+    version: read.version
   };
 }
 
@@ -290,10 +330,26 @@ export async function snoozeConsistencyFinding(
     throw new WorkspaceHttpError(403, "忽略记录路径离开了工作区。");
   }
   try {
-    await realm.fs.writeText(target, `${JSON.stringify(payload, null, 2)}\n`);
+    await realm.fs.writeText(
+      target,
+      `${JSON.stringify(payload, null, 2)}\n`,
+      loaded.version === undefined
+        ? { kind: "createIfAbsent" }
+        : { kind: "replaceIfVersion", version: loaded.version },
+      undefined,
+      realm.sandboxPolicy.resolve({ session: realm.agent.session })
+    );
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new WorkspaceHttpError(500, `写入忽略记录失败：${message}`);
+    const mapped = mapFsError(error);
+    if (mapped !== undefined) {
+      // 读取后文件被其他操作改写（或并发创建）时固定 409，让客户端重读后重试。
+      if (mapped.status === 412) {
+        throw new WorkspaceHttpError(409, "忽略记录已被其他操作修改，请重试。");
+      }
+      throw mapped;
+    }
+    // 未知错误只回固定文案：Node fs 的错误原文可能带工作区绝对路径。
+    throw new WorkspaceHttpError(500, "写入忽略记录失败。");
   }
   return { path: CONSISTENCY_SNOOZE_FILE, added: true, total: items.length };
 }

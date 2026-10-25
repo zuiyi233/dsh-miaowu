@@ -98,7 +98,7 @@ describe("FleetView", () => {
     expect(html).toContain("风险 3");
     expect(html).toContain("暂停任务 1");
     expect(html).toContain("待确认候选 2");
-    expect(html).toContain("正常（1）");
+    expect(html).toContain("可读（1）");
     expect(html).toContain("部分可读（1）");
     expect(html).toContain("长夜书");
     expect(html).toContain("根目录：长夜书");
@@ -115,6 +115,20 @@ describe("FleetView", () => {
     expect(html).toContain("离线书 · 扫描超时");
     expect(html).not.toContain("E:\\");
     expect(html).not.toContain("C:\\");
+  });
+
+  it("status=ok 但带 P1 时不显示「正常」而显示「可读」", () => {
+    const html = render(overviewOf({
+      workspaces: [
+        summaryOf({
+          issues: [{ id: "run-paused", level: "P1", title: "有暂停的任务", detail: "1 个任务处于 paused。" }]
+        })
+      ],
+      totals: { workspaces: 1, books: 2, chapters: 5, pausedRuns: 1, pendingCandidates: 2, issues: 1 },
+      skipped: []
+    }));
+    expect(html).toContain("可读（1）");
+    expect(html).not.toContain("正常");
   });
 
   it("supported:false 时显示原因与 OH_STORY_FLEET_ROOTS 配置说明", () => {

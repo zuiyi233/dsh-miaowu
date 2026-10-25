@@ -142,7 +142,13 @@ function readRegistryService(context: Context): unknown {
   } catch {
     // Fall through to the property form used by unit-test contexts.
   }
-  return (context as unknown as { readonly workspaceRegistry?: unknown }).workspaceRegistry;
+  // 真宿主里未 inject 的服务属性 getter 会抛 “cannot get property ... without inject”；
+  // 这等同于“宿主未提供注册表”，不能让它冒泡成“读取失败”。
+  try {
+    return (context as unknown as { readonly workspaceRegistry?: unknown }).workspaceRegistry;
+  } catch {
+    return undefined;
+  }
 }
 
 function probeRegistry(context: Context): RegistryProbe {
@@ -239,7 +245,7 @@ async function mapLimit<T, R>(
   limit: number,
   worker: (item: T, index: number) => Promise<R>
 ): Promise<R[]> {
-  const results = new Array<R>(items.length);
+  const results = new Array<R | undefined>(items.length);
   let next = 0;
   const run = async (): Promise<void> => {
     while (true) {
@@ -254,7 +260,26 @@ async function mapLimit<T, R>(
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, () => run())
   );
-  return results;
+  // 过滤 undefined 缺口：即使入参含 undefined 洞也不把空洞带进调用方。
+  return results.filter((value): value is R => value !== undefined);
+}
+
+interface ScanLimits {
+  readonly perWorkspace: number;
+  readonly total: number;
+  readonly concurrency: number;
+}
+
+/** 扫描预算集中归一化，缓存签名与实际执行共用同一份数值。 */
+function scanLimits(options: FleetBuildOptions): ScanLimits {
+  return {
+    perWorkspace: Math.max(1, options.perWorkspaceTimeoutMs ?? FLEET_PER_WORKSPACE_TIMEOUT_MS),
+    total: Math.max(1, options.totalTimeoutMs ?? FLEET_TOTAL_TIMEOUT_MS),
+    concurrency: Math.max(
+      1,
+      Math.min(FLEET_MAX_CONCURRENCY, options.concurrency ?? FLEET_MAX_CONCURRENCY)
+    )
+  };
 }
 
 async function withTimeout<T>(work: Promise<T>, timeoutMs: number): Promise<T | typeof TIMEOUT> {
@@ -283,17 +308,12 @@ async function scanRoots(
   options: FleetBuildOptions,
   now: number
 ): Promise<{ readonly summaries: FleetWorkspaceSummary[]; readonly skipped: FleetWorkspaceSkip[] }> {
-  const perWorkspace = Math.max(1, options.perWorkspaceTimeoutMs ?? FLEET_PER_WORKSPACE_TIMEOUT_MS);
-  const total = Math.max(1, options.totalTimeoutMs ?? FLEET_TOTAL_TIMEOUT_MS);
-  const concurrency = Math.max(
-    1,
-    Math.min(FLEET_MAX_CONCURRENCY, options.concurrency ?? FLEET_MAX_CONCURRENCY)
-  );
-  const deadline = Date.now() + total;
-  const outcomes = await mapLimit(roots, concurrency, async (root): Promise<ScanOutcome> => {
+  const limits = scanLimits(options);
+  const deadline = Date.now() + limits.total;
+  const outcomes = await mapLimit(roots, limits.concurrency, async (root): Promise<ScanOutcome> => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { skip: { id: root.id, title: root.title, reason: "timeout" } };
-    const budget = Math.min(perWorkspace, remaining);
+    const budget = Math.min(limits.perWorkspace, remaining);
     try {
       const result = await withTimeout(
         scanFleetWorkspace(root, {
@@ -378,8 +398,10 @@ export async function buildFleetOverview(
     reason: "limit",
   }));
   const skipped = [...resolution.skipped, ...overflow];
+  const limits = scanLimits(options);
   const signature = JSON.stringify({
     max,
+    limits: [limits.perWorkspace, limits.total, limits.concurrency],
     reason: resolution.reason ?? null,
     roots: roots.map((root) => [root.id, root.path, root.title, root.rootLabel]),
     overflow: overflow.map((entry) => [entry.id, entry.title]),

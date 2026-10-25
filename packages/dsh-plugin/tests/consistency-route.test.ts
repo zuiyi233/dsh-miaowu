@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Context } from "@deepseek-ai/cordis";
 import type { FileSystem, FsDirEntry, FsInfo, FsTarget, FsVersion, FsWriteIntent, FsWriteOutcome } from "@deepseek-ai/dsh-fs";
+import { FsError } from "@deepseek-ai/dsh-fs";
 import { describe, expect, it } from "vitest";
 import { handleConsistencyRequest } from "../src/services/consistency-route.js";
 import type { ConsistencyFinding, ConsistencyReport, ConsistencySnoozeResult } from "../src/services/consistency-contract.js";
 
 const CWD = "E:\\work\\demo";
 const SESSION_ID = "session-1";
+const SNOOZE_PATH = ".oh-story/consistency-snooze.json";
 
 type MemoryFs = Pick<FileSystem, "resolve" | "contains" | "stat" | "listDir" | "readBytes" | "writeText">;
 
@@ -14,6 +16,8 @@ interface Harness {
   readonly fs: MemoryFs;
   readonly store: Map<string, { content: string; version: string }>;
   readonly writes: string[];
+  readonly intents: FsWriteIntent[];
+  readonly policies: unknown[];
   read(path: string): string | undefined;
 }
 
@@ -30,9 +34,14 @@ function keyOf(path: string, cwd?: string): string {
   return absolute.replace(/\/{2,}/gu, "/").replace(/\/+$/u, "");
 }
 
-function setup(seed: Readonly<Record<string, string>> = {}): Harness {
+function setup(
+  seed: Readonly<Record<string, string>> = {},
+  options: { readonly writeError?: unknown } = {}
+): Harness {
   const store = new Map<string, { content: string; version: string }>();
   const writes: string[] = [];
+  const intents: FsWriteIntent[] = [];
+  const policies: unknown[] = [];
   let clock = 0;
   const nextVersion = (): string => {
     clock += 1;
@@ -81,11 +90,20 @@ function setup(seed: Readonly<Record<string, string>> = {}): Harness {
         ...[...files].map((name) => ({ name, type: "file" as const, target: targetOf(`${prefix}${name}`) }))
       ];
     },
-    writeText: async (entry: FsTarget, content: string, expected?: FsWriteIntent): Promise<FsWriteOutcome> => {
+    writeText: async (
+      entry: FsTarget,
+      content: string,
+      expected?: FsWriteIntent
+    ): Promise<FsWriteOutcome> => {
+      if (expected !== undefined) intents.push(expected);
+      if (options.writeError !== undefined) throw options.writeError;
       const current = store.get(entry.displayPath);
       if (expected?.kind === "replaceIfVersion"
         && (current === undefined || current.version !== String(expected.version))) {
-        throw new Error("FS_STALE_VERSION");
+        throw new FsError("stale write", "FS_STALE_VERSION");
+      }
+      if (expected?.kind === "createIfAbsent" && current !== undefined) {
+        throw new FsError("already exists", "FS_NOT_OBSERVED");
       }
       const outcome: FsWriteOutcome = {
         operation: current === undefined ? "create" : "update",
@@ -103,6 +121,8 @@ function setup(seed: Readonly<Record<string, string>> = {}): Harness {
     fs,
     store,
     writes,
+    intents,
+    policies,
     read: (path: string): string | undefined => store.get(keyOf(path))?.content
   };
 }
@@ -113,7 +133,14 @@ function fakeContext(harness: Harness): Context {
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return harness.fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") {
+          return {
+            resolve: (request: unknown): unknown => {
+              harness.policies.push(request);
+              return undefined;
+            }
+          };
+        }
         return undefined;
       }
     }
@@ -179,9 +206,9 @@ function workspaceSeed(): Record<string, string> {
       book_title: "路由书",
       schema_version: 4,
       state_revision: 1,
-      last_committed_chapter: 1,
+      last_committed_chapter: 2,
       characters: { 江晨: { location: "文工团" } },
-      timeline: { E001: { id: "E001", objective_fact: "江晨在仓库发现带血玉佩", reveal_chapter: 9 } }
+      timeline: { E001: { id: "E001", objective_fact: "江晨在仓库发现带血玉佩", reveal_chapter: 1 } }
     }, null, 2),
     [`${CWD}/正文/第1章 起.md`]: "第1章 起\n\n江晨来到文工团。",
     [`${CWD}/正文/第2章 医院.md`]: "第2章 医院\n\n江晨来到医院。"
@@ -300,6 +327,46 @@ describe("POST /oh-story/consistency/snooze", () => {
       chapterPath: "../outside.md"
     });
     expect(traversal.status).toBe(400);
+    expect(harness.writes).toHaveLength(0);
+  });
+
+  it("写入错误只返回固定文案，不泄漏工作区绝对路径", async () => {
+    const harness = setup(workspaceSeed(), {
+      writeError: new Error(`EACCES: permission denied, open '${CWD}\\${SNOOZE_PATH.replace("/", "\\")}'`)
+    });
+    const result = await callRoute(harness, "POST", "/oh-story/consistency/snooze", {
+      confirm: true,
+      fingerprint: "f",
+      chapterPath: "正文/第1章 起.md"
+    });
+    expect(result.status).toBe(500);
+    expect(asRecord(result.body).error).toBe("写入忽略记录失败。");
+    expect(JSON.stringify(result.body)).not.toContain(CWD);
+    expect(harness.writes).toHaveLength(0);
+  });
+
+  it("已有忽略记录时用读取版本做 CAS 并传 sandbox policy；版本冲突返回 409 固定文案", async () => {
+    const stored = JSON.stringify({
+      schemaVersion: 1,
+      updatedAt: new Date(0).toISOString(),
+      items: []
+    });
+    const harness = setup({
+      ...workspaceSeed(),
+      [`${CWD}/${SNOOZE_PATH}`]: stored
+    }, { writeError: new FsError("stale write", "FS_STALE_VERSION") });
+    const version = harness.store.get(`${CWD}/${SNOOZE_PATH}`)?.version;
+    expect(version).toBeDefined();
+
+    const result = await callRoute(harness, "POST", "/oh-story/consistency/snooze", {
+      confirm: true,
+      fingerprint: "f",
+      chapterPath: "正文/第1章 起.md"
+    });
+    expect(result.status).toBe(409);
+    expect(asRecord(result.body).error).toBe("忽略记录已被其他操作修改，请重试。");
+    expect(harness.intents).toEqual([{ kind: "replaceIfVersion", version }]);
+    expect(harness.policies).toEqual([{ session: { header: { cwd: CWD } } }]);
     expect(harness.writes).toHaveLength(0);
   });
 });

@@ -155,6 +155,8 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [pending, setPending] = useState<string | undefined>(undefined);
   const requestId = useRef(0);
+  // 当前“用户想看”的章节路径：切章时立刻更新，避免忽略请求结束时用旧章节覆盖新选择。
+  const activeChapter = useRef<string | undefined>(undefined);
   const busy = pending !== undefined;
 
   const load = useCallback(async (chapterPath: string | undefined, signal?: AbortSignal): Promise<void> => {
@@ -168,6 +170,7 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
       const response = await fetch(url.toString(), signal === undefined ? undefined : { signal });
       const payload = await jsonOrThrow<ConsistencyReport>(response);
       if (id !== requestId.current) return;
+      activeChapter.current = payload.chapter?.path;
       setReport(payload);
     } catch (failure) {
       if (id !== requestId.current) return;
@@ -189,6 +192,7 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
   }, [load, report]);
 
   const selectChapter = useCallback((path: string): void => {
+    activeChapter.current = path;
     void load(path);
   }, [load]);
 
@@ -215,7 +219,11 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
         })
       });
       const result = await jsonOrThrow<ConsistencySnoozeResult>(response);
-      await load(current.path);
+      // 忽略请求期间用户可能已切到别的章：只在仍停在被忽略的那一章时重载，
+      // 否则不要用点击时的旧 path 覆盖用户刚切到的新章。
+      if (activeChapter.current === current.path) {
+        await load(current.path);
+      }
       setNotice(result.added
         ? `已忽略：${RULE_LABELS[finding.rule]} · ${finding.subject}`
         : "这条已经在忽略列表中。");
