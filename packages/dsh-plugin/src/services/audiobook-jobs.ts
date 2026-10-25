@@ -101,6 +101,15 @@ const createQueues = new Map<string, Promise<void>>();
 class JobConflictError extends WorkspaceHttpError {}
 
 /**
+ * 任务状态本身不允许执行（completed/running）：这不是“执行失败”，调用方不能把
+ * 任务改判 failed，否则会把别人正在跑的任务或已完成结果改坏。
+ */
+class JobStateError extends WorkspaceHttpError {}
+
+/** 重启恢复对“刚更新过”的残留 running 的宽限期：避免误暂停另一个进程正在跑的任务。 */
+export const AUDIOBOOK_RECOVERY_RECENT_GRACE_MS = 30_000;
+
+/**
  * 在同一“项目+章节”上串行执行创建：并发调用排在上一笔结算之后，使“列出活动
  * 任务 → 写入新任务”在单宿主进程内成为临界区。任务 ID 随机、新文件走
  * `createIfAbsent`，文件系统层面拦不住两笔并发创建同时通过判据。上一笔无论
@@ -266,6 +275,43 @@ async function auditJobSafe(
   }
 }
 
+/**
+ * 顶层失败（脚本损坏/项目读不到/门禁拒绝）也要留一条 failed 审计。项目加载失败
+ * 时用空 model 与 `unknown` 音色照写，不因审计失败覆盖原始错误。
+ */
+async function auditFailureSafe(
+  realm: WorkspaceRealm,
+  runtime: AudiobookJobRuntime,
+  job: AudiobookJob,
+): Promise<void> {
+  try {
+    let model = "";
+    let voice = "unknown";
+    try {
+      const record = await loadAudiobookProject(realm, job.projectPath);
+      model = record.project.tts.model;
+      voice = record.project.cast.find((member) => member.kind === "narrator")?.voice ?? "unknown";
+    } catch {
+      // 项目/角色表不可读同样要留下失败事件。
+    }
+    await appendAudiobookAudit(realm, {
+      jobId: job.id,
+      chapter: job.chapter,
+      event: "failed",
+      model,
+      voice,
+      chars: job.chars,
+      cacheHits: job.cacheHits,
+      requests: job.actualRequests,
+      estimatedCost: job.estimatedCost,
+      actualRequests: job.actualRequests,
+      at: runtime.now(),
+    });
+  } catch {
+    // 审计落盘失败不改变任务结果，也不覆盖调用方拿到的原始错误。
+  }
+}
+
 function pushWarning(warnings: AudiobookJobWarning[], warning: AudiobookJobWarning): void {
   if (warnings.length >= JOB_WARNING_LIMIT) return;
   if (warnings.some((entry) => entry.segmentId === warning.segmentId && entry.code === warning.code)) return;
@@ -421,7 +467,17 @@ export async function planChapterBatch(
       skipped.push({ chapter, reason: "active", message: "该章节已有排队或进行中的有声剧任务。" });
       continue;
     }
-    const scriptRecord = await loadChapterScript(realm, record.path, chapter);
+    let scriptRecord: Awaited<ReturnType<typeof loadChapterScript>>;
+    try {
+      scriptRecord = await loadChapterScript(realm, record.path, chapter);
+    } catch (error) {
+      // 单章脚本损坏（坏 JSON/schema/超限等）只跳过该章，不拖垮整批创建。
+      if (error instanceof WorkspaceHttpError) {
+        skipped.push({ chapter, reason: "script-invalid", message: "章节脚本无法读取，请重新生成脚本。" });
+        continue;
+      }
+      throw error;
+    }
     if (scriptRecord === undefined) {
       skipped.push({ chapter, reason: "missing-script", message: "章节脚本不存在，请先生成脚本。" });
       continue;
@@ -465,8 +521,9 @@ export async function planChapterBatch(
 
 /**
  * 批量创建：先按 `planChapterBatch` 判定可创建章节，再逐章走单章创建（保留
- * “同一项目+章节只有一个活动任务”的串行判据）。计划后到创建前被别的调用抢先
- * 的章节落进 `skipped.conflict`，不会重复建任务或重复计费。
+ * “同一项目+章节只有一个活动任务”的串行判据）。计划后到创建前脚本被改坏/被抢先
+ * 的章节落进 `skipped`（`conflict` / `script-invalid`），其余章节照常创建，不会
+ * 因为一章失败丢掉已创建的任务。
  */
 export async function createChapterJobs(
   realm: WorkspaceRealm,
@@ -483,9 +540,15 @@ export async function createChapterJobs(
       const created = await createChapterJob(realm, record, item.chapter, runtime, { autoResume: options.autoResume === true });
       jobs.push(created.job);
     } catch (error) {
-      if (error instanceof WorkspaceHttpError && error.status === 409) {
-        skipped.push({ chapter: item.chapter, reason: "conflict", message: error.message });
-        continue;
+      if (error instanceof WorkspaceHttpError) {
+        if (error.status === 409) {
+          skipped.push({ chapter: item.chapter, reason: "conflict", message: error.message });
+          continue;
+        }
+        if (error.status === 413 || error.status === 422 || error.status === 404) {
+          skipped.push({ chapter: item.chapter, reason: "script-invalid", message: "章节脚本无法读取，请重新生成脚本。" });
+          continue;
+        }
       }
       throw error;
     }
@@ -493,16 +556,57 @@ export async function createChapterJobs(
   return { jobs, skipped };
 }
 
+/** 状态门禁：只有排队/暂停/失败的任务允许再执行；completed/running 一律 409。 */
+function assertJobRunnable(job: AudiobookJob): void {
+  if (job.status === "completed") throw new JobStateError(409, "已完成的有声剧任务不能再次执行。");
+  if (job.status === "running") throw new JobStateError(409, "该有声剧任务正在执行或尚未从上次中断中恢复，请先恢复中断任务。");
+}
+
+/** 执行前的共享门禁结果：项目、脚本与本次预估，交给真正的执行体避免重复读盘。 */
+export interface PreparedChapterExecution {
+  readonly project: AudiobookProject;
+  readonly script: AudiobookScript;
+  readonly estimate: AudiobookCostEstimate;
+}
+
 /**
- * 执行章节任务：先确认密钥（503 在改状态之前）再置 running；每次执行都从内容
- * 寻址缓存重算完成数（暂停/失败重跑不会重复累计），实际请求数保持累计。逐段
- * 检查取消标记、命中缓存则跳过请求、未命中才合成并写缓存；单段失败只记录到
- * failedSegments 并继续后续段。每段结束后用 CAS 持久化，冲突返回 409；最终
- * 有任何失败段则 failed，否则 completed。
+ * 所有付费执行入口（新建后的后台执行、显式 run、重启恢复）共用的可执行门禁：
+ * 状态必须是 queued/paused/failed；脚本存在且非空；正文 sha256 仍新鲜；说话人
+ * 均已指派；按当前缓存预估的字符数不超过单章上限。返回结果供执行体复用。
+ */
+export async function prepareChapterExecution(
+  realm: WorkspaceRealm,
+  loaded: AudiobookJobRecord,
+  runtime: AudiobookJobRuntime,
+): Promise<PreparedChapterExecution> {
+  assertJobRunnable(loaded.job);
+  const projectRecord = await loadAudiobookProject(realm, loaded.job.projectPath);
+  const scriptRecord = await loadChapterScript(realm, loaded.job.projectPath, loaded.job.chapter);
+  if (scriptRecord === undefined) throw new WorkspaceHttpError(409, "章节脚本不存在，无法执行有声剧任务。");
+  const script = scriptRecord.script;
+  if (script.segments.length === 0) throw new WorkspaceHttpError(409, "章节脚本没有可生成的片段。");
+  // 排队/暂停后正文、脚本或角色表可能被改过：付费前再拦一次，任务落 failed 而不是用旧文本计费。
+  await assertScriptSourceFresh(realm, script);
+  const cast = resolveCast(projectRecord.project);
+  assertAssignable(cast, script);
+  const estimate = await planChapterJob(realm, projectRecord, script, runtime);
+  if (estimate.chars > projectRecord.project.tts.maxCharsPerChapter) {
+    throw new WorkspaceHttpError(409, `章节字符数超过单章上限（${String(projectRecord.project.tts.maxCharsPerChapter)}）。`);
+  }
+  return { project: projectRecord.project, script, estimate };
+}
+
+/**
+ * 执行章节任务：先过共享门禁（状态/脚本新鲜度/指派/单章上限），再置 running；
+ * 每次执行都从内容寻址缓存重算完成数（暂停/失败重跑不会重复累计），实际请求数
+ * 由 TTS 客户端每次真正发请求时回调累加。逐段检查取消标记、命中缓存则跳过请求、
+ * 未命中才合成并写缓存；单段失败只记录到 failedSegments 并继续后续段。每段结束
+ * 后用 CAS 持久化，冲突返回 409；最终有任何失败段则 failed，否则 completed。
  *
  * 同一任务在同一进程内只允许一个执行者，第二次调用直接 409。任务加载成功后的
- * 任何顶层失败都会尽力把 queued/running 的任务标成 failed（CAS 冲突除外），
- * 不让任务永远停在 running；任务文件已被其他执行者推进时保留对方状态。
+ * 任何顶层失败都会尽力把 queued/paused/failed 的任务标成 failed（CAS 冲突除外），
+ * 并补一条 failed 审计，不让任务永远停在 running；任务文件已被其他执行者推进时
+ * 保留对方状态。状态本身不允许执行（completed/running）时不改任务状态。
  */
 export async function runChapterJob(
   realm: WorkspaceRealm,
@@ -516,11 +620,22 @@ export async function runChapterJob(
   try {
     const loaded = await loadAudiobookJob(realm, id);
     try {
-      // 密钥检查也放在这里：queued/running 的任务缺密钥时要落成 failed，不能卡住章节。
+      assertJobRunnable(loaded.job);
+      // 密钥检查也放在这里：queued/paused 的任务缺密钥时要落成 failed，不能卡住章节。
       const apiKey = requireTtsKey(runtime);
-      return await executeChapterJob(realm, loaded, apiKey, runtime);
+      const prepared = await prepareChapterExecution(realm, loaded, runtime);
+      return await executeChapterJob(realm, loaded, prepared, apiKey, runtime);
     } catch (error) {
-      await markAudiobookJobFailed(realm, loaded.job.id, runtime, error);
+      if (!(error instanceof JobStateError)) {
+        const marked = await markAudiobookJobFailed(realm, loaded.job.id, runtime, error);
+        if (marked) {
+          const current = await loadAudiobookJob(realm, id).catch(() => undefined);
+          // 只有任务确实停在 failed 才写失败审计，避免覆盖别人刚完成的结果。
+          if (current !== undefined && current.job.status === "failed") {
+            await auditFailureSafe(realm, runtime, current.job);
+          }
+        }
+      }
       throw error;
     }
   } finally {
@@ -529,45 +644,43 @@ export async function runChapterJob(
 }
 
 /** 尽力把失败的任务落成 failed；不覆盖已完成/暂停状态，也不与 CAS 冲突对抗。
- * 传入 `expectedVersion` 时只在任务版本未变时落盘，避免路由门禁失败误改另一个执行者刚认领的任务。 */
+ * 传入 `expectedVersion` 时只在任务版本未变时落盘，避免路由门禁失败误改另一个执行者刚认领的任务。
+ * 返回是否真的改判（调用方据此决定是否补 failed 审计）。 */
 export async function markAudiobookJobFailed(
   realm: WorkspaceRealm,
   jobId: string,
   runtime: AudiobookJobRuntime,
   error: unknown,
   expectedVersion?: string,
-): Promise<void> {
-  if (error instanceof JobConflictError) return;
+): Promise<boolean> {
+  if (error instanceof JobConflictError) return false;
   try {
     const current = await loadAudiobookJob(realm, jobId);
-    if (current.job.status !== "queued" && current.job.status !== "running") return;
-    if (expectedVersion !== undefined && current.version !== expectedVersion) return;
+    if (current.job.status !== "queued" && current.job.status !== "running") return false;
+    if (expectedVersion !== undefined && current.version !== expectedVersion) return false;
     await persistJob(realm, {
       ...current.job,
       status: "failed",
       updatedAt: runtime.now(),
     }, current.version);
+    return true;
   } catch {
     // 任务文件已被其他执行者推进或不可写：保留原状态，让调用方看到原始错误。
+    return false;
   }
 }
 
 async function executeChapterJob(
   realm: WorkspaceRealm,
   loaded: AudiobookJobRecord,
+  prepared: PreparedChapterExecution,
   apiKey: string,
   runtime: AudiobookJobRuntime,
 ): Promise<AudiobookJob> {
-  const projectRecord = await loadAudiobookProject(realm, loaded.job.projectPath);
-  const scriptRecord = await loadChapterScript(realm, loaded.job.projectPath, loaded.job.chapter);
-  if (scriptRecord === undefined) throw new WorkspaceHttpError(409, "章节脚本不存在，无法执行有声剧任务。");
-  const project = projectRecord.project;
+  const project = prepared.project;
+  const script = prepared.script;
   const cast = resolveCast(project);
   const extension = audioExtension(project);
-  const script = scriptRecord.script;
-  if (script.segments.length === 0) throw new WorkspaceHttpError(409, "章节脚本没有可生成的片段。");
-  // 排队后脚本/角色表可能被改过：执行前再拦一次未指派，任务落 failed 而不是用错音色。
-  assertAssignable(cast, script);
 
   let record = await persistJob(realm, {
     ...loaded.job,
@@ -632,6 +745,10 @@ async function executeChapterJob(
           responseFormat: extension,
           speed: project.tts.speed,
           apiKey,
+          // 真实请求数在每次发起 HTTP 前累加：重试、读音频失败都算一次尝试。
+          onAttempt: () => {
+            actualRequests += 1;
+          },
         });
         await writeCachedSegment(realm, runtime.binary, key, extension, bytes, {
           model: project.tts.model,
@@ -642,7 +759,6 @@ async function executeChapterJob(
           createdAt: runtime.now(),
         });
         completed += 1;
-        actualRequests += 1;
       } catch (error) {
         failed.push({ segmentId: segment.id, error: error instanceof Error ? error.message : "未知错误" });
       }
@@ -750,21 +866,64 @@ export async function listAudiobookJobs(realm: WorkspaceRealm): Promise<Audioboo
   return jobs;
 }
 
+/** 恢复入口的作用域与模式；缺省时保持“所有项目、queued+paused”的旧行为。 */
+export interface AudiobookRecoveryOptions {
+  /** 只处理该项目的任务；必须是工作区相对项目路径且确实存在任务记录。 */
+  readonly path?: string;
+  /** 只续跑 `paused && autoResume`，不碰 queued（用于面板重启后的自动恢复）。 */
+  readonly autoResumeOnly?: boolean;
+}
+
+/** 拒绝把 fs/未知异常原文（可能含绝对路径）透传给响应。 */
+function recoveryMessage(error: unknown): string {
+  return error instanceof WorkspaceHttpError ? error.message : "恢复失败。";
+}
+
+/** 执行门禁失败映射到稳定的 skipped 原因；其余错误仍进 errors。 */
+function executionSkipReason(error: unknown): string | undefined {
+  if (!(error instanceof WorkspaceHttpError)) return undefined;
+  if (error.status === 413 || error.status === 422) return "script-invalid";
+  if (error.status !== 409) return undefined;
+  if (error.message.includes("源文件已变化")) return "stale-source";
+  if (error.message.includes("单章上限")) return "over-limit";
+  if (error.message.includes("脚本不存在")) return "missing-script";
+  if (error.message.includes("对白")) return "unassigned";
+  return undefined;
+}
+
+function recoveryScopePath(raw: string): string {
+  const path = relativePathOrNull(raw);
+  const segments = path === null ? [] : path.split("/");
+  if (path === null || segments.length !== 3 || segments[0] !== AUDIOBOOK_ROOT || segments[2] !== "project.json") {
+    throw new WorkspaceHttpError(400, "有声剧项目路径无效。");
+  }
+  return path;
+}
+
 /**
  * 重启后显式恢复：不创建新任务、不起后台定时器。
  *
- * 1. 扫描任务文件；没有进程内执行者的残留 `running` 用 CAS 改判 `paused` 并写明
- *    恢复原因（与执行者并发时 CAS 冲突只跳过，不覆盖别人进度）。
- * 2. 对 `autoResume: true` 的 `queued`/`paused` 任务，按所属项目的章节顺序串行
- *    续跑；缺密钥、已在执行或不满足条件的任务只进 `skipped`，不改状态。
- * 3. 续跑复用内容寻址缓存，已合成片段不会再计费；已完成/失败任务不再重跑，所以
- *    第二次调用是幂等的。
+ * 1. 扫描任务文件（可用 `path` 收窄到单个项目）；没有进程内执行者的残留
+ *    `running` 用 CAS 改判 `paused` 并写明恢复原因。`updatedAt` 在 30 秒宽限期
+ *    内的残留任务视为可能仍在别的进程里跑，只记 `recent`，不改状态。
+ * 2. 对 `autoResume: true` 的 `queued`/`paused` 任务（`autoResumeOnly` 时只要
+ *    paused），按所属项目的章节顺序串行续跑；续跑前重新 load 任务，确认它仍是
+ *    快照时的 queued/paused 且版本未变，否则只记 `changed`。
+ * 3. 续跑复用内容寻址缓存，已合成片段不会再计费；门禁失败（正文过期/超限等）
+ *    落进 `skipped`，错误信息不透传 fs 原文。第二次调用幂等。
  */
 export async function recoverAudiobookJobs(
   realm: WorkspaceRealm,
   runtime: AudiobookJobRuntime,
+  options: AudiobookRecoveryOptions = {},
 ): Promise<AudiobookRecoveryReport> {
-  const listed = await listAudiobookJobs(realm);
+  const scopePath = options.path === undefined ? undefined : recoveryScopePath(options.path);
+  const autoResumeOnly = options.autoResumeOnly === true;
+  const allJobs = await listAudiobookJobs(realm);
+  const listed = scopePath === undefined ? allJobs : allJobs.filter((job) => job.projectPath === scopePath);
+  if (scopePath !== undefined && listed.length === 0) {
+    throw new WorkspaceHttpError(404, "该有声剧项目没有任务记录。");
+  }
   const paused: { jobId: string; chapter: string }[] = [];
   const resumed: { jobId: string; chapter: string; status: AudiobookJobStatus }[] = [];
   const skipped: { jobId: string; chapter: string; reason: string }[] = [];
@@ -789,7 +948,7 @@ export async function recoverAudiobookJobs(
       jobs.push(await loadAudiobookJob(realm, job.id));
       await loadProject(job.projectPath);
     } catch (error) {
-      errors.push({ jobId: job.id, chapter: job.chapter, message: error instanceof Error ? error.message : "任务读取失败。" });
+      errors.push({ jobId: job.id, chapter: job.chapter, message: recoveryMessage(error) });
     }
   }
   const orderOf = (job: AudiobookJob): number => {
@@ -804,11 +963,16 @@ export async function recoverAudiobookJobs(
   const latest = new Map<string, AudiobookJobRecord>();
   for (const record of jobs) latest.set(record.job.id, record);
 
-  // 第一轮：残留 running → paused。已在执行的任务只跳过，绝不改状态。
+  // 第一轮：残留 running → paused。刚更新过的任务可能仍在别的进程里跑，只记 recent。
+  const now = runtime.now();
   for (const record of jobs) {
     if (record.job.status !== "running") continue;
     if (isAudiobookJobInFlight(realm, record.job.id)) {
       skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "in-flight" });
+      continue;
+    }
+    if (now - record.job.updatedAt <= AUDIOBOOK_RECOVERY_RECENT_GRACE_MS) {
+      skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "recent" });
       continue;
     }
     try {
@@ -816,7 +980,7 @@ export async function recoverAudiobookJobs(
         ...record.job,
         status: "paused",
         recoveryReason: "进程重启后检测到没有执行者的 running 任务，已标记为暂停。",
-        updatedAt: runtime.now(),
+        updatedAt: now,
       }, record.version);
       latest.set(record.job.id, pausedRecord);
       paused.push({ jobId: record.job.id, chapter: record.job.chapter });
@@ -829,31 +993,30 @@ export async function recoverAudiobookJobs(
         skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "conflict" });
         continue;
       }
-      errors.push({
-        jobId: record.job.id,
-        chapter: record.job.chapter,
-        message: error instanceof Error ? error.message : "恢复任务状态失败。",
-      });
+      errors.push({ jobId: record.job.id, chapter: record.job.chapter, message: recoveryMessage(error) });
     }
   }
 
-  // 第二轮：autoResume 的 queued/paused 按章节顺序串行续跑。
+  // 第二轮：autoResume 的 queued/paused 按章节顺序串行续跑（autoResumeOnly 只碰 paused）。
   const candidates = [...latest.values()]
     .filter((record) => record.job.autoResume
-      && (record.job.status === "queued" || record.job.status === "paused")
+      && (autoResumeOnly ? record.job.status === "paused" : (record.job.status === "queued" || record.job.status === "paused"))
       && !isAudiobookJobInFlight(realm, record.job.id))
     .sort((left, right) => left.job.projectPath.localeCompare(right.job.projectPath)
       || orderOf(left.job) - orderOf(right.job)
       || left.job.chapter.localeCompare(right.job.chapter, "zh-Hans-CN"));
-  // 非自动续跑的排队/暂停任务只报告，交给用户显式恢复，不擅自计费。
+  // 非自动续跑的排队/暂停任务只报告，交给用户显式恢复，不擅自计费；
+  // autoResumeOnly 模式下 autoResume 的 queued 任务也不动，明确报告为 queued。
   for (const record of [...latest.values()].sort((left, right) =>
     left.job.projectPath.localeCompare(right.job.projectPath)
     || orderOf(left.job) - orderOf(right.job)
     || left.job.chapter.localeCompare(right.job.chapter, "zh-Hans-CN"))) {
-    if (!record.job.autoResume
-      && (record.job.status === "queued" || record.job.status === "paused")
-      && !isAudiobookJobInFlight(realm, record.job.id)) {
+    if (record.job.status !== "queued" && record.job.status !== "paused") continue;
+    if (isAudiobookJobInFlight(realm, record.job.id)) continue;
+    if (!record.job.autoResume) {
       skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "manual" });
+    } else if (autoResumeOnly && record.job.status === "queued") {
+      skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "queued" });
     }
   }
   let ttsKeyPresent = true;
@@ -871,15 +1034,29 @@ export async function recoverAudiobookJobs(
       skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "in-flight" });
       continue;
     }
+    // 快照到续跑之间任务可能被别的进程推进：重新 load，只续跑仍是 queued/paused 且版本未变者。
+    let current: AudiobookJobRecord;
+    try {
+      current = await loadAudiobookJob(realm, record.job.id);
+    } catch (error) {
+      errors.push({ jobId: record.job.id, chapter: record.job.chapter, message: recoveryMessage(error) });
+      continue;
+    }
+    if (current.version !== record.version
+      || (current.job.status !== "queued" && current.job.status !== "paused")) {
+      skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason: "changed" });
+      continue;
+    }
     try {
       const done = await runChapterJob(realm, record.job.id, runtime);
       resumed.push({ jobId: record.job.id, chapter: record.job.chapter, status: done.status });
     } catch (error) {
-      errors.push({
-        jobId: record.job.id,
-        chapter: record.job.chapter,
-        message: error instanceof Error ? error.message : "续跑失败。",
-      });
+      const reason = executionSkipReason(error);
+      if (reason !== undefined) {
+        skipped.push({ jobId: record.job.id, chapter: record.job.chapter, reason });
+        continue;
+      }
+      errors.push({ jobId: record.job.id, chapter: record.job.chapter, message: recoveryMessage(error) });
     }
   }
 

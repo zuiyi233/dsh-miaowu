@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { FsTarget } from "@deepseek-ai/dsh-fs";
 import { describe, expect, it, vi } from "vitest";
 import { AUDIOBOOK_AUDIT_FILE, AUDIOBOOK_JOB_ROOT, type AudiobookJob, type AudiobookProject } from "../src/services/audiobook-contract.js";
 import { readAudiobookAudit } from "../src/services/audiobook-audit.js";
@@ -17,7 +18,7 @@ import { loadAudiobookProject } from "../src/services/audiobook-project.js";
 import { OpenAiCompatibleTtsClient, type TtsClient } from "../src/services/audiobook-tts.js";
 import type { CommandResult, CommandRunner } from "../src/services/audiobook-export.js";
 import { memoryBinaryFileStore } from "../src/services/audiobook-binary.js";
-import { memoryRealm } from "./audiobook-fixtures.js";
+import { memoryRealm, type MemoryRealm } from "./audiobook-fixtures.js";
 
 const PROJECT_PATH = "有声剧/长夜行/project.json";
 const SECRET = "sk-n4d-secret";
@@ -90,6 +91,20 @@ function sampleBook(count: number): SampleBook {
 
 function chapterAt(book: SampleBook, index: number): string {
   return book.chapters[index] ?? "";
+}
+
+/** 改写正文（保留 CAS 语义），用于模拟“暂停后正文被改”。 */
+async function replaceSource(realm: MemoryRealm["realm"], path: string, content: string): Promise<void> {
+  const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+  const info = await realm.fs.stat(target);
+  if (info === undefined) throw new Error("测试源文件缺失。");
+  await realm.fs.writeText(
+    target,
+    content,
+    { kind: "replaceIfVersion", version: info.version },
+    undefined,
+    realm.sandboxPolicy.resolve({ session: realm.agent.session }),
+  );
 }
 
 const unusedTts: TtsClient = {
@@ -192,6 +207,32 @@ describe("批量创建", () => {
       message: "章节脚本不存在，请先生成脚本。",
     }]);
   });
+
+  it("一章脚本损坏时预览跳过它，其余章节照常创建", async () => {
+    const book = sampleBook(3);
+    const broken = chapterAt(book, 1);
+    const seed = { ...book.seed, [`有声剧/长夜行/脚本/${broken}.json`]: "{broken" };
+    const { realm } = memoryRealm(seed);
+    const record = await loadAudiobookProject(realm, PROJECT_PATH);
+    const runtime = runtimeFor();
+
+    const preview = await planChapterBatch(realm, record, book.chapters, runtime);
+    expect(preview.estimates.map((item) => item.chapter)).toEqual([chapterAt(book, 0), chapterAt(book, 2)]);
+    expect(preview.skipped).toEqual([{
+      chapter: broken,
+      reason: "script-invalid",
+      message: "章节脚本无法读取，请重新生成脚本。",
+    }]);
+
+    const created = await createChapterJobs(realm, record, book.chapters, runtime);
+    expect(created.jobs.map((job) => job.chapter)).toEqual([chapterAt(book, 0), chapterAt(book, 2)]);
+    expect(created.jobs.every((job) => job.status === "queued")).toBe(true);
+    expect(created.skipped).toEqual([{
+      chapter: broken,
+      reason: "script-invalid",
+      message: "章节脚本无法读取，请重新生成脚本。",
+    }]);
+  });
 });
 
 describe("重启后显式恢复", () => {
@@ -206,7 +247,10 @@ describe("重启后显式恢复", () => {
     const runtime = runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl }));
     const { realm } = memoryRealm({
       ...book.seed,
-      [`${AUDIOBOOK_JOB_ROOT}/stale.json`]: jobDocument(book, "stale", chapterAt(book, 2), { status: "running" }),
+      [`${AUDIOBOOK_JOB_ROOT}/stale.json`]: jobDocument(book, "stale", chapterAt(book, 2), {
+        status: "running",
+        updatedAt: NOW - 60_000,
+      }),
       [`${AUDIOBOOK_JOB_ROOT}/auto-2.json`]: jobDocument(book, "auto-2", chapterAt(book, 1), { autoResume: true }),
       [`${AUDIOBOOK_JOB_ROOT}/auto-1.json`]: jobDocument(book, "auto-1", chapterAt(book, 0), { autoResume: true }),
     });
@@ -248,10 +292,192 @@ describe("重启后显式恢复", () => {
     expect(report.skipped).toEqual([{ jobId: "manual", chapter: chapterAt(book, 0), reason: "manual" }]);
     expect((await loadAudiobookJob(realm, "manual")).job.status).toBe("paused");
   });
+
+  it("30 秒内更新过的残留 running 只记 recent，不误暂停另一个进程的任务", async () => {
+    const book = sampleBook(1);
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [`${AUDIOBOOK_JOB_ROOT}/fresh.json`]: jobDocument(book, "fresh", chapterAt(book, 0), {
+        status: "running",
+        updatedAt: NOW - 5_000,
+      }),
+    });
+
+    const report = await recoverAudiobookJobs(realm, runtimeFor());
+
+    expect(report.paused).toEqual([]);
+    expect(report.skipped).toEqual([{ jobId: "fresh", chapter: chapterAt(book, 0), reason: "recent" }]);
+    expect((await loadAudiobookJob(realm, "fresh")).job.status).toBe("running");
+  });
+
+  it("暂停后正文被改：recover 不合成，skipped 标记 stale-source", async () => {
+    const book = sampleBook(1);
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [`${AUDIOBOOK_JOB_ROOT}/stale-source.json`]: jobDocument(book, "stale-source", chapterAt(book, 0), {
+        status: "paused",
+        autoResume: true,
+      }),
+    });
+    await replaceSource(realm, book.sources[0] ?? "", "正文已经被改写。");
+    const fetchImpl = vi.fn(async (): Promise<Response> =>
+      new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-type": "audio/mpeg" } }));
+
+    const report = await recoverAudiobookJobs(realm, runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl })));
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(report.resumed).toEqual([]);
+    expect(report.skipped).toEqual([{ jobId: "stale-source", chapter: chapterAt(book, 0), reason: "stale-source" }]);
+    // 暂停任务被门禁挡住时保持 paused（可修复正文后重试），不会被改判 failed。
+    expect((await loadAudiobookJob(realm, "stale-source")).job.status).toBe("paused");
+  });
+
+  it("超过单章字符上限：recover 不合成，skipped 标记 over-limit", async () => {
+    const book = sampleBook(1);
+    const overLimit: AudiobookProject = { ...book.project, tts: { ...book.project.tts, maxCharsPerChapter: 1 } };
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [PROJECT_PATH]: JSON.stringify(overLimit),
+      [`${AUDIOBOOK_JOB_ROOT}/over.json`]: jobDocument(book, "over", chapterAt(book, 0), {
+        status: "paused",
+        autoResume: true,
+      }),
+    });
+    const fetchImpl = vi.fn(async (): Promise<Response> =>
+      new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-type": "audio/mpeg" } }));
+
+    const report = await recoverAudiobookJobs(realm, runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl })));
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(report.skipped).toEqual([{ jobId: "over", chapter: chapterAt(book, 0), reason: "over-limit" }]);
+  });
+
+  it("快照后任务版本变化：recover 标记 changed，不重复合成", async () => {
+    const book = sampleBook(1);
+    const state = memoryRealm({
+      ...book.seed,
+      [`${AUDIOBOOK_JOB_ROOT}/paused-1.json`]: jobDocument(book, "paused-1", chapterAt(book, 0), {
+        status: "paused",
+        autoResume: true,
+      }),
+    });
+    const jobPath = `${AUDIOBOOK_JOB_ROOT}/paused-1.json`;
+    const fs = state.realm.fs;
+    const originalReadBytes = fs.readBytes.bind(fs);
+    let jobReads = 0;
+    fs.readBytes = async (target: FsTarget, signal: AbortSignal | undefined, maxBytes: number): Promise<Uint8Array> => {
+      if (target.displayPath === jobPath) {
+        jobReads += 1;
+        // 第 3 次读是续跑前的复核：模拟另一个进程刚推进了任务版本。
+        if (jobReads === 3) {
+          const resolved = await fs.resolve(jobPath, { cwd: state.realm.cwd });
+          const info = await fs.stat(resolved);
+          if (info === undefined) throw new Error("测试任务文件缺失。");
+          await fs.writeText(
+            resolved,
+            jobDocument(book, "paused-1", chapterAt(book, 0), {
+              status: "paused",
+              autoResume: true,
+              updatedAt: NOW + 1,
+            }),
+            { kind: "replaceIfVersion", version: info.version },
+            undefined,
+            state.realm.sandboxPolicy.resolve({ session: state.realm.agent.session }),
+          );
+        }
+      }
+      return await originalReadBytes(target, signal, maxBytes);
+    };
+    const fetchImpl = vi.fn(async (): Promise<Response> =>
+      new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-type": "audio/mpeg" } }));
+
+    const report = await recoverAudiobookJobs(state.realm, runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl })));
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(report.resumed).toEqual([]);
+    expect(report.skipped).toEqual([{ jobId: "paused-1", chapter: chapterAt(book, 0), reason: "changed" }]);
+  });
+
+  it("path 作用域只扫描并续跑该项目；不存在的项目 404", async () => {
+    const book = sampleBook(1);
+    const otherPath = "有声剧/别书/project.json";
+    const otherSource = "正文/第0009章_别书.md";
+    const otherChapter = "第0009章_别书";
+    const otherText = "别书正文。";
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [otherSource]: otherText,
+      [otherPath]: JSON.stringify({
+        ...book.project,
+        source: { bookRoot: "正文", chapters: [otherSource] },
+      }),
+      [`有声剧/别书/脚本/${otherChapter}.json`]: JSON.stringify({
+        schemaVersion: 1,
+        chapter: otherChapter,
+        sourcePath: otherSource,
+        sourceSha256: createHash("sha256").update(otherText, "utf8").digest("hex"),
+        segments: [{
+          id: "s-1",
+          kind: "narration",
+          speakerId: "narrator",
+          text: otherText,
+          sourceStart: 0,
+          sourceEnd: otherText.length,
+        }],
+      }),
+      [`${AUDIOBOOK_JOB_ROOT}/main.json`]: jobDocument(book, "main", chapterAt(book, 0), {
+        status: "paused",
+        autoResume: true,
+      }),
+      [`${AUDIOBOOK_JOB_ROOT}/other.json`]: jobDocument(book, "other", otherChapter, {
+        projectPath: otherPath,
+        sourcePath: otherSource,
+        status: "paused",
+        autoResume: true,
+      }),
+    });
+    const fetchImpl = vi.fn(async (): Promise<Response> =>
+      new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-type": "audio/mpeg" } }));
+    const runtime = runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl }));
+
+    const scoped = await recoverAudiobookJobs(realm, runtime, { path: PROJECT_PATH });
+    expect(scoped.scanned).toBe(1);
+    expect(scoped.resumed.map((item) => item.jobId)).toEqual(["main"]);
+    expect((await loadAudiobookJob(realm, "other")).job.status).toBe("paused");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    await expect(recoverAudiobookJobs(realm, runtime, { path: "有声剧/不存在/project.json" }))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it("autoResumeOnly 只续跑 paused 的自动任务，不碰 queued", async () => {
+    const book = sampleBook(2);
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [`${AUDIOBOOK_JOB_ROOT}/queued-1.json`]: jobDocument(book, "queued-1", chapterAt(book, 0), {
+        autoResume: true,
+      }),
+      [`${AUDIOBOOK_JOB_ROOT}/paused-2.json`]: jobDocument(book, "paused-2", chapterAt(book, 1), {
+        status: "paused",
+        autoResume: true,
+      }),
+    });
+
+    const report = await recoverAudiobookJobs(realm, runtimeFor(new OpenAiCompatibleTtsClient({
+      fetchImpl: async (): Promise<Response> =>
+        new Response(new Uint8Array([1, 2]), { status: 200, headers: { "content-type": "audio/mpeg" } }),
+    })), { autoResumeOnly: true });
+
+    expect(report.scanned).toBe(2);
+    expect(report.resumed.map((item) => item.jobId)).toEqual(["paused-2"]);
+    expect(report.skipped).toEqual([{ jobId: "queued-1", chapter: chapterAt(book, 0), reason: "queued" }]);
+    expect((await loadAudiobookJob(realm, "queued-1")).job.status).toBe("queued");
+    expect((await loadAudiobookJob(realm, "paused-2")).job.status).toBe("completed");
+  });
 });
 
 describe("成本与请求审计", () => {
-  it("创建 + 完成写入 created/completed，汇总请求与费用，文件无正文无密钥", async () => {
+  it("创建 + 完成写入 created/completed，汇总按任务最新一条计一次，文件无正文无密钥", async () => {
     const book = sampleBook(1);
     const { realm, read } = memoryRealm(book.seed);
     const binary = memoryBinaryFileStore();
@@ -274,13 +500,68 @@ describe("成本与请求审计", () => {
     expect(view.records.map((recordEntry) => recordEntry.event)).toEqual(["completed", "created"]);
     expect(view.summary.events.created).toBe(1);
     expect(view.summary.events.completed).toBe(1);
+    expect(view.summary.records).toBe(2);
+    // 同一任务的 created/completed 是新旧快照：只在汇总里算一次，不能翻倍。
+    expect(view.summary.chars).toBe(created.job.chars);
     expect(view.summary.actualRequests).toBe(1);
-    expect(view.summary.estimatedCost).toBeCloseTo(created.job.estimatedCost * 2, 9);
+    expect(view.summary.requests).toBe(1);
+    expect(view.summary.estimatedCost).toBeCloseTo(created.job.estimatedCost, 9);
     expect(view.summary.lastAt).toBe(NOW);
     const raw = read(AUDIOBOOK_AUDIT_FILE) ?? "";
     expect(raw).not.toContain(SECRET);
     expect(raw).not.toContain(book.texts[chapterAt(book, 0)] ?? "");
     expect(raw).toContain(created.job.id);
+  });
+
+  it("实际请求数按每次 HTTP 尝试累计（含重试）", async () => {
+    const book = sampleBook(1);
+    const { realm } = memoryRealm(book.seed);
+    const runtime = runtimeFor({
+      synthesize: async (request) => {
+        // 模拟一次失败重试：两个 HTTP 尝试，一次成功返回。
+        request.onAttempt?.();
+        request.onAttempt?.();
+        return new Uint8Array([1, 2]);
+      },
+    });
+    const record = await loadAudiobookProject(realm, PROJECT_PATH);
+    const created = await createChapterJob(realm, record, chapterAt(book, 0), runtime);
+    const done = await runChapterJob(realm, created.job.id, runtime);
+
+    expect(done.actualRequests).toBe(2);
+    const view = await readAudiobookAudit(realm, 10);
+    expect(view.summary.actualRequests).toBe(2);
+  });
+
+  it("顶层失败（脚本损坏）把任务落 failed 并写 failed 审计", async () => {
+    const book = sampleBook(1);
+    const chapter = chapterAt(book, 0);
+    const { realm } = memoryRealm({
+      ...book.seed,
+      [`有声剧/长夜行/脚本/${chapter}.json`]: "{broken",
+      [`${AUDIOBOOK_JOB_ROOT}/broken.json`]: jobDocument(book, "broken", chapter),
+    });
+
+    await expect(runChapterJob(realm, "broken", runtimeFor()))
+      .rejects.toMatchObject({ status: 422 });
+    expect((await loadAudiobookJob(realm, "broken")).job.status).toBe("failed");
+    const view = await readAudiobookAudit(realm, 10);
+    expect(view.records.filter((entry) => entry.event === "failed").map((entry) => entry.jobId)).toEqual(["broken"]);
+  });
+
+  it("段失败正常收尾时只写一条 failed 审计，不重复累计", async () => {
+    const book = sampleBook(1);
+    const { realm } = memoryRealm(book.seed);
+    const runtime = runtimeFor({
+      synthesize: () => Promise.reject(new Error("模拟 TTS 失败。")),
+    });
+    const record = await loadAudiobookProject(realm, PROJECT_PATH);
+    const created = await createChapterJob(realm, record, chapterAt(book, 0), runtime);
+    const done = await runChapterJob(realm, created.job.id, runtime);
+
+    expect(done.status).toBe("failed");
+    const view = await readAudiobookAudit(realm, 10);
+    expect(view.summary.events.failed).toBe(1);
   });
 });
 

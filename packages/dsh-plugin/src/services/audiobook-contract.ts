@@ -183,7 +183,7 @@ export interface AudiobookCostEstimate {
 /** 批量创建时被跳过的章节及原因；`reason` 是稳定代码，`message` 面向用户。 */
 export interface AudiobookBatchSkip {
   readonly chapter: string;
-  readonly reason: "active" | "missing-script" | "stale-source" | "unassigned" | "empty-script" | "over-limit" | "conflict";
+  readonly reason: "active" | "missing-script" | "script-invalid" | "stale-source" | "unassigned" | "empty-script" | "over-limit" | "conflict";
   readonly message: string;
 }
 
@@ -202,7 +202,10 @@ export interface AudiobookBatchCreateResult {
 /**
  * 显式恢复（`POST /oh-story/audiobook/recover`）：只处理已落盘的任务文件，
  * 不创建新任务，不跑后台定时器。`paused` 是重启后残留 running 被改判的条目，
- * `resumed` 是自动续跑结束的任务，`skipped` 记录需要人工处理或不满足续跑条件者。
+ * `resumed` 是自动续跑结束的任务，`skipped` 记录需要人工处理或不满足续跑条件者
+ * （稳定原因：`in-flight`、`recent`、`conflict`、`manual`、`queued`、
+ * `missing-tts-key`、`changed`、`stale-source`、`over-limit`、`missing-script`、
+ * `script-invalid`、`unassigned`）。`scanned` 只统计作用域内的任务。
  */
 export interface AudiobookRecoveryReport {
   readonly scanned: number;
@@ -255,6 +258,14 @@ export interface AudiobookGcCandidate {
   readonly reason: string;
 }
 
+/** 确认删除时被跳过的请求路径：`not-candidate` 不在本次扫描结果里，`changed` 条件已变。 */
+export type AudiobookGcSkipReason = "not-candidate" | "changed";
+
+export interface AudiobookGcSkipped {
+  readonly path: string;
+  readonly reason: AudiobookGcSkipReason;
+}
+
 export interface AudiobookGcFailure {
   readonly path: string;
   readonly message: string;
@@ -267,6 +278,8 @@ export interface AudiobookGcResult {
   readonly totals: { readonly files: number; readonly bytes: number };
   readonly deleted: readonly { readonly path: string; readonly bytes: number }[];
   readonly failed: readonly AudiobookGcFailure[];
+  /** 只出现在确认模式：请求路径不在当前候选里，或删除前复核发现条件已变化。 */
+  readonly skipped: readonly AudiobookGcSkipped[];
 }
 
 /** 片段波形：`peaks` 是 0–1 的 N 个桶峰值，供客户端画紧凑波形。 */
@@ -293,6 +306,10 @@ export interface AudiobookChapterSummary {
   readonly audioPath: string | null;
   readonly jobId: string | null;
   readonly jobStatus: AudiobookJobStatus | null;
+  /** 最新任务是否在创建时勾选了「重启后自动续跑」；面板只在 paused 且为 true 时自动恢复。 */
+  readonly jobAutoResume: boolean;
+  /** 最新章节任务的时长质检告警；没有任务时为空数组，只用于展示，不改变章节状态。 */
+  readonly jobWarnings: readonly AudiobookJobWarning[];
 }
 
 export interface AudiobookProjectView {
@@ -481,12 +498,16 @@ export interface AudiobookManifestLicense {
   readonly attribution: string;
 }
 
-/** 清单里的 TTS 回执：按音色汇总字符数与片段请求数，不含密钥与端点。 */
+/**
+ * 清单里的 TTS 回执：按音色汇总字符数与脚本片段数，不含密钥与端点。
+ * `segments` 是脚本片段数，不是真实 HTTP 请求数（重试与缓存命中都会让两者不同）；
+ * 真实请求数看清单的 `cost.requests`（来自任务文件的 `actualRequests`）。
+ */
 export interface AudiobookManifestTtsReceipt {
   readonly model: string;
   readonly voice: string;
   readonly chars: number;
-  readonly requests: number;
+  readonly segments: number;
 }
 
 export interface AudiobookManifest {

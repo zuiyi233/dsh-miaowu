@@ -162,8 +162,22 @@ async function decodeTarget(realm: WorkspaceRealm): Promise<FsTarget> {
 }
 
 /**
- * 读取/生成片段波形。缓存音频缺失或为 0 字节 409；解码失败 500；缓存写失败
- * 不影响本次返回（波形已经算出来），但错误会抛给调用方，由路由转 500。
+ * 只读缓存：命中返回波形，缺失/损坏返回 undefined。不探测 ffmpeg、不读音频、
+ * 不写任何文件；GET 路由与 POST 的缓存命中分支共用它。
+ */
+export async function cachedSegmentWaveform(
+  realm: WorkspaceRealm,
+  request: WaveformRequest,
+): Promise<AudiobookWaveform | undefined> {
+  const key = cacheKeyOrThrow(request.cacheKey);
+  const buckets = waveformBuckets(request.buckets);
+  const cached = await readCachedWaveform(realm, key, buckets);
+  return cached === undefined ? undefined : { ...cached, segmentId: request.segmentId };
+}
+
+/**
+ * 读取/生成片段波形（调用方负责在有副作用前探测 ffmpeg）。缓存命中直接返回；
+ * 缓存音频缺失或为 0 字节 409；解码失败 500；缓存写失败会抛给调用方，由路由转 500。
  */
 export async function segmentWaveform(
   realm: WorkspaceRealm,

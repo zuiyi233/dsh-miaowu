@@ -1,4 +1,5 @@
 import { FsError, type FsTarget } from "@deepseek-ai/dsh-fs";
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 import { memoryBinaryFileStore } from "../src/services/audiobook-binary.js";
@@ -22,7 +23,7 @@ import {
 } from "../src/services/audiobook-jobs.js";
 import { loadAudiobookProject, saveAudiobookProject } from "../src/services/audiobook-project.js";
 import { assignChapterSpeakers, loadChapterScript, segmentId } from "../src/services/audiobook-script.js";
-import { OpenAiCompatibleTtsClient, type TtsClient, type TtsFetch } from "../src/services/audiobook-tts.js";
+import { OpenAiCompatibleTtsClient, type TtsClient, type TtsFetch, type TtsRequest } from "../src/services/audiobook-tts.js";
 import { SANDBOX_POLICY, memoryRealm } from "./audiobook-fixtures.js";
 
 const PROJECT_PATH = "有声剧/长夜行/project.json";
@@ -32,11 +33,16 @@ const SOURCE_PATH = "正文/第0001章_开篇.md";
 const NOW = 1_760_000_000_000;
 const SECRET = "sk-test-secret";
 
+/** 执行门禁会重算正文 sha256，脚本夹具必须与源文件一致。 */
+function sha256(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
 const SCRIPT: AudiobookScript = {
   schemaVersion: 1,
   chapter: CHAPTER,
   sourcePath: SOURCE_PATH,
-  sourceSha256: "0".repeat(64),
+  sourceSha256: sha256("你好。世界。"),
   segments: [
     { id: "s-1", kind: "narration", speakerId: "narrator", text: "你好。", sourceStart: 0, sourceEnd: 3 },
     { id: "s-2", kind: "narration", speakerId: "narrator", text: "世界。", sourceStart: 3, sourceEnd: 6 },
@@ -182,7 +188,8 @@ it("单段失败时保留已完成段，只为失败段记错且不写其缓存"
 
   expect(done.status).toBe("failed");
   expect(done.completedSegments).toBe(1);
-  expect(done.actualRequests).toBe(1);
+  // 真实请求数按 HTTP 尝试计：第一段成功 1 次，第二段失败也发过 1 次。
+  expect(done.actualRequests).toBe(2);
   expect(done.failedSegments.map((failure) => failure.segmentId)).toEqual(["s-2"]);
   expect(binary.files.has(segmentAudioPath(FIRST_KEY, "mp3"))).toBe(true);
   expect(binary.files.has(segmentAudioPath(SECOND_KEY, "mp3"))).toBe(false);
@@ -237,7 +244,8 @@ it("runChapterJob 缺少密钥时 503，queued 任务落成 failed", async () =>
   await expect(runChapterJob(realm, created.job.id, runtimeFor(unusedTts, binary, {})))
     .rejects.toMatchObject({ status: 503 });
 
-  expect(writes.length).toBe(writesBefore + 1);
+  // 任务改判 failed 一次 + 顶层失败审计一条。
+  expect(writes.length).toBe(writesBefore + 2);
   expect((await loadAudiobookJob(realm, created.job.id)).job.status).toBe("failed");
 });
 
@@ -303,7 +311,8 @@ it("取消后当前段完成、后续段不再请求，状态暂停且保留缓�
   const firstStarted = new Promise<void>((resolve) => {
     notifyStarted = resolve;
   });
-  const synthesize = vi.fn(async () => {
+  const synthesize = vi.fn(async (request: TtsRequest) => {
+    request.onAttempt?.();
     notifyStarted();
     await gate;
     return new Uint8Array([9]);
@@ -455,13 +464,13 @@ it("缺失章节脚本时 createChapterJob 返回 409", async () => {
     .rejects.toMatchObject({ status: 409 });
 });
 
-it("重启后残留的 running 任务可显式恢复，已缓存段不重复请求", async () => {
+it("暂停任务可显式续跑，已缓存段不重复请求", async () => {
   const { realm } = memoryRealm({
     [SOURCE_PATH]: "你好。世界。",
     [PROJECT_PATH]: JSON.stringify(projectWith()),
     [SCRIPT_PATH]: JSON.stringify(SCRIPT),
     [`${AUDIOBOOK_JOB_ROOT}/running-1.json`]: jobDocument("running-1", {
-      status: "running",
+      status: "paused",
       completedSegments: 1,
       actualRequests: 1,
     }),
@@ -538,7 +547,8 @@ it("in-flight 标记按工作区隔离", async () => {
     notifyStarted = resolve;
   });
   const runtime = runtimeFor({
-    synthesize: async () => {
+    synthesize: async (request: TtsRequest) => {
+      request.onAttempt?.();
       notifyStarted();
       await gate;
       return new Uint8Array([9]);
@@ -568,7 +578,8 @@ it("同一任务并发执行只允许一个，第二个返回 409", async () => 
   const firstStarted = new Promise<void>((resolve) => {
     notifyStarted = resolve;
   });
-  const synthesize = vi.fn(async () => {
+  const synthesize = vi.fn(async (request: TtsRequest) => {
+    request.onAttempt?.();
     notifyStarted();
     await gate;
     return new Uint8Array([9]);
@@ -585,10 +596,11 @@ it("同一任务并发执行只允许一个，第二个返回 409", async () => 
   expect(done.status).toBe("completed");
   expect(synthesize).toHaveBeenCalledTimes(2);
 
-  // 执行结束后 in-flight 标记释放，同一任务可以再次执行且只走缓存。
-  const again = await runChapterJob(realm, created.job.id, runtime);
-  expect(again.status).toBe("completed");
+  // 已完成的任务拒绝再次执行：重跑只会白白读盘，且可能让人误以为还能重新计费。
+  await expect(runChapterJob(realm, created.job.id, runtime))
+    .rejects.toMatchObject({ status: 409, message: expect.stringContaining("已完成") });
   expect(synthesize).toHaveBeenCalledTimes(2);
+  expect((await loadAudiobookJob(realm, created.job.id)).job.status).toBe("completed");
 });
 
 it("零字节缓存不算命中，plan 与 run 都会重新合成", async () => {
@@ -652,7 +664,7 @@ function multiRoleScript(speakerId = "role-linfan"): AudiobookScript {
     schemaVersion: 1,
     chapter: CHAPTER,
     sourcePath: SOURCE_PATH,
-    sourceSha256: "0".repeat(64),
+    sourceSha256: sha256("旁白。\n\n“林帆来了。”\n"),
     segments: [
       { id: segmentId("narration", "narrator", narration, 0), kind: "narration", speakerId: "narrator", text: narration, sourceStart: 0, sourceEnd: 3 },
       { id: segmentId("dialogue", speakerId, dialogue, 5), kind: "dialogue", speakerId, text: dialogue, sourceStart: 5, sourceEnd: 10 },
@@ -813,7 +825,7 @@ it("10 章 + 旁白 + 3 角色的样本按角色音色生成，整批重跑零�
       schemaVersion: 1,
       chapter,
       sourcePath: sourcePaths[index],
-      sourceSha256: "0".repeat(64),
+      sourceSha256: sha256("样本正文。\n"),
       segments,
     });
   }

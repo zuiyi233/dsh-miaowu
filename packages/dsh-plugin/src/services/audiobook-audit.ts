@@ -162,23 +162,32 @@ function roundCost(value: number): number {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
-/** 汇总：所有保留记录求和；`events` 固定列出五种事件，缺省为 0。 */
+/**
+ * 汇总：`records` 与 `events` 统计全部事件（含同一任务的 created/completed 等），
+ * 字符/缓存命中/请求/成本按**每个 jobId 最新一条**求和——同一任务的事件是新旧
+ * 快照，直接相加会把同一批成本算两遍。同一毫秒的多条按文件追加顺序取最后一条。
+ */
 export function summarizeAudit(records: readonly AudiobookAuditRecord[]): AudiobookAuditSummary {
   const events: Record<AudiobookAuditEvent, number> = { created: 0, completed: 0, failed: 0, paused: 0, recovered: 0 };
+  const latestByJob = new Map<string, AudiobookAuditRecord>();
+  let lastAt: number | null = null;
+  for (const record of records) {
+    events[record.event] += 1;
+    const previous = latestByJob.get(record.jobId);
+    if (previous === undefined || record.at >= previous.at) latestByJob.set(record.jobId, record);
+    lastAt = lastAt === null ? record.at : Math.max(lastAt, record.at);
+  }
   let chars = 0;
   let cacheHits = 0;
   let requests = 0;
   let actualRequests = 0;
   let estimatedCost = 0;
-  let lastAt: number | null = null;
-  for (const record of records) {
-    events[record.event] += 1;
+  for (const record of latestByJob.values()) {
     chars += record.chars;
     cacheHits += record.cacheHits;
     requests += record.requests;
     actualRequests += record.actualRequests;
     estimatedCost += record.estimatedCost;
-    lastAt = lastAt === null ? record.at : Math.max(lastAt, record.at);
   }
   return {
     records: records.length,

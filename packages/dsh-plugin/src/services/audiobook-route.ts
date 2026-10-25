@@ -75,6 +75,7 @@ import {
   markAudiobookJobFailed,
   planChapterBatch,
   planChapterJob,
+  prepareChapterExecution,
   recoverAudiobookJobs,
   runChapterJob,
   type AudiobookJobRuntime,
@@ -90,7 +91,7 @@ import {
 import { registerWorkspaceExtension } from "./registry.js";
 import { assignChapterSpeakers, loadChapterScript, parseChapterScript, scriptPathFor, assertScriptSourceFresh } from "./audiobook-script.js";
 import { OpenAiCompatibleTtsClient } from "./audiobook-tts.js";
-import { segmentWaveform, waveformBuckets } from "./audiobook-waveform.js";
+import { cachedSegmentWaveform, segmentWaveform, waveformBuckets } from "./audiobook-waveform.js";
 
 /**
  * 有声剧宿主路由。
@@ -295,6 +296,8 @@ async function chapterSummaries(realm: WorkspaceRealm, record: AudiobookProjectR
       audioPath: audioInfo?.type === "file" ? audioPath : null,
       jobId: job?.id ?? null,
       jobStatus: job?.status ?? null,
+      jobAutoResume: job?.autoResume ?? false,
+      jobWarnings: job?.warnings ?? [],
     });
   }
   return summaries;
@@ -476,6 +479,53 @@ function waveformBucketsOf(url: URL): number | undefined {
     throw new WorkspaceHttpError(400, "buckets 必须是 1–512 的整数。");
   }
   return waveformBuckets(value);
+}
+
+/**
+ * 确认删除必须带上预览时的候选路径：服务端只用它和重新扫描的候选取交集，
+ * 未预览、切换 includeJobs 或预览后新出现的候选都不会被删。
+ */
+function gcPathsOf(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new WorkspaceHttpError(400, "确认删除必须提供预览时的候选路径列表（paths）。");
+  }
+  const items: readonly unknown[] = value;
+  const paths: string[] = [];
+  for (const [index, item] of items.entries()) {
+    if (typeof item !== "string" || item.trim() === "") {
+      throw new WorkspaceHttpError(400, `paths[${String(index)}] 必须是非空路径。`);
+    }
+    const path = item.trim();
+    if (!paths.includes(path)) paths.push(path);
+  }
+  return paths;
+}
+
+/** 波形请求参数：从任务→项目→脚本解析片段，并算出与音频缓存一致的内容寻址键。 */
+async function waveformRequestFor(
+  realm: WorkspaceRealm,
+  jobId: string,
+  segmentId: string,
+): Promise<{ readonly cacheKey: string; readonly extension: "mp3" | "wav"; readonly segmentId: string }> {
+  const loaded = await loadAudiobookJob(realm, jobId);
+  const projectRecord = await loadAudiobookProject(realm, loaded.job.projectPath);
+  const scriptRecord = await loadChapterScript(realm, projectRecord.path, loaded.job.chapter);
+  if (scriptRecord === undefined) throw new WorkspaceHttpError(404, "章节脚本不存在，无法生成波形。");
+  const segment = scriptRecord.script.segments.find((candidate) => candidate.id === segmentId);
+  if (segment === undefined) throw new WorkspaceHttpError(404, "章节脚本里没有该片段。");
+  const cast = resolveCast(projectRecord.project);
+  return {
+    cacheKey: ttsCacheKey({
+      baseUrl: projectRecord.project.tts.baseUrl,
+      model: projectRecord.project.tts.model,
+      voice: requiredSegmentVoice(cast, segment),
+      speed: projectRecord.project.tts.speed,
+      responseFormat: projectRecord.project.tts.responseFormat,
+      text: segment.text,
+    }),
+    extension: projectRecord.project.tts.responseFormat,
+    segmentId,
+  };
 }
 
 /**
@@ -757,36 +807,31 @@ export async function handleAudiobookRequest(
         send(response, 200, { job: (await loadAudiobookJob(realm, jobId)).job });
         return true;
       }
-      if (action === "waveform" && method === "GET") {
+      if (action === "waveform" && (method === "GET" || method === "POST")) {
         const segmentId = url.searchParams.get("segment")?.trim() ?? "";
         if (segmentId === "") throw new WorkspaceHttpError(400, "缺少片段 ID（segment）。");
         const buckets = waveformBucketsOf(url);
         const realm = await workspaceRealm(context, url);
         const runtime = runtimeOf(realm, deps);
-        const loaded = await loadAudiobookJob(realm, jobId);
-        const projectRecord = await loadAudiobookProject(realm, loaded.job.projectPath);
-        const scriptRecord = await loadChapterScript(realm, projectRecord.path, loaded.job.chapter);
-        if (scriptRecord === undefined) throw new WorkspaceHttpError(404, "章节脚本不存在，无法生成波形。");
-        const segment = scriptRecord.script.segments.find((candidate) => candidate.id === segmentId);
-        if (segment === undefined) throw new WorkspaceHttpError(404, "章节脚本里没有该片段。");
+        const request = await waveformRequestFor(realm, jobId, segmentId);
+        const waveformRequest = buckets === undefined ? request : { ...request, buckets };
+        if (method === "GET") {
+          // GET 只读缓存：不探测 ffmpeg、不写文件、不读取音频。
+          const waveform = await cachedSegmentWaveform(realm, waveformRequest);
+          if (waveform === undefined) throw new WorkspaceHttpError(404, "波形缓存不存在，请先生成波形。");
+          send(response, 200, { waveform });
+          return true;
+        }
+        // POST：缓存命中零副作用；miss 才探测 ffmpeg 再解码生成并写缓存。
+        const cached = await cachedSegmentWaveform(realm, waveformRequest);
+        if (cached !== undefined) {
+          send(response, 200, { waveform: cached });
+          return true;
+        }
         if (!await probeTool(runtime.runner, "ffmpeg")) {
           throw new WorkspaceHttpError(503, "本机缺少 ffmpeg，无法生成波形。");
         }
-        const cast = resolveCast(projectRecord.project);
-        const cacheKey = ttsCacheKey({
-          baseUrl: projectRecord.project.tts.baseUrl,
-          model: projectRecord.project.tts.model,
-          voice: requiredSegmentVoice(cast, segment),
-          speed: projectRecord.project.tts.speed,
-          responseFormat: projectRecord.project.tts.responseFormat,
-          text: segment.text,
-        });
-        const waveform = await segmentWaveform(realm, runtime, {
-          cacheKey,
-          extension: projectRecord.project.tts.responseFormat,
-          segmentId,
-          ...(buckets === undefined ? {} : { buckets }),
-        });
+        const waveform = await segmentWaveform(realm, runtime, waveformRequest);
         send(response, 200, { waveform });
         return true;
       }
@@ -801,6 +846,10 @@ export async function handleAudiobookRequest(
         if (loaded.job.status === "completed") {
           throw new WorkspaceHttpError(409, "已完成的有声剧任务不能再次执行。");
         }
+        // 残留 running 必须先经 /recover 改判 paused：直接重跑可能和另一个进程双份计费。
+        if (loaded.job.status === "running") {
+          throw new WorkspaceHttpError(409, "该有声剧任务正在执行或尚未从上次中断中恢复，请先恢复中断任务。");
+        }
         // 已在执行的任务不再回 202，否则异步的 409 只会进日志。
         if (isAudiobookJobInFlight(realm, jobId)) {
           throw new WorkspaceHttpError(409, "该有声剧任务正在执行，请等待当前执行结束。");
@@ -809,19 +858,12 @@ export async function handleAudiobookRequest(
         if (otherActiveJob(await listAudiobookJobs(realm), loaded.job) !== undefined) {
           throw new WorkspaceHttpError(409, "该章节已有其他排队、进行中或暂停的有声剧任务。");
         }
-        // 恢复前先过与新建任务相同的门禁（密钥、旁白、脚本、源文件、单章上限）。
+        // 恢复前先过与新建/后台执行相同的共享门禁（密钥、脚本、源文件、指派、单章上限）。
         const runtime = runtimeOf(realm, deps);
         try {
-          const record = await loadAudiobookProject(realm, loaded.job.projectPath);
-          const scriptRecord = await loadChapterScript(realm, record.path, loaded.job.chapter);
-          if (scriptRecord === undefined) throw new WorkspaceHttpError(409, "章节脚本不存在，请先生成脚本。");
-          await assertScriptSourceFresh(realm, scriptRecord.script);
-          const estimate = await planChapterJob(realm, record, scriptRecord.script, runtime);
-          if (estimate.chars > record.project.tts.maxCharsPerChapter) {
-            throw new WorkspaceHttpError(409, `章节字符数超过单章上限（${String(record.project.tts.maxCharsPerChapter)}）。`);
-          }
+          await prepareChapterExecution(realm, loaded, runtime);
         } catch (error) {
-          // queued/running 的残留任务被门禁挡住时落成 failed，否则它会永远占着章节。
+          // queued 的残留任务被门禁挡住时落成 failed，否则它会永远占着章节；paused 保持可修复。
           // 另一个执行者已经在跑这个任务时不要改它的状态。
           if (!isAudiobookJobInFlight(realm, jobId)) {
             await markAudiobookJobFailed(realm, jobId, runtime, error, loaded.version);
@@ -844,8 +886,16 @@ export async function handleAudiobookRequest(
       if (body["confirm"] !== true) {
         throw new WorkspaceHttpError(400, "恢复中断任务会继续调用 TTS 服务并产生费用，需要显式确认（confirm: true）。");
       }
+      const rawPath = body["path"];
+      if (rawPath !== undefined && (typeof rawPath !== "string" || rawPath.trim() === "")) {
+        throw new WorkspaceHttpError(400, "path 必须是非空项目路径。");
+      }
+      const autoResumeOnly = optionalBoolean(body, "autoResumeOnly") ?? false;
       const realm = await workspaceRealm(context, url);
-      const report: AudiobookRecoveryReport = await recoverAudiobookJobs(realm, runtimeOf(realm, deps));
+      const report: AudiobookRecoveryReport = await recoverAudiobookJobs(realm, runtimeOf(realm, deps), {
+        ...(typeof rawPath === "string" ? { path: rawPath.trim() } : {}),
+        autoResumeOnly,
+      });
       send(response, 200, { report });
       return true;
     }
@@ -862,9 +912,15 @@ export async function handleAudiobookRequest(
       assertNoSecretKeys(body, "body");
       const confirm = optionalBoolean(body, "confirm") === true;
       const includeJobs = optionalBoolean(body, "includeJobs") === true;
+      // 确认删除必须回传预览时的候选路径：服务端只删“请求路径 ∩ 重新扫描的候选”。
+      const paths = confirm ? gcPathsOf(body["paths"]) : undefined;
       const realm = await workspaceRealm(context, url);
       const runtime = runtimeOf(realm, deps);
-      const result: AudiobookGcResult = await gcAudiobookFiles(realm, runtime, { confirm, includeJobs });
+      const result: AudiobookGcResult = await gcAudiobookFiles(realm, runtime, {
+        confirm,
+        includeJobs,
+        ...(paths === undefined ? {} : { paths }),
+      });
       send(response, 200, { gc: result });
       return true;
     }

@@ -41,6 +41,8 @@ const projectView = (): AudiobookProjectView => ({
     audioPath: "有声剧/长夜行/音频/第0001章_开篇.mp3",
     jobId: null,
     jobStatus: null,
+    jobAutoResume: false,
+    jobWarnings: [],
   }],
   preflight: { ttsKey: "present", ttsHost: "api.example.com", ffmpeg: true, ffprobe: true },
 });
@@ -416,6 +418,7 @@ describe("AudiobookView", () => {
       totals: { files: 1, bytes: 10 },
       deleted: [],
       failed: [],
+      skipped: [],
     };
     const html = renderToStaticMarkup(<AudiobookView {...baseProps} gc={gc} onGcPreview={noop} onGcConfirm={noop} />);
 
@@ -425,7 +428,7 @@ describe("AudiobookView", () => {
     expect(html).toContain("确认删除（1）");
   });
 
-  it("提供波形地址时才渲染分段波形入口", () => {
+  it("提供波形加载器时才渲染分段波形入口", () => {
     const record: AudiobookScriptRecord = {
       path: "有声剧/长夜行/脚本/第0001章_开篇.json",
       version: "v9",
@@ -439,17 +442,33 @@ describe("AudiobookView", () => {
         ],
       },
     };
+    const view = projectView();
+    const withJob: AudiobookProjectView = {
+      ...view,
+      chapters: [{ ...view.chapters[0]!, jobId: "job-1", jobStatus: "completed" }],
+    };
     const without = renderToStaticMarkup(<AudiobookView
       {...baseProps}
+      view={view}
       segments={{ chapter: "第0001章_开篇", record }}
     />);
-    const withUrl = renderToStaticMarkup(<AudiobookView
+    const withLoader = renderToStaticMarkup(<AudiobookView
       {...baseProps}
+      view={withJob}
       segments={{ chapter: "第0001章_开篇", record }}
-      waveformUrl={() => "https://example.test/waveform"}
+      onWaveform={async () => ({
+        cacheKey: "a".repeat(64),
+        segmentId: "s-1",
+        buckets: 1,
+        peaks: [0.5],
+        sampleRate: 8_000,
+        durationMs: 1_000,
+        generatedAt: 1,
+      })}
+      waveformEnabled
     />);
 
     expect(without).not.toContain(">波形</button>");
-    expect(withUrl).toContain(">波形</button>");
+    expect(withLoader).toContain(">波形</button>");
   });
 });

@@ -446,7 +446,7 @@ interface ExportInspection {
   readonly assets: AudiobookAssetView;
   readonly authorization: AudiobookAuthorizationRecord | undefined;
   readonly chars: number;
-  /** 按音色汇总的 TTS 回执：model/voice/chars/requests，不含密钥与端点。 */
+  /** 按音色汇总的 TTS 回执：model/voice/chars/segments，不含密钥与端点。 */
   readonly ttsReceipts: readonly AudiobookManifestTtsReceipt[];
 }
 
@@ -651,14 +651,15 @@ async function inspectExport(
       assignable.add(name);
       // 成本只统计可导出（新鲜且可指派）的脚本，坏脚本不计入预览费用。
       chars += loaded.script.segments.reduce((sum, segment) => sum + segment.text.length, 0);
-      // TTS 回执按音色汇总：一段对应一次（历史）合成请求，不含密钥与端点。
+      // TTS 回执按音色汇总：一段对应一个脚本片段（不是真实 HTTP 请求数），
+      // 重试与缓存命中让两者不同；真实请求数在清单成本 cost.requests 里。
       for (const segment of loaded.script.segments) {
         const voice = requiredSegmentVoice(cast, segment);
-        const current = receiptMap.get(voice) ?? { model: project.tts.model, voice, chars: 0, requests: 0 };
+        const current = receiptMap.get(voice) ?? { model: project.tts.model, voice, chars: 0, segments: 0 };
         receiptMap.set(voice, {
           ...current,
           chars: current.chars + segment.text.length,
-          requests: current.requests + 1,
+          segments: current.segments + 1,
         });
       }
     } catch (error) {

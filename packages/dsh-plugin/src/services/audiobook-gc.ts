@@ -8,29 +8,36 @@ import {
   type AudiobookGcCandidate,
   type AudiobookGcFailure,
   type AudiobookGcResult,
+  type AudiobookGcSkipped,
 } from "./audiobook-contract.js";
-import { listAudiobookJobs } from "./audiobook-jobs.js";
+import { listAudiobookJobs, loadAudiobookJob } from "./audiobook-jobs.js";
 
 /**
  * 有声剧孤儿文件治理（N4-D）：`POST /oh-story/audiobook/gc`。
  *
  * 只碰 `.oh-story/audiobook/` 下的派生文件：
- * - `cache/<key>/` 缺少 `meta.json`（写入中断）→ 整目录候选；
+ * - `cache/<key>/` 缺少 `meta.json` 且目录超过最小年龄（写入中断）→ 整目录候选；
  * - 缓存目录里 0 字节的 `audio.mp3`/`audio.wav` → 单文件候选；
  * - `tmp/<uuid>/` 超过阈值未修改的导出暂存残留 → 整目录候选；
  * - 显式 `includeJobs: true` 时，终态且超龄的任务文件 → 单文件候选。
  *
  * 绝不碰 `有声剧/` 用户音频、`素材/授权.json` 与未超龄的 job。默认只预览、零
- * 删除；`confirm: true` 才删。所有候选先用 `realm.fs.resolve` + `contains` 确认
- * 仍在对应根目录内，再用 `lstat` 拒绝符号链接（不跟随、不穿越）；删目录前再扫
- * 一遍树内符号链接，找不到 mtime 的暂存目录保守跳过。
+ * 删除；`confirm: true` 必须同时给出预览时的候选路径（`paths`），服务端用同一
+ * `includeJobs` 重新扫描后只删“请求路径 ∩ 当前候选”，并在删除前逐条复核条件
+ * （目录 mtime、0 字节、meta 缺失、任务终态/超龄）仍成立，条件变化只进 `skipped`
+ * 不盲删。所有候选先用 `realm.fs.resolve` + `contains` 确认仍在对应根目录内，
+ * 再用 `lstat` 拒绝符号链接（不跟随、不穿越）；删目录前再扫一遍树内符号链接，
+ * 找不到 mtime 的目录保守跳过。
  */
 
 const DEFAULT_TMP_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_JOB_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
+/** 无 meta 缓存目录的最小年龄：刚写入/正在写入的缓存目录不算孤儿。 */
+export const AUDIOBOOK_GC_CACHE_MIN_AGE_MS = 10 * 60 * 1_000;
 const MAX_CANDIDATES = 500;
 const MAX_TREE_DEPTH = 8;
 const AUDIO_FILE_PATTERN = /^audio\.(?:mp3|wav)$/u;
+const JOB_FILE_SUFFIX = ".json";
 
 export interface AudiobookGcRuntime {
   readonly binary: BinaryFileStore;
@@ -40,6 +47,11 @@ export interface AudiobookGcRuntime {
 export interface AudiobookGcOptions {
   readonly confirm: boolean;
   readonly includeJobs?: boolean;
+  /**
+   * 预览时展示、确认时要删的候选路径。确认模式必填（非空）；缺省或空数组按 400
+   * 拒绝，避免“重新扫描后把没展示过的候选一起删掉”。
+   */
+  readonly paths?: readonly string[];
   /** 测试/脚本注入的当前时间；缺省用运行时时钟。 */
   readonly now?: number;
   readonly tmpMaxAgeMs?: number;
@@ -50,8 +62,23 @@ interface CandidateInternal extends AudiobookGcCandidate {
   readonly directory: boolean;
 }
 
+interface ScanLimits {
+  readonly now: number;
+  readonly tmpMaxAgeMs: number;
+  readonly jobMaxAgeMs: number;
+}
+
 function invalid(message: string): WorkspaceHttpError {
   return new WorkspaceHttpError(400, message);
+}
+
+function scanLimits(runtime: AudiobookGcRuntime, options: AudiobookGcOptions): ScanLimits {
+  const now = options.now ?? runtime.now?.() ?? Date.now();
+  const tmpMaxAgeMs = options.tmpMaxAgeMs ?? DEFAULT_TMP_MAX_AGE_MS;
+  const jobMaxAgeMs = options.jobMaxAgeMs ?? DEFAULT_JOB_MAX_AGE_MS;
+  if (!Number.isFinite(tmpMaxAgeMs) || tmpMaxAgeMs < 0) throw invalid("tmpMaxAgeMs 必须是有限的非负数。");
+  if (!Number.isFinite(jobMaxAgeMs) || jobMaxAgeMs < 0) throw invalid("jobMaxAgeMs 必须是有限的非负数。");
+  return { now, tmpMaxAgeMs, jobMaxAgeMs };
 }
 
 async function resolveUnder(realm: WorkspaceRealm, rootPath: string, path: string): Promise<FsTarget> {
@@ -119,7 +146,11 @@ async function hasSymlinkInTree(realm: WorkspaceRealm, path: string, depth = 0):
   return false;
 }
 
-async function cacheCandidates(realm: WorkspaceRealm, binary: BinaryFileStore): Promise<CandidateInternal[]> {
+async function cacheCandidates(
+  realm: WorkspaceRealm,
+  binary: BinaryFileStore,
+  now: number,
+): Promise<CandidateInternal[]> {
   const root = await realm.fs.resolve(AUDIOBOOK_CACHE_ROOT, { cwd: realm.cwd });
   if (!realm.fs.contains(realm.root, root)) return [];
   const info = await realm.fs.stat(root).catch(() => undefined);
@@ -133,6 +164,11 @@ async function cacheCandidates(realm: WorkspaceRealm, binary: BinaryFileStore): 
     if (await hasSymlinkInTree(realm, dirPath)) continue;
     const metaType = await lstatType(realm, `${dirPath}/meta.json`);
     if (metaType === undefined) {
+      // 目录刚建好、meta/audio 还在写入时不能当成孤儿：拿不到 mtime 也保守跳过。
+      const target = await realm.fs.resolve(dirPath, { cwd: realm.cwd });
+      if (!realm.fs.contains(root, target)) continue;
+      const mtime = await binary.mtimeMs?.(target);
+      if (mtime === undefined || now - mtime < AUDIOBOOK_GC_CACHE_MIN_AGE_MS) continue;
       candidates.push({
         path: dirPath,
         kind: "cache-without-meta",
@@ -233,14 +269,11 @@ async function scan(
   realm: WorkspaceRealm,
   runtime: AudiobookGcRuntime,
   options: AudiobookGcOptions,
+  limits: ScanLimits,
 ): Promise<CandidateInternal[]> {
-  const now = options.now ?? runtime.now?.() ?? Date.now();
-  const tmpMaxAgeMs = options.tmpMaxAgeMs ?? DEFAULT_TMP_MAX_AGE_MS;
-  const jobMaxAgeMs = options.jobMaxAgeMs ?? DEFAULT_JOB_MAX_AGE_MS;
-  if (!Number.isFinite(tmpMaxAgeMs) || tmpMaxAgeMs < 0) throw invalid("tmpMaxAgeMs 必须是有限的非负数。");
-  if (!Number.isFinite(jobMaxAgeMs) || jobMaxAgeMs < 0) throw invalid("jobMaxAgeMs 必须是有限的非负数。");
+  const { now, tmpMaxAgeMs, jobMaxAgeMs } = limits;
   const candidates = [
-    ...await cacheCandidates(realm, runtime.binary),
+    ...await cacheCandidates(realm, runtime.binary, now),
     ...await tmpCandidates(realm, runtime.binary, now, tmpMaxAgeMs),
     ...(options.includeJobs === true ? await jobCandidates(realm, runtime.binary, now, jobMaxAgeMs) : []),
   ];
@@ -287,8 +320,60 @@ async function deleteCandidate(
   throw new WorkspaceHttpError(500, "当前二进制存储不支持递归删除目录。");
 }
 
+/** 任务文件的 ID 从固定路径里取：`.oh-story/audiobook/jobs/<id>.json`。 */
+function jobIdOfCandidate(path: string): string {
+  return path.slice(AUDIOBOOK_JOB_ROOT.length + 1, path.length - JOB_FILE_SUFFIX.length);
+}
+
 /**
- * 治理入口：预览零删除；确认后只删扫描出的候选并逐条报告成功/失败。候选上限
+ * 删除前复核候选条件：预览到确认之间文件可能被继续写入（空音频写完、meta 落盘、
+ * 目录又被动过、任务被重新执行）。任何条件不再成立都返回 true，调用方只把路径
+ * 记进 `skipped`，不冒险删除。
+ */
+async function candidateChanged(
+  realm: WorkspaceRealm,
+  binary: BinaryFileStore,
+  candidate: CandidateInternal,
+  limits: ScanLimits,
+): Promise<boolean> {
+  switch (candidate.kind) {
+    case "cache-without-meta": {
+      if (await lstatType(realm, candidate.path) !== "directory") return true;
+      if (await hasSymlinkInTree(realm, candidate.path)) return true;
+      if (await lstatType(realm, `${candidate.path}/meta.json`) !== undefined) return true;
+      const target = await resolveUnder(realm, AUDIOBOOK_CACHE_ROOT, candidate.path);
+      const mtime = await binary.mtimeMs?.(target);
+      return mtime === undefined || limits.now - mtime < AUDIOBOOK_GC_CACHE_MIN_AGE_MS;
+    }
+    case "empty-audio": {
+      if (await lstatType(realm, candidate.path) !== "file") return true;
+      const target = await resolveUnder(realm, AUDIOBOOK_CACHE_ROOT, candidate.path);
+      return await bytesOf(realm, binary, target) !== 0;
+    }
+    case "stale-tmp": {
+      const type = await lstatType(realm, candidate.path);
+      if (type === undefined || type === "symlink") return true;
+      const target = await resolveUnder(realm, AUDIOBOOK_TEMP_ROOT, candidate.path);
+      const mtime = await binary.mtimeMs?.(target);
+      return mtime === undefined || limits.now - mtime <= limits.tmpMaxAgeMs;
+    }
+    case "stale-job": {
+      if (await lstatType(realm, candidate.path) !== "file") return true;
+      try {
+        const current = (await loadAudiobookJob(realm, jobIdOfCandidate(candidate.path))).job;
+        if (current.status !== "completed" && current.status !== "failed") return true;
+        return limits.now - current.updatedAt <= limits.jobMaxAgeMs;
+      } catch {
+        // 任务文件读不出来就无法确认它仍是终态/超龄，保守跳过。
+        return true;
+      }
+    }
+  }
+}
+
+/**
+ * 治理入口：预览零删除；确认后只删除“请求路径 ∩ 重新扫描的候选”，删除前逐条
+ * 复核条件，未预览/条件变化/切换 includeJobs 带来的任务文件都不删。候选上限
  * 500，超过的部分下一轮再处理，避免一次请求产生无界删除。
  */
 export async function gcAudiobookFiles(
@@ -296,22 +381,42 @@ export async function gcAudiobookFiles(
   runtime: AudiobookGcRuntime,
   options: AudiobookGcOptions,
 ): Promise<AudiobookGcResult> {
-  const candidates = await scan(realm, runtime, options);
+  const limits = scanLimits(runtime, options);
+  const candidates = await scan(realm, runtime, options, limits);
   const totals = {
     files: candidates.length,
     bytes: candidates.reduce((sum, candidate) => sum + candidate.bytes, 0),
   };
   const deleted: { path: string; bytes: number }[] = [];
   const failed: AudiobookGcFailure[] = [];
+  const skipped: AudiobookGcSkipped[] = [];
   if (options.confirm) {
-    for (const candidate of candidates) {
+    const requested = options.paths ?? [];
+    if (requested.length === 0) throw invalid("确认删除必须提供预览时的候选路径列表（paths）。");
+    const byPath = new Map(candidates.map((candidate) => [candidate.path, candidate] as const));
+    for (const path of new Set(requested)) {
+      const candidate = byPath.get(path);
+      if (candidate === undefined) {
+        skipped.push({ path, reason: "not-candidate" });
+        continue;
+      }
       try {
+        if (await candidateChanged(realm, runtime.binary, candidate, limits)) {
+          skipped.push({ path, reason: "changed" });
+          continue;
+        }
         await deleteCandidate(realm, runtime.binary, candidate);
         deleted.push({ path: candidate.path, bytes: candidate.bytes });
       } catch (error) {
+        // 条件复核抛 409（例如暂存目录层级过深）同样只跳过，不盲删。
+        if (error instanceof WorkspaceHttpError && error.status === 409) {
+          skipped.push({ path, reason: "changed" });
+          continue;
+        }
         failed.push({
-          path: candidate.path,
-          message: error instanceof Error ? error.message : "删除失败。",
+          path,
+          // 不透传 fs/未知异常原文（可能含绝对路径）；WorkspaceHttpError 的文案是固定中文。
+          message: error instanceof WorkspaceHttpError ? error.message : "删除失败。",
         });
       }
     }
@@ -328,5 +433,6 @@ export async function gcAudiobookFiles(
     totals,
     deleted,
     failed,
+    skipped,
   };
 }

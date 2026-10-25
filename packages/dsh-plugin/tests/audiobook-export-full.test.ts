@@ -465,6 +465,8 @@ describe("exportAudiobook", () => {
     expect(manifest.licenses).toEqual([{ path: MUSIC_ASSET, license: "CC-BY-4.0", attribution: "作曲" }]);
     expect(manifest.providerReceipts).toEqual([PROVIDER_RECEIPT]);
     expect(manifest.cost).toEqual({ chars: 6, requests: 0, estimatedCost: 0 });
+    // 回执的 segments 是脚本片段数（2 段、共 6 字），不是真实 HTTP 请求数。
+    expect(manifest.ttsReceipts).toEqual([{ model: "tts-1", voice: "alloy", chars: 6, segments: 2 }]);
     expect(manifest.files.find((file) => file.path === `发布/${CHAPTER}.mp3`)?.durationMs).toBe(CHAPTER_END_MS);
     expect(manifest.files.find((file) => file.path === "发布/全书.m4b")?.durationMs).toBe(CHAPTER_END_MS);
     expect(manifest.files.find((file) => file.path === "发布/cover.jpg")?.durationMs).toBeNull();

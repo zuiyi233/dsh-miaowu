@@ -36,6 +36,11 @@ export interface TtsRequest extends TtsRequestConfig {
   readonly voice: string;
   readonly text: string;
   readonly apiKey: string;
+  /**
+   * 每次真正发起 HTTP 请求（含重试）前调用。调用方据此累计真实请求数：
+   * 重试与“合成成功但缓存写入失败”都算一次尝试。
+   */
+  readonly onAttempt?: () => void;
 }
 
 export interface TtsClient {
@@ -143,6 +148,8 @@ export class OpenAiCompatibleTtsClient implements TtsClient {
         : AbortSignal.any([signal, timeoutSignal]);
       let response: Response;
       try {
+        // 在这里计数而不是在成功返回后：重试与读取失败同样是真实发生的请求。
+        request.onAttempt?.();
         response = await this.fetchImpl(url, { ...init, signal: requestSignal });
       } catch (error) {
         if (signal?.aborted === true) throw error;

@@ -286,8 +286,9 @@ interface SegmentEditorProps {
   readonly busy: boolean;
   readonly onClose?: (() => void) | undefined;
   readonly onSave?: ((chapter: string, assignments: readonly AudiobookAssignment[]) => void) | undefined;
-  /** 返回该片段的波形只读地址；缺省或返回 undefined 时不显示波形入口。 */
-  readonly waveformUrl?: ((segmentId: string) => string | undefined) | undefined;
+  /** POST 生成/读取该片段波形；缺省或当前章节没有任务时不显示波形入口。 */
+  readonly onWaveform?: ((segmentId: string) => Promise<AudiobookWaveform>) | undefined;
+  readonly waveformEnabled?: boolean;
 }
 
 interface WaveformState {
@@ -308,10 +309,11 @@ function WaveformBars({ peaks }: { readonly peaks: readonly number[] }): JSX.Ele
 }
 
 /** 章节分段指派：只把改动过的 segmentId 发给服务端，未指派段保持可见并阻止生成。 */
-function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: SegmentEditorProps): JSX.Element {
+function SegmentEditor({ view, cast, busy, onClose, onSave, onWaveform, waveformEnabled = false }: SegmentEditorProps): JSX.Element {
   const [edits, setEdits] = useState<ReadonlyMap<string, string>>(new Map());
   const [waveforms, setWaveforms] = useState<ReadonlyMap<string, WaveformState>>(new Map());
   const castIds = new Set(cast.map((member) => member.id));
+  const showWaveform = waveformEnabled && onWaveform !== undefined;
   const assignments = view.record.script.segments
     .filter((segment) => edits.has(segment.id) && edits.get(segment.id) !== segment.speakerId)
     .map((segment) => ({ segmentId: segment.id, speakerId: edits.get(segment.id) ?? segment.speakerId }));
@@ -330,16 +332,13 @@ function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: Segme
     next.set(segmentId, state);
     setWaveforms(next);
   };
-  /** 波形按需加载：点了才请求，失败把错误挂在该段行里，不静默。 */
+  /** 波形按需生成：点了才 POST，失败把错误挂在该段行里，不静默。 */
   const loadWaveform = (segmentId: string): void => {
-    if (waveformUrl === undefined || waveforms.get(segmentId)?.status === "loading") return;
-    const url = waveformUrl(segmentId);
-    if (url === undefined) return;
+    if (onWaveform === undefined || waveforms.get(segmentId)?.status === "loading") return;
     setWaveform(segmentId, { status: "loading" });
-    void fetch(url)
-      .then(async (response) => {
-        const payload = await jsonOrThrow<{ readonly waveform: AudiobookWaveform }>(response);
-        setWaveform(segmentId, { status: "ok", peaks: payload.waveform.peaks });
+    void onWaveform(segmentId)
+      .then((waveform) => {
+        setWaveform(segmentId, { status: "ok", peaks: waveform.peaks });
       })
       .catch((reason: unknown) => {
         setWaveform(segmentId, {
@@ -350,7 +349,7 @@ function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: Segme
   };
   return <Group label="有声剧分段" title={`分段指派 · ${view.chapter}`}>
     <table className="oh-audiobook-table oh-audiobook-segments">
-      <thead><tr><th>类型</th><th>文本</th><th>说话人</th>{waveformUrl === undefined ? null : <th>波形</th>}</tr></thead>
+      <thead><tr><th>类型</th><th>文本</th><th>说话人</th>{showWaveform ? <th>波形</th> : null}</tr></thead>
       <tbody>
         {view.record.script.segments.map((segment) => {
           const speaker = effectiveSpeaker(segment);
@@ -374,7 +373,7 @@ function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: Segme
                   {member.name}{member.kind === "narrator" ? "（旁白）" : ""}
                 </option>)}
               </select>}</td>
-            {waveformUrl === undefined ? null : <td>
+            {showWaveform ? <td>
               {waveform?.status === "loading"
                 ? <span className="oh-diag-meta">加载中…</span>
                 : waveform?.status === "error"
@@ -382,7 +381,7 @@ function SegmentEditor({ view, cast, busy, onClose, onSave, waveformUrl }: Segme
                   : waveform?.status === "ok" && waveform.peaks !== undefined
                     ? <WaveformBars peaks={waveform.peaks} />
                     : <Action text="波形" disabled={busy} onClick={() => { loadWaveform(segment.id); }} />}
-            </td>}
+            </td> : null}
           </tr>;
         })}
       </tbody>
@@ -607,8 +606,11 @@ export interface AudiobookViewProps {
   readonly onRecover?: (() => void) | undefined;
   readonly onGcPreview?: ((includeJobs: boolean) => void) | undefined;
   readonly onGcConfirm?: ((includeJobs: boolean) => void) | undefined;
-  /** 分段波形懒加载地址；省略时不渲染波形列。 */
-  readonly waveformUrl?: ((segmentId: string) => string | undefined) | undefined;
+  /** 预览范围切换时由容器丢弃旧预览，避免确认范围与服务器扫描范围不一致。 */
+  readonly onGcScopeChange?: ((includeJobs: boolean) => void) | undefined;
+  /** 分段波形懒生成（POST）；省略时不渲染波形列。 */
+  readonly onWaveform?: ((segmentId: string) => Promise<AudiobookWaveform>) | undefined;
+  readonly waveformEnabled?: boolean;
 }
 
 /** 纯展示组件：只吃 props，可在 SSR/测试里直接渲染。 */
@@ -656,7 +658,9 @@ export function AudiobookView({
   onRecover,
   onGcPreview,
   onGcConfirm,
-  waveformUrl,
+  onGcScopeChange,
+  onWaveform,
+  waveformEnabled,
 }: AudiobookViewProps): JSX.Element {
   const draft = draftProp ?? defaultDraft(overview);
   const [batchAutoResume, setBatchAutoResume] = useState(false);
@@ -787,7 +791,7 @@ export function AudiobookView({
                 disabled={busy}
                 onChange={(event) => { setBatchAutoResume(event.target.checked); }}
               />
-              重启后自动续跑
+              重启后自动续跑（仅该项目面板）
             </label>
             <Action
               text={batchCandidates.length === 0 ? "批量生成" : `批量生成（${String(batchCandidates.length)}）`}
@@ -800,7 +804,7 @@ export function AudiobookView({
             : <table className="oh-audiobook-table">
               <thead>
                 <tr>
-                  <th>章节</th><th>脚本</th><th>段数</th><th>未指派</th><th>任务</th><th>估算成本</th><th>音频</th><th>操作</th>
+                  <th>章节</th><th>脚本</th><th>段数</th><th>未指派</th><th>任务</th><th>质检</th><th>估算成本</th><th>音频</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -808,7 +812,9 @@ export function AudiobookView({
                   const chapterEstimate = estimateFor(chapter.chapter);
                   const actionBlocked = busy || !chapter.hasScript || chapter.unassignedSegments > 0;
                   const blockedTitle = chapter.unassignedSegments > 0 ? `有 ${String(chapter.unassignedSegments)} 段对白未指派说话人` : undefined;
-                  const pausedJobId = chapter.jobStatus === "paused" ? chapter.jobId : null;
+                  const resumable = chapter.jobStatus === "paused" || chapter.jobStatus === "queued" || chapter.jobStatus === "failed";
+                  const resumeJobId = resumable ? chapter.jobId : null;
+                  const warnings = chapter.jobWarnings ?? [];
                   return <tr key={chapter.chapter}>
                     <td className="oh-audiobook-chapter">{chapter.chapter}</td>
                     <td>{scriptStateOf(chapter)}</td>
@@ -817,6 +823,12 @@ export function AudiobookView({
                       ? <span className="oh-diag-chip" data-kind="p0">未指派 {String(chapter.unassignedSegments)}</span>
                       : "—"}</td>
                     <td>{chapter.jobStatus === null ? "—" : JOB_LABELS[chapter.jobStatus]}</td>
+                    <td>{warnings.length === 0
+                      ? "—"
+                      : <span
+                        className="oh-diag-chip"
+                        title={warnings.map((warning) => warning.message).join(" / ")}
+                      >告警 {String(warnings.length)}</span>}</td>
                     <td>{chapterEstimate === undefined ? "—" : formatCost(chapterEstimate.estimatedCost)}</td>
                     <td>
                       {chapter.audioPath === null
@@ -827,9 +839,9 @@ export function AudiobookView({
                     </td>
                     <td>
                       <div className="oh-audiobook-actions">
-                        {pausedJobId === null || onResumeChapter === undefined
+                        {resumeJobId === null || onResumeChapter === undefined
                           ? null
-                          : <Action text="恢复" disabled={busy} onClick={() => { onResumeChapter(pausedJobId); }} />}
+                          : <Action text="恢复" disabled={busy} onClick={() => { onResumeChapter(resumeJobId); }} />}
                         <Action text="解析" disabled={busy} onClick={() => { onParse(chapter.chapter); }} />
                         <Action
                           text="分段"
@@ -879,12 +891,12 @@ export function AudiobookView({
                   <span className="oh-diag-chip">记录 {String(audit.summary.records)}</span>
                   <span className="oh-diag-chip">实际请求 {String(audit.summary.actualRequests)}</span>
                   <span className="oh-diag-chip">缓存命中 {String(audit.summary.cacheHits)}</span>
-                  <span className="oh-diag-chip">费用 {formatCost(audit.summary.estimatedCost)}</span>
+                  <span className="oh-diag-chip">预估费用 {formatCost(audit.summary.estimatedCost)}</span>
                 </div>
                 {audit.records.length === 0
                   ? <p className="oh-diag-empty">暂无审计记录。</p>
                   : <table className="oh-audiobook-table">
-                    <thead><tr><th>时间</th><th>章节</th><th>事件</th><th>模型 / 音色</th><th>请求</th><th>费用</th></tr></thead>
+                    <thead><tr><th>时间</th><th>章节</th><th>事件</th><th>模型 / 音色</th><th>请求</th><th>预估费用</th></tr></thead>
                     <tbody>
                       {audit.records.slice(0, 20).map((record) => <tr key={`${record.jobId}:${record.event}:${String(record.at)}`}>
                         <td>{formatTime(record.at)}</td>
@@ -900,7 +912,8 @@ export function AudiobookView({
           </Group>
           <Group label="任务恢复" title="重启后恢复">
             <p className="oh-diag-meta">
-              打开面板时会自动检查残留任务；只有创建时勾选「重启后自动续跑」的任务会继续产生 TTS 费用。
+              打开本项目面板时会自动检查残留任务；只有创建时勾选「重启后自动续跑」的暂停任务会继续产生 TTS 费用，
+              刚更新不到 30 秒的任务会留给原进程。手动恢复只检查当前项目，并在执行前确认。
             </p>
             <div className="oh-diag-actions">
               <Action text="检查并恢复" disabled={busy || onRecover === undefined} onClick={() => { onRecover?.(); }} />
@@ -931,7 +944,11 @@ export function AudiobookView({
                   type="checkbox"
                   checked={gcIncludeJobs}
                   disabled={busy}
-                  onChange={(event) => { setGcIncludeJobs(event.target.checked); }}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setGcIncludeJobs(checked);
+                    onGcScopeChange?.(checked);
+                  }}
                 />
                 包含超龄任务记录
               </label>
@@ -940,7 +957,7 @@ export function AudiobookView({
                 disabled={busy || onGcPreview === undefined}
                 onClick={() => { onGcPreview?.(gcIncludeJobs); }}
               />
-              {gc?.mode === "preview" && gc.candidates.length > 0
+              {gc?.mode === "preview" && gc.candidates.length > 0 && gc.includeJobs === gcIncludeJobs
                 ? <Action
                   text={`确认删除（${String(gc.totals.files)}）`}
                   disabled={busy || onGcConfirm === undefined}
@@ -953,7 +970,7 @@ export function AudiobookView({
               ? <p className="oh-diag-meta">尚未扫描。预览不会删除任何文件。</p>
               : <>
                 <p className="oh-diag-check-summary">
-                  {gc.mode === "preview" ? "预览（未删除）" : "已确认"} · 候选 {String(gc.totals.files)} 个文件 / {formatBytes(gc.totals.bytes)} · 已删除 {String(gc.deleted.length)} · 失败 {String(gc.failed.length)}
+                  {gc.mode === "preview" ? "预览（未删除）" : "已确认"} · 范围：{gc.includeJobs ? "包含超龄任务记录" : "仅派生缓存/暂存"} · 候选 {String(gc.totals.files)} 个文件 / {formatBytes(gc.totals.bytes)} · 已删除 {String(gc.deleted.length)} · 失败 {String(gc.failed.length)} · 跳过 {String(gc.skipped.length)}
                 </p>
                 {gc.candidates.length === 0
                   ? <p className="oh-diag-empty">没有发现可清理的派生孤儿。</p>
@@ -971,7 +988,8 @@ export function AudiobookView({
             busy={busy}
             onClose={onCloseSegments}
             onSave={onSaveAssignments}
-            waveformUrl={waveformUrl}
+            onWaveform={onWaveform}
+            waveformEnabled={waveformEnabled === true}
           />}
           {assetsError === undefined ? null : <p className="oh-diag-error" role="alert">素材：{assetsError}</p>}
           {assets === undefined ? null : <AssetPanel
@@ -1328,28 +1346,54 @@ function AudiobookPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
     }
   }), [run, sessionId]);
 
-  const recover = useCallback((): Promise<void> => run("recover", async (id) => {
-    const payload = await postJson<{ readonly report: AudiobookRecoveryReport }>(
-      endpoint("audiobook/recover", sessionId),
-      { confirm: true },
-    );
-    if (id !== requestId.current) return;
-    setRecovery(payload.report);
-    const changed = payload.report.paused.length + payload.report.resumed.length;
-    setNotice(changed === 0
-      ? "没有需要恢复的中断任务。"
-      : `恢复完成：暂停 ${String(payload.report.paused.length)} 个，续跑 ${String(payload.report.resumed.length)} 个。`);
-    if (payload.report.resumed.length > 0) await load(projectView?.record.path);
-  }), [load, projectView, run, sessionId]);
+  /**
+   * `auto` 只用于创建时已显式勾选 autoResume 的暂停任务（重启后的自动续跑）；
+   * `manual` 由用户点击并确认，同时处理当前项目的排队/暂停任务。两者都只扫当前项目。
+   */
+  const recover = useCallback((mode: "auto" | "manual"): Promise<void> => {
+    const current = projectView;
+    if (current === undefined) return Promise.resolve();
+    if (mode === "manual"
+      && !globalThis.confirm("将检查当前项目的中断任务。创建时勾选「重启后自动续跑」的暂停/排队任务会继续调用 TTS 并产生费用。确认？")) {
+      return Promise.resolve();
+    }
+    return run(mode === "auto" ? "recover-auto" : "recover", async (id) => {
+      const payload = await postJson<{ readonly report: AudiobookRecoveryReport }>(
+        endpoint("audiobook/recover", sessionId),
+        mode === "auto"
+          ? { confirm: true, path: current.record.path, autoResumeOnly: true }
+          : { confirm: true, path: current.record.path },
+      );
+      if (id !== requestId.current) return;
+      setRecovery(payload.report);
+      const changed = payload.report.paused.length + payload.report.resumed.length;
+      setNotice(changed > 0
+        ? `恢复完成：暂停 ${String(payload.report.paused.length)} 个，续跑 ${String(payload.report.resumed.length)} 个。`
+        : payload.report.skipped.length > 0
+          ? `没有续跑任务，跳过 ${String(payload.report.skipped.length)} 个；可在章节行手动恢复。`
+          : "没有需要恢复的中断任务。");
+      if (payload.report.resumed.length > 0) await load(current.record.path);
+    });
+  }, [load, projectView, run, sessionId]);
 
   const gc = useCallback((includeJobs: boolean, confirm: boolean): Promise<void> => {
+    let previewPaths: readonly string[] = [];
     if (confirm) {
       const current = gcView;
       if (current === undefined || current.mode !== "preview" || current.candidates.length === 0) {
         setGcError("请先预览清理候选，再确认删除。");
         return Promise.resolve();
       }
-      if (!globalThis.confirm(`将删除 ${String(current.totals.files)} 个派生文件（${formatBytes(current.totals.bytes)}）。用户音频与授权文档不会删除。确认？`)) {
+      if (current.includeJobs !== includeJobs) {
+        setGcView(undefined);
+        setGcError("清理范围已变化，请重新预览后再确认。");
+        return Promise.resolve();
+      }
+      previewPaths = current.candidates.map((candidate) => candidate.path);
+      if (!globalThis.confirm(
+        `将删除刚才预览列出的 ${String(previewPaths.length)} 个派生文件（${formatBytes(current.totals.bytes)}）`
+        + `${current.includeJobs ? "，包含超龄任务记录" : ""}。用户音频与授权文档不会删除。确认？`,
+      )) {
         return Promise.resolve();
       }
     }
@@ -1357,14 +1401,16 @@ function AudiobookPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
       try {
         const payload = await postJson<{ readonly gc: AudiobookGcResult }>(
           endpoint("audiobook/gc", sessionId),
-          { includeJobs, confirm },
+          confirm
+            ? { includeJobs, confirm: true, paths: previewPaths }
+            : { includeJobs, confirm: false },
         );
         if (id !== requestId.current) return;
         setGcView(payload.gc);
         setGcError(undefined);
         setNotice(payload.gc.mode === "preview"
           ? `预览：${String(payload.gc.totals.files)} 个候选，未删除任何文件。`
-          : `已删除 ${String(payload.gc.deleted.length)} 个派生文件。`);
+          : `已删除 ${String(payload.gc.deleted.length)} 个派生文件，失败 ${String(payload.gc.failed.length)}，跳过 ${String(payload.gc.skipped.length)}。`);
       } catch (reason) {
         if (id !== requestId.current) return;
         setGcError(reason instanceof Error ? reason.message : "清理失败。");
@@ -1414,22 +1460,28 @@ function AudiobookPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
     });
   }, [load, projectView, run, sessionId]);
 
-  const waveformUrlFor = useCallback((segmentId: string): string | undefined => {
-    if (projectView === undefined || segmentsView === undefined) return undefined;
+  const waveformFor = useCallback(async (segmentId: string): Promise<AudiobookWaveform> => {
+    if (projectView === undefined || segmentsView === undefined) throw new Error("分段视图尚未加载。");
     const chapter = projectView.chapters.find((candidate) => candidate.chapter === segmentsView.chapter);
-    if (chapter?.jobId == null) return undefined;
+    if (chapter?.jobId == null) throw new Error("该章节还没有任务，无法生成波形。");
     const url = new URL(endpoint(`audiobook/jobs/${encodeURIComponent(chapter.jobId)}/waveform`, sessionId));
     url.searchParams.set("segment", segmentId);
-    return url.toString();
+    const payload = await postJson<{ readonly waveform: AudiobookWaveform }>(url.toString(), {});
+    return payload.waveform;
   }, [projectView, segmentsView, sessionId]);
+  const waveformEnabled = projectView !== undefined && segmentsView !== undefined
+    && projectView.chapters.some((chapter) => chapter.chapter === segmentsView.chapter && chapter.jobId !== null);
 
   useEffect(() => {
     const current = projectView;
     if (current === undefined || busy) return;
     if (recoveredPath.current === current.record.path) return;
-    if (!current.chapters.some((chapter) => chapter.jobStatus === "running" || chapter.jobStatus === "queued")) return;
+    // 只自动处理创建时明确勾选 autoResume 的暂停/残留 running 任务；queued 留给手动恢复。
+    const hasAutoCandidate = current.chapters.some((chapter) =>
+      chapter.jobAutoResume && (chapter.jobStatus === "paused" || chapter.jobStatus === "running"));
+    if (!hasAutoCandidate) return;
     recoveredPath.current = current.record.path;
-    void recover();
+    void recover("auto");
   }, [busy, projectView, recover]);
 
   return <div className="oh-diag-panel">
@@ -1493,10 +1545,12 @@ function AudiobookPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
         gcError={gcError}
         recovery={recovery}
         onLoadAudit={() => { void loadAudit(); }}
-        onRecover={() => { void recover(); }}
+        onRecover={() => { void recover("manual"); }}
         onGcPreview={(includeJobs) => { void gc(includeJobs, false); }}
         onGcConfirm={(includeJobs) => { void gc(includeJobs, true); }}
-        waveformUrl={waveformUrlFor}
+        onGcScopeChange={() => { setGcView(undefined); setGcError(undefined); }}
+        onWaveform={waveformFor}
+        waveformEnabled={waveformEnabled}
       />}
   </div>;
 }

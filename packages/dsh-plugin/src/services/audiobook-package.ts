@@ -36,7 +36,7 @@ export interface AudiobookReleaseInput {
   readonly cost: AudiobookManifest["cost"];
   readonly licenses?: readonly AudiobookManifest["licenses"][number][];
   readonly providerReceipts?: readonly AudiobookAssetProviderReceipt[];
-  /** TTS 回执（model/voice/chars/requests）；缺省为空数组，不含密钥。 */
+  /** TTS 回执（model/voice/chars/segments，segments 是脚本片段数而非真实请求数）；缺省为空数组，不含密钥。 */
   readonly ttsReceipts?: readonly AudiobookManifestTtsReceipt[];
   readonly checksum?: string;
 }
