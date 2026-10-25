@@ -1,7 +1,7 @@
 # 质量与评测（P2-A 骨架）
 
-> 状态：确定性结构评测骨架已实现（2026-10-21）。**尚未运行任何真实 provider / 付费模型评测**，因此本文件与工具都不给出模型生成质量结论。
-> 本工具当前**不是发布门禁**：`scripts/eval-quality.test.mjs` 的小规模工装测试随 `pnpm verify` 运行，防止脚本回归；但没有真实语料评测接入 verify / CI，也不设置发布阻断。只有在真实语料、真实基线和真实 provider 运行都建立之后，才讨论是否升级为门禁。
+> 状态：确定性结构评测骨架已实现（2026-10-21），真实 provider 评测骨架已实现（2026-10-26 修订）。**尚未运行任何真实 provider / 付费模型评测**，因此本文件与工具都不给出模型生成质量结论。
+> 本工具当前**不是发布门禁**：`scripts/eval-quality.test.mjs` 与 `scripts/eval-model.test.mjs` 的小规模工装测试都随 `pnpm verify` 运行（`test:eval` / `test:eval:model`），防止脚本回归；但没有真实语料评测接入 verify / CI，也不设置发布阻断。只有在真实语料、真实基线和真实 provider 运行都建立之后，才讨论是否升级为门禁。
 
 ## 1. 目的与边界
 
@@ -302,7 +302,7 @@ Markdown 摘要包含结论、聚合表、样本表、回归明细、改进明�
 
 - **没有真实 provider 运行。** 本轮只验证了工具本身和临时合成 fixture，没有调用模型，也没有付费媒体任务。
 - **没有真实全量语料。** `corpus.json` 是 7 个结构样本清单，不包含真实作品；仓库内没有可用的真实基线与候选产物。
-- **不是发布门禁。** 没有真实语料评测接入 `pnpm verify`、GitHub Actions 或发布脚本；只有 `scripts/eval-quality.test.mjs` 的小规模工装测试随 `pnpm verify` 运行，防止脚本本身回归。在真实语料和真实运行建立之前，不应据此阻止发布。
+- **不是发布门禁。** 没有真实语料评测接入 `pnpm verify`、GitHub Actions 或发布脚本；只有 `scripts/eval-quality.test.mjs` 与 `scripts/eval-model.test.mjs` 的小规模工装测试随 `pnpm verify` 运行（`test:eval` / `test:eval:model`），防止脚本本身回归。在真实语料和真实运行建立之前，不应据此阻止发布。
 - **结构信号不等于质量。** 字符数多不代表写得好；标题齐全不代表内容连贯；伏笔标记数量不代表伏笔有效。
 - **文本统计有边界。** 只识别 Markdown ATX 标题；字符数不是 token 数；禁用词是字面量匹配，不做同义词或语义识别。
 - **媒体未解析。** `.mp4` 等二进制只检查存在与字节大小，空文件拦截也不代表成片可播放。
@@ -333,7 +333,7 @@ node --test scripts/eval-quality.test.mjs
 
 ## 13. 真实 provider 评测（可选，手动）
 
-> 状态（2026-10-25）：骨架已实现，**本轮没有运行任何真实 provider、没有产生任何付费调用**。本节与 `scripts/eval-quality.mjs` 的确定性评测是两套独立能力：模型报告不写入确定性报告的 `samples` / `verdict`，确定性报告也不读取模型报告。
+> 状态（2026-10-26，安全与预算语义修订）：骨架已实现，**仍未运行任何真实 provider、没有产生任何付费调用**。本节与 `scripts/eval-quality.mjs` 的确定性评测是两套独立能力：模型报告不写入确定性报告的 `samples` / `verdict`，确定性报告也不读取模型报告。
 
 ### 13.1 定位与边界
 
@@ -392,18 +392,18 @@ node scripts/eval-model.mjs \
 | `--provider` | `deepseek` | 仅作为报告标签，不参与路由 |
 | `--corpus` | `scripts/eval/model-corpus.json` | 固定语料 |
 | `--badcases` | `scripts/eval/model-badcases.json` | badcase 清单；显式路径缺失报错 |
-| `--no-badcases` | 关闭 | 跳过 badcase 加载与 verdict |
-| `--out` | `model-report.json` | 模型报告路径；dry-run 不写文件 |
-| `--base-report` | 无 | 读取旧模型报告做对比；不会伪造基线 |
-| `--max-requests` | 样本数 | 成功付费请求上限，不含重试失败 |
+| `--no-badcases` | 关闭 | 跳过 badcase 加载与 verdict；与 `--badcases` 同时出现是用法错误 |
+| `--out` | `.tmp/model-report.json` | 模型报告路径（`.tmp/` 已在 `.gitignore` 中）；dry-run 不写文件 |
+| `--base-report` | 无 | 读取旧模型报告做对比（含 `removed`）；不会伪造基线 |
+| `--max-requests` | 样本数 | 2xx 付费响应上限，含解析失败的 2xx 与 body 阶段重试产生的新 2xx |
 | `--max-input-tokens` | `200000` | 输入 token 预算 |
-| `--max-output-tokens` | 样本上限之和 | 输出 token 预算 |
-| `--max-cost-usd` | `0`（不启用） | 费用上限；启用时必须配置单价 |
+| `--max-output-tokens` | 样本上限之和 | 输出 token 预算，同时决定请求 `max_tokens` 的上界 |
+| `--max-cost-usd` | `0`（不启用） | 费用上限；启用时必须配置单价，并参与请求前 `max_tokens` 夹取 |
 | `--input-usd-per-mtok` | `0` | 输入单价，美元/百万 token |
 | `--output-usd-per-mtok` | `0` | 输出单价，美元/百万 token |
-| `--timeout-ms` | `60000` | 单次请求超时 |
-| `--retries` | `2` | 429/5xx/网络错误重试次数 |
-| `--retry-delay-ms` | `500` | 重试基础间隔，指数退避，最大 5 秒 |
+| `--timeout-ms` | `60000` | 单次请求超时，包含读取响应体阶段 |
+| `--retries` | `2` | 429/5xx、网络错误、2xx 之后读 body 失败的重试次数 |
+| `--retry-delay-ms` | `500` | 重试基础间隔，指数退避；单次退避与参数上限都是 5000 |
 
 确认规则：
 
@@ -417,28 +417,35 @@ node scripts/eval-model.mjs \
 
 - 读取顺序：`DSH_EVAL_API_KEY` → `DEEPSEEK_API_KEY` → `DEEPSEEK_API_KEY_FILE`（文件内容会 `trim`，空文件报错）。
 - 只把密钥放进请求头：Anthropic 用 `x-api-key`，OpenAI 兼容协议用 `Authorization: Bearer ...`；不写入 URL、报告、日志或错误消息。
-- provider 错误体会先脱敏再截断；即使上游错误消息回显密钥，报告里也只出现 `[redacted]`。
-- 支持 Anthropic 与 OpenAI 两种响应/usage 字段；遇到超时、429、5xx（含 500/502/503/504）会有限重试，其他 4xx 不重试。
+- provider 错误体会先脱敏再截断；即使上游错误消息回显密钥，报告里也只出现 `[redacted]`。顶层未捕获错误同样用环境变量与本次解析出的密钥做脱敏。
+- 支持 Anthropic 与 OpenAI 两种响应/usage 字段；遇到连接超时、429、5xx（含 500/502/503/504），以及 **2xx 之后读取响应体超时/中断**都会有限重试，其他 4xx 与所有 3xx 不重试。
+- **不跟随重定向**：请求固定 `redirect: "manual"`，任何 3xx 都按失败处理（`error.httpStatus` 为 3xx，`networkCalls` 只加 1，不重试）。跨源 3xx 因此不会把 `x-api-key` / `Authorization` 转发给重定向目标。
+- **base URL 限制**：只接受 http/https；远程地址必须是 https，http 仅允许 `localhost` / `127.0.0.1` / `::1`；URL 不允许带 userinfo（`user:pass@`），以免 dry-run 输出与报告泄露凭据。
+- 2xx 之后读 body 失败的重试会**再次计费**：每次收到 2xx 立即计入 `paidModelCalls` 与 `--max-requests`；预算不足时不再重试，错误信息会写明“未重试”。
 - `--provider` 只是报告标签，不改变协议；协议由 `--protocol` 决定。
 
 ### 13.5 预算语义
 
-- `--max-requests` 统计**成功的付费响应**；429/5xx/网络失败只计入 `networkCalls`，不增加 `paidModelCalls`。
-- 每个请求的 `usage` 逐次累计输入/输出 token；请求前先按粗估输入检查 `max-input-tokens`，响应后按实际 usage 检查所有上限。
-- 输出预算会限制请求的 `max_tokens`（取样本上限与剩余预算的较小值），避免单个请求直接冲破输出预算。
-- 任一上限达到后停止后续样本；报告写入 `budgetExceeded: { exceeded, reasons, skippedSamples }`，被跳过的样本标记 `budget-skipped`，`verdict.status` 为 `incomplete-budget`，退出码 1。
+- `--max-requests` 统计收到的 **2xx 响应**（多数 provider 2xx 即计费）：429/5xx/网络失败只计入 `networkCalls`；2xx 之后 JSON 解析失败、空文本、读 body 失败都**不退还**请求数。
+- 每个响应之后**立即**评估所有上限（`max-input-tokens` / `max-output-tokens` / `max-cost-usd`），包括最后一个样本：任一样本让累计值越界，`budgetExceeded.exceeded` 立即为真，`verdict.status` 为 `incomplete-budget`、退出码 1，不会因为“没有下一个样本”被吞掉。token 与费用用“越过”（`>`）判断：请求前已把 `max_tokens` 夹到剩余预算，恰好跑满上限不算越界。
+- 请求前按预算夹取：`max_tokens = min(样本 maxOutputTokens, 剩余输出预算, 剩余费用可负担的输出 tokens)`；输入 token 或输入成本买不起时该样本直接 `budget-skipped`（`skipReason` 为 `max-input-tokens` / `max-cost-usd`）。`max_tokens` 被夹小时 `warnings` 会记录实际夹取值。
+- 被预算跳过的样本标记 `budget-skipped` 并写入 `budgetExceeded.skippedSamples`；只要有跳过或越界，verdict 就不是 `structure-pass`。
 - 费用只在配置单价后计算：`costUsd = inputTokens / 1e6 * inputUsdPerMtok + outputTokens / 1e6 * outputUsdPerMtok`。默认单价为 0，报告会标记 `pricingConfigured: false`，**不会用估算冒充实际费用**。
 - dry-run 里的“预计最大费用”使用预算上限与字符数粗估输入计算，只是上限估算；报告 `usage` 始终记录实际 usage。
+- **usage 缺失策略**：provider 未返回完整 `usage`（input 或 output 任一缺失）时，该样本标记 `status: "usage-incomplete"`，token 与费用按已返回字段记 0、`usage.available: false`，并写入 `warnings` 与 `usage.usageMissingSamples` / `usage.incompleteUsage`。此时 `verdict.status` 为 `incomplete-usage`、退出码 1；已完成样本的断言统计仍保留，但**不再发起后续付费请求**（剩余样本标记 `status: "stopped"`、`skipReason: "incomplete-usage"`，列入 `verdict.stoppedSamples` 与 `budgetExceeded.stoppedSamples`）。报告里的 0 只是下限，不代表真实消耗为 0。
 
 ### 13.6 报告分离与字段
 
-默认写 `model-report.json`（`--out` 可改）。顶层关键字段：
+默认写 `.tmp/model-report.json`（`--out` 可改；目录在运行前创建，写入先落临时文件再 `rename` 原子替换，失败会清理临时文件）。顶层关键字段：
 
 - `kind: "model-quality"`、`deterministic: false`、`modelRuns: true`；
-- `paidModelCalls`、`networkCalls`、`provider`、`model`、`generatedAt`；
-- `budget`（上限、单价、估算）、`budgetExceeded`、`usage`（实际请求/token/费用）；
-- `samples[]`：`promptId`、`usage`、`assertions`、`assertionsPassed`、`output`（字符数、SHA-256、160 字摘要、停止原因）、`humanReview: null`、`comparison`；
+- `paidModelCalls`（2xx 响应数）、`httpSuccessResponses`（同一批 2xx 的显式计数，便于核对）、`networkCalls`（含重试在内全部 HTTP 尝试）、`provider`、`model`、`generatedAt`；
+- `policies`：本次采用的策略标签（`redirect: "manual"`、`usageIncomplete: "stop-subsequent-requests"`、`bodyReadFailure: "retry-within-max-requests"`）；
+- `budget`（上限、单价、估算）、`budgetExceeded`（`exceeded` / `reasons` / `skippedSamples` / `stoppedSamples` / `stopReason`）、`usage`（`requests` = 2xx 数、`httpSuccessResponses`、`parsedResponses`、输入/输出 token、费用、`usageMissingSamples`、`incompleteUsage`）；
+- `samples[]`：`promptId`、`status`（`ok` / `usage-incomplete` / `error` / `budget-skipped` / `stopped`）、`usage`、`assertions`、`assertionsPassed`、`output`（字符数、SHA-256、160 字摘要、停止原因）、`humanReview: null`、`comparison`；
 - `verdict`、`badcases`、`comparison`、`warnings`、`disclaimer`。
+
+`paidModelCalls` 与 `httpSuccessResponses` 在实现上恒等（都数 2xx）；拆开是为了在报告里明确“已计费请求”与“成功解析响应”（`usage.parsedResponses`）不是同一件事 —— 2xx 但 JSON 非法或空文本的响应会出现在前者、不会出现在后者。
 
 **分离原则**：
 
@@ -461,7 +468,8 @@ node scripts/eval-model.mjs \
 - `persistent`：基线失败、本次仍失败；
 - `regression`：基线通过、本次失败；
 - `fixed`：基线失败、本次通过；
-- `new` / `incomparable`：基线没有该样本，或任一侧请求失败/被预算跳过。
+- `new` / `incomparable`：基线没有该样本，或任一侧请求失败/被预算跳过/usage 不完整；
+- `removed`：基线里有、本次语料里没有的样本，写入 `comparison.summary.removed`、`comparison.removedIds` 与 `warnings`，不会静默消失（删除样本本身仍不改变退出码，需要人工判断是否有意删除）。
 
 没有 `--base-report` 时 `comparison` 为 `null`，不会伪造对比；旧报告如果 `deterministic: true` 或不是 `model-quality`，直接报用法错误。
 
@@ -471,9 +479,9 @@ badcase 字段：`id`、`kind`、`promptId`、`symptom`、`expected`、`status`�
 
 | 退出码 | 含义 |
 |---|---|
-| `0` | dry-run 成功，或真实运行全部结构断言通过且无 fixed badcase 回归、无预算跳过 |
-| `1` | 真实运行存在断言失败、请求错误、fixed badcase 回归或预算未跑完 |
-| `2` | 用法错误、输入错误、缺少确认或缺少密钥 |
+| `0` | dry-run 成功；或真实运行的已完成样本结构断言通过、usage 完整、无 fixed badcase 回归、无预算跳过/越界 |
+| `1` | 真实运行存在断言失败、请求错误、fixed badcase 回归、usage 不完整（`incomplete-usage`）或预算未跑完/最后一个样本越界（`incomplete-budget`） |
+| `2` | 用法错误、输入错误（含 base URL 校验失败）、缺少确认或缺少密钥 |
 
 本轮验证命令：
 
@@ -483,14 +491,16 @@ node scripts/eval-model.mjs --dry-run
 pnpm exec eslint scripts/eval-model.mjs scripts/eval-model.test.mjs --max-warnings=0
 ```
 
-测试使用本地 `http.createServer` 假 provider，覆盖 Anthropic/OpenAI 响应与 usage、dry-run 零请求、未确认拒绝、两样本两请求、token/费用累计、预算停止、429 重试、密钥脱敏、报告字段分离、base report 的 regression/fixed 标记与 badcase 过滤；**不访问真实 provider，不产生费用**。
+测试使用本地 `http.createServer` 假 provider，覆盖 Anthropic/OpenAI 响应与 usage、请求体（`system` / `messages` / `max_tokens` 及预算夹取）、dry-run 零请求、未确认拒绝、两样本两请求、token/费用累计、预算停止与最后一样本越界（输入/输出/费用）、2xx 计入付费请求数与 `max-requests`、usage 缺失的 `incomplete-usage` 停止策略、429 重试、body 阶段超时重试与预算内不重试、3xx 拒绝跟随（重定向目标收不到密钥）、非回环 http 与 userinfo 拒绝、密钥脱敏、报告字段分离、默认 `.tmp/` 输出与原子写入、base report 的 regression/fixed/removed 标记与 badcase 过滤；**不访问真实 provider，不产生费用**。
 
-`test:eval:model` 目前保持独立脚本，**没有加入 `pnpm verify`**：本轮选择先观察其稳定性。若后续加入 verify，必须继续保持纯本地 mock、零外部网络、快速完成。
+`test:eval:model` 已列入 `pnpm verify`（根 `package.json` 的 `verify` 与 `verify:portable` 都包含它）。新增用例必须继续保持纯本地 mock、零外部网络、可快速完成（当前 26 个用例约 13 秒）。
 
 ### 13.9 限制与清理
 
 - **本轮没有运行真实付费调用**，因此没有任何模型质量结论；不得把本骨架当作“模型已变好”的证据。
-- 报告包含模型原文摘要与哈希，可能含未脱敏内容；不要直接提交到仓库或公开渠道。建议输出到已被忽略的 `.tmp/`，用完删除。
+- 报告包含模型原文摘要与哈希，可能含未脱敏内容；不要直接提交到仓库或公开渠道。默认输出 `.tmp/model-report.json`（`.tmp/` 已被 `.gitignore` 忽略），用完删除。
 - 语料与 badcase 都是合成数据，不代表真实用户分布；结构断言通过不等于内容可用。
 - token 是字符数粗估，不是 tokenizer 结果；费用依赖调用方配置的当前单价，仓库不内置价格表。
 - provider 协议、usage 字段和价格可能变化；运行前先用 dry-run 检查端点、模型名和预算。
+- 缺失 usage 时报告里的 token / 费用只是下限；2xx 之后读 body 失败的重试会重复计费，`paidModelCalls` 可能大于样本数。
+- 3xx 一律按失败处理；如果需要经过会返回 3xx 的代理或网关，请先把它改成直接返回最终响应，不要期望工具跟随跳转。

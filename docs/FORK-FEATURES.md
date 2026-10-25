@@ -53,16 +53,16 @@
 ## 书库总览
 
 - 「书库总览」面板调用 `GET /oh-story/fleet`，跨 DSH 工作区汇总书架作品数、章节数、最近备份与备份年龄、活动 / 暂停 run、待确认候选、检索索引与追踪状态，并给出 P1/P2 风险。只读、不调模型、不写任何工作区、`workspace.json` 或 `~/.dsh`。
-- 工作区来源优先宿主 `workspaceRegistry`。该服务不在插件的 `inject` 列表里，因此通过 `Context.get("workspaceRegistry")` 读取；宿主没有提供注册表时，可用 `OH_STORY_FLEET_ROOTS` 指定以系统路径分隔符分隔的绝对根目录。两条路都没有时返回 `supported: false` 和可读原因，不报 500。
-- 扫描直接用 Node `fs/promises`（跨工作区本来就要越过单工作区沙箱），但每个根都先 `realpath`，元数据必须仍在根内，符号链接与越界文件按不可读跳过；单工作区 2 秒、总计 20 秒、并发 4、最多 100 个工作区，超时或不可读进入 `skipped`，不影响其他工作区。
+- 工作区来源优先宿主 `workspaceRegistry`。该服务不在插件的 `inject` 列表里，因此通过 `Context.get("workspaceRegistry")` 读取；宿主没有提供注册表（或未安装工作区插件）时按“未提供”处理，可用 `OH_STORY_FLEET_ROOTS` 指定以系统路径分隔符分隔的绝对根目录。两条路都没有时返回 `supported: false` 和可读原因，不报 500。
+- 扫描直接用 Node `fs/promises`（跨工作区本来就要越过单工作区沙箱），但每个根都先 `realpath`，元数据必须仍在根内，符号链接与越界文件按不可读跳过；单工作区 2 秒、总计 20 秒、并发 4、最多 100 个工作区，超时或不可读进入 `skipped`，不影响其他工作区。章节统计覆盖 `正文/*.md`、`正文/<书名|卷>/*.md` 与 `<书名>/正文/*.md`；无书架时只有真正含章节的书目计入作品数。追踪只在排序前 20 本书内探测，达到预算未命中时标记 `tracking-unprobed`，不把未探测说成缺失。
 - 结果只放进程内 10 分钟 SWR 缓存；`POST /oh-story/fleet/refresh` 30 秒内只返回 `stale: true` 的旧缓存。响应只含标题或 basename，绝不含绝对路径，也不把缓存持久化到磁盘。
 
 ## 章节一致性检查
 
-- 「一致性」面板调用 `GET /oh-story/consistency`，解析**当前书自己的** `设定/` 文档与 `追踪/_tracking-state.json`，对选定章节跑确定性规则。拆文库 sidecar 描述的是别的参考书，不会被当作当前书的世界观，避免跨书误报。
-- 规则集 v1 有三类：别名同时映射多个实体或撞另一个 canonical 名（P2）；追踪里的角色位置与本章明确的移动/身处句冲突（P2，回忆、梦境、计划与明确的离开/前往会被抑制）；追踪计划稍后揭示的事实已在本章出现（P1，要求最小揭示窗口且证据足够长）。每条问题带工作区相对路径、1-based 行号与 160 字以内证据，面板可跳转原文。
+- 「一致性」面板调用 `GET /oh-story/consistency`，解析**当前书自己的** `设定/` 文档与 `追踪/_tracking-state.json`，对选定章节跑确定性规则。拆文库 sidecar 描述的是别的参考书，不会被当作当前书的世界观；`书名/正文/` 布局缺少自己的追踪时也不会回退读取工作区根的另一本书追踪。
+- 规则集 v1 有三类：别名同时映射多个实体或撞另一个 canonical 名（P2）；追踪里的角色位置与本章明确的移动/身处句冲突（P2，回忆、梦境、计划与明确的离开/前往会被抑制）；回看更早章节时发现追踪记录在该章之后才揭示的事实已提前出现（P1）。追踪 schema 要求已揭示事件的 `reveal_chapter` 不晚于已提交章，所以这条规则只用于回看旧章节，不会对当前写作章生效。提前揭示要求最长公共片段覆盖事实足够比例（12 字以内要求全长，更长至少 60%），避免共享场景前缀造成假阳性。每条问题带工作区相对路径、1-based 行号与 160 字以内证据，面板可跳转原文。
 - 关系冲突（`relation-conflict`）有意不实现：设定里的关系多是表格或自然语言，反向关系（师徒/父子/敌对）缺少可靠的“相反关系”判定，强行做只会制造假阳性。
-- `GET` 零写入；设定缺失、追踪损坏或章节不可读降级为空报告加 `skipped`，不返回 500。忽略单条问题用 `POST /oh-story/consistency/snooze`，必须 `confirm: true`，只写 `.oh-story/consistency-snooze.json`（schemaVersion 1，最多 2000 条）。章节上限 2000、设定文件上限 500、每条规则最多 20 条问题。
+- `GET` 零写入；设定缺失、追踪损坏或章节不可读降级为空报告加 `skipped`，不返回 500。书发现支持根级 `正文/`、`正文/<书名>` 与 `书名/正文/`，空 `正文/` 不再造成多书 409。忽略单条问题用 `POST /oh-story/consistency/snooze`，必须 `confirm: true`，用版本 CAS 与 sandbox policy 只写 `.oh-story/consistency-snooze.json`（schemaVersion 1，最多 2000 条），并发冲突返回 409，写失败不回传绝对路径。章节上限 2000、设定文件上限 500、每条规则最多 20 条问题。
 
 ## 有声剧（N4-D）
 
@@ -71,19 +71,19 @@
 - 缓存按内容寻址：`.oh-story/audiobook/cache/<sha256>/{audio.mp3|wav,meta.json}`，键只取端点（去尾斜杠）、模型、音色、语速、格式与文本，不含密钥、时间戳或本机路径；同段重跑命中缓存时不发 TTS 请求，`meta.json` 只记录请求参数、字节数、字符数、文本哈希与创建时间。N4-B 起每段按解析出的角色音色组键，改一段指派或改单个角色音色只失效相关段，其余段继续命中。章节任务进度在 `.oh-story/audiobook/jobs/`，每段结束后用 CAS 持久化，暂停或失败重跑不会重复累计已完成段。
 - 说话人指派：`GET /oh-story/audiobook/script` 只读返回单章脚本，`PUT` 按 `segmentId` 打补丁并用客户端 `baseVersion` 做 CAS，写入后按设计文档重算片段 id；`unknown` 表示清空，角色必须存在于当前 cast，旁白段只能保持旁白。重新解析（`confirm: true` 覆盖）按 `(kind, text, sourceStart)` 保留文本未变片段的指派，响应返回 `preserved` / `dropped` 计数，不让手工指派被静默清空。工作台新增角色编辑器与「分段」指派面板。
 - 导出需要宿主机上的 `ffmpeg` 与 `ffprobe`：预检逐项报告是否就绪；导出把缓存片段用 concat 拼接、以 libmp3lame 编码为 192 kbps MP3，再用 ffprobe 校验时长。ffmpeg/ffprobe 缺失时导出返回明确 503，不写半成品。
-- 付费调用一律显式确认：启动任务、恢复任务与导出 MP3 都要求 `confirm: true`；面板「生成」先发一次 `dryRun` 取预估，再在确认框里列出预估费用、请求数、缓存命中与段数，用户确认后才真正建任务。恢复走显式 `POST /jobs/<id>/run`，排队、进行中、暂停与失败的任务都可以恢复（面板暂无恢复按钮）；同一项目+章节同时只允许一个活动任务，新建与恢复都会拦。新建/恢复/导出前还会重算正文 sha256，正文在解析后改过则返回 409「源文件已变化，请重新解析」。未指派、或指向已删除角色的对白会在章节摘要显示计数，并让 `dryRun`、新建、恢复与导出返回 409，阻止整章完成；不做「回退旁白」的静默降级。
+- 付费调用一律显式确认：启动任务、恢复任务与导出 MP3 都要求 `confirm: true`；面板「生成」先发一次 `dryRun` 取预估，再在确认框里列出预估费用、请求数、缓存命中与段数，用户确认后才真正建任务。恢复走显式 `POST /jobs/<id>/run`，排队、暂停与失败的任务都可以在章节行手动恢复；同一项目+章节同时只允许一个活动任务，新建与恢复都会拦。新建/恢复/导出前还会重算正文 sha256，正文在解析后改过则返回 409「源文件已变化，请重新解析」。未指派、或指向已删除角色的对白会在章节摘要显示计数，并让 `dryRun`、新建、恢复与导出返回 409，阻止整章完成；不做「回退旁白」的静默降级。
 - 素材与授权：面板扫描 `素材/音乐` 与 `素材/音效`，授权落在书目录内的 `素材/授权.json`（CAS 读写，带 `baseVersion`；越界路径 403，密钥字段 400）。只有登记为已授权的素材才能挂到 cue，`assertCuesAuthorized` 在导出前再查一次，未授权直接拒绝。cue 与素材路径统一为**工作区相对**（`有声剧/<书>/素材/...`），与其余有声剧路径同一口径，不是设计文档示例里的书内相对。
 - 外部素材生成：`POST /oh-story/audiobook/assets/generate` 走 `LocalAssetProvider` 与 `ComfyUiMusicProvider`，后者复用已有的 `oh_story_comfyui` 工具（不复制 Python 启动逻辑），生成回执（provider、model、receipt id、生成时间）写回 `素材/授权.json`。生成前必须 `confirm: true`，`preview: true` 零写入；ComfyUI 未配置工作流返回 503；provider 返回目录外的文件返回 403 且不写授权；授权保存失败（如 412 冲突）时回滚本次生成的文件。面板只显示文件名与授权状态，不显示密钥与绝对路径。
 - 时间轴与混音：`buildTimeline` 按脚本顺序排段，段间固定插入 `DEFAULT_PAUSE_MS = 120` 毫秒静音；`cueWindow` 把 BGM/音效素材按实测时长裁进章节窗口（音效不循环，音乐可循环铺底），`assertCueWindow` 拒绝越界 cue。混音图先 concat 旁白/对白，再与 cue 走 `amix=…:normalize=0`，无 cue 时只过 `anull`；响度用两遍 loudnorm 归一到 −16 LUFS（TP −1.5、LRA 11），第一遍只测量、第二遍带实测值线性归一。
 - 时长与字幕：ffprobe 实测的片段/素材时长按内容寻址缓存在 `.oh-story/audiobook/durations/`，缓存音频失效时时长一并重算；字幕由同一份时间轴生成 SRT 与 LRC，碎句贪心合并到每行 42 字上限，单句自身超限才按码点硬切。
 - M4B、封面与发布包：M4B 用 ffmetadata 章节表（毫秒时间基，章节起止由实测时长累加）合成，封面以 `attached_pic` 视频流挂在 M4B 上，封面缺失在导出前就 409。发布包是 `有声剧/<书>/发布/` 目录加 `发布清单.json`：逐文件记路径、字节数、sha256 与时长，清单末尾带只由 `path` + `sha256` 复算的 checksum；一次完整导出按 staging（`.oh-story/audiobook/` 临时目录）→ promote → package → 清单最后写 的顺序编排，中途失败会让旧清单失效并清理已复制的发布文件。
 - 导出：`POST /oh-story/audiobook/export` 继续兼容旧的单章 MP3 调用，并新增 `formats`（`mp3` / `m4b` / `subtitles` / `package`，package 强制含 SRT+LRC 字幕）与 `preview`（预检：逐条列出未授权素材、缺封面、缺缓存片段、缺 ffmpeg、章节缺失、空脚本等问题与成本预估，零写入、不要求 confirm）。真导出必须 `confirm: true`，预检未就绪时面板禁用导出。
-- 整书批量（N4-D）：`POST /oh-story/audiobook/jobs` 接受 `chapters: [...]` 或 `all: true`，一次最多 200 章；`dryRun: true` 返回逐章预估、跳过清单与合计，零写入、零请求。跳过原因是稳定代码：已有活动任务（`active`）、缺脚本（`missing-script`）、正文在解析后变化（`stale-source`）、有未指派对白（`unassigned`）、空脚本（`empty-script`）、超过上限（`over-limit`）与并发冲突（`conflict`）。真创建必须 `confirm: true`，可逐章写入 `autoResume`。
-- 显式续跑（N4-D）：`POST /oh-story/audiobook/recover` 必须 `confirm: true`。它只扫描 `.oh-story/audiobook/jobs/` 里已落盘的任务，把重启后残留的 `running` 改判为 `paused`，再按所属项目的章节顺序**串行**续跑 `autoResume` 的 `queued` / `paused` 任务，返回 `scanned` / `paused` / `resumed` / `skipped` / `errors`。它不创建新任务、不注册后台定时器，也不把没有 `autoResume` 的暂停任务偷偷继续计费；面板在任务进行中会自动请求一次恢复，并为暂停任务提供手动「恢复」。
-- 请求审计（N4-D）：每次创建、完成、失败、暂停与恢复都追加到 `.oh-story/audiobook/audit.jsonl`，字段只有任务、章节、事件、模型、音色（多音色章节记 `multiple`）、字符数、缓存命中、预估/实际请求与成本、时间；不记正文、不记密钥。`GET /oh-story/audiobook/audit?limit=` 返回最近记录与汇总，面板显示计数与最近事件表。
-- 孤儿治理（N4-D）：`POST /oh-story/audiobook/gc` 默认只预览（`mode: "preview"`），`confirm: true` 才删除。候选仅限缺 `meta.json` 的缓存目录、0 字节的缓存音频、超过 24 小时的导出暂存目录，以及显式 `includeJobs: true` 时超过 30 天的终态任务文件；最多 500 个。每个候选都先做工作区包含检查，再用 `lstat` 拒绝符号链接，目录树内发现链接就整目录跳过；绝不碰 `有声剧/` 用户音频、`素材/授权.json` 或未超龄任务。
-- 时长质检与波形（N4-D）：每个片段按「字符数 / 4」估算预期秒数，ffprobe 实测 / 预期比值落在 0.5–1.8 之外只写入任务告警，不改变任务状态。`GET /oh-story/audiobook/jobs/<id>/waveform?buckets=`（默认 96、最多 512）用 ffmpeg 把缓存音频解码为 8 kHz 单声道 PCM s16le，再取桶峰值；结果按音频缓存键缓存在 `.oh-story/audiobook/waveforms/`，第二次预览不再起 ffmpeg。ffmpeg 缺失返回 503，解码失败或 PCM 为空明确报错，不返回假波形。
-- 明确限制（N4-D 之后）：真实付费 TTS 与真实 ComfyUI 生成仍未运行（测试用本地假 provider），特定 provider 的音色、延迟、价格与时长分布仍未验证；连续两周实盘（G2）未执行。批量上限 200 章是防一次性误建大量付费任务的硬闸，不是推荐批次大小；恢复入口串行续跑，不做多任务并行计费。spec 4.4 的 TTS endpoint/voice 级回执未进发布清单，清单只带素材回执与 `cost`。
+- 整书批量（N4-D）：`POST /oh-story/audiobook/jobs` 接受 `chapters: [...]` 或 `all: true`，一次最多 200 章；`dryRun: true` 返回逐章预估、跳过清单与合计，零写入、零请求。跳过原因是稳定代码：已有活动任务（`active`）、缺脚本（`missing-script`）、脚本损坏/超限/不可读（`script-invalid`）、正文在解析后变化（`stale-source`）、有未指派对白（`unassigned`）、空脚本（`empty-script`）、超过上限（`over-limit`）与并发冲突（`conflict`）。真创建必须 `confirm: true`；`autoResume` 是请求顶层布尔值，作用于本次创建的任务，不是逐章开关。
+- 显式续跑（N4-D）：`POST /oh-story/audiobook/recover` 必须 `confirm: true`，可带 `path` 收窄到当前项目、带 `autoResumeOnly: true` 只处理暂停任务。它只扫描 `.oh-story/audiobook/jobs/` 里已落盘的任务，把重启后残留且超过 30 秒宽限的 `running` 改判为 `paused`，再按所属项目的章节顺序**串行**续跑 `autoResume` 的 `queued` / `paused` 任务；续跑前重新校验任务版本/状态，并复用正文新鲜度、说话人指派与单章上限门禁，不满足的进入 `skipped`。它不创建新任务、不注册后台定时器，也不把没有 `autoResume` 的暂停任务偷偷继续计费。面板只在当前项目存在“创建时勾选了 autoResume 的暂停/残留 running 任务”时自动请求一次恢复（这是对创建时显式选择的执行，不跨项目）；排队任务和非 autoResume 任务留给用户手动「恢复」，手动操作前有确认框。
+- 请求审计（N4-D）：每次创建、完成、失败、暂停与恢复都追加到 `.oh-story/audiobook/audit.jsonl`，字段只有任务、章节、事件、模型、音色（多音色章节记 `multiple`）、字符数、缓存命中、预估/实际请求与预估成本、时间；不记正文、不记密钥。顶层失败也会补一条 `failed`。`GET /oh-story/audiobook/audit?limit=` 返回最近记录与汇总；汇总的用量按每个任务最新一条快照计算，避免 created+completed 重复累计；`actualRequests` 是真实 HTTP 尝试数（含重试与缓存写入失败），`estimatedCost` 始终是预估。面板显示计数与最近事件表。
+- 孤儿治理（N4-D）：`POST /oh-story/audiobook/gc` 默认只预览（`mode: "preview"`），`confirm: true` 时必须回传预览时的 `paths`；服务端只删除“请求路径 ∩ 重新扫描候选”且删除前条件仍成立的项，未预览、切换 `includeJobs` 或条件变化进入 `skipped`，绝不删除未展示的文件。候选仅限缺 `meta.json` 且超过 10 分钟的缓存目录、0 字节的缓存音频、超过 24 小时的导出暂存目录，以及显式 `includeJobs: true` 时超过 30 天的终态任务文件；最多 500 个。每个候选都先做工作区包含检查，再用 `lstat` 拒绝符号链接，目录树内发现链接就整目录跳过；绝不碰 `有声剧/` 用户音频、`素材/授权.json` 或未超龄任务。
+- 时长质检与波形（N4-D）：每个片段按「字符数 / 4」估算预期秒数，ffprobe 实测 / 预期比值落在 0.5–1.8 之外只写入任务告警，不改变任务状态，章节摘要显示告警数。`POST /oh-story/audiobook/jobs/<id>/waveform?buckets=` 生成（默认 96、最多 512）：缓存命中零副作用，未命中才探测 ffmpeg 并把缓存音频解码为 8 kHz 单声道 PCM s16le，再取桶峰值；结果按音频缓存键缓存在 `.oh-story/audiobook/waveforms/`。`GET` 只读缓存，缺失返回 404，不探测 ffmpeg、不写文件。ffmpeg 缺失返回 503，解码失败或 PCM 为空明确报错，不返回假波形。
+- 明确限制（N4-D 之后）：真实付费 TTS 与真实 ComfyUI 生成仍未运行（测试用本地假 provider），特定 provider 的音色、延迟、价格与时长分布仍未验证；连续两周实盘（G2）未执行。批量上限 200 章是防一次性误建大量付费任务的硬闸，不是推荐批次大小；恢复入口串行续跑，不做多任务并行计费，且是同步请求，超长批次可能让面板等待较久。执行中的任务只用进程内标记判断，两个 DSH 进程共享同一工作区时仍可能互相误判（30 秒宽限只降低概率）；没有跨进程租约。发布清单的逐音色 TTS 回执给出 `segments`（片段数），真实请求数见 `cost.requests`；spec 4.4 的 endpoint/voice 级回执未做。
 - 状态归属：项目、脚本与音频、`素材/`、`封面/`、`字幕/`、`发布/` 写在工作区 `有声剧/<书>/`，缓存、时长、波形、任务、审计日志与导出临时目录写在 `.oh-story/audiobook/`；不写 DSH 会话、`workspace.json` 或 `~/.dsh` 状态。
 
 ## 上游同步
