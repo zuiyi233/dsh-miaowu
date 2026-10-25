@@ -1419,14 +1419,20 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       readonly skipped?: unknown;
     };
     const fleetWorkspaces = Array.isArray(fleetPayload.workspaces) ? fleetPayload.workspaces : [];
+    const storyLabel = storyWorkspace.workspace.title;
     if (!fleetResponse.ok || fleetPayload.schemaVersion !== 1
       || Number.isNaN(Date.parse(fleetPayload.generatedAt ?? ""))
       || fleetPayload.supported !== true
       || fleetWorkspaces.length === 0
       || !fleetWorkspaces.every((workspace) => typeof workspace.title === "string"
+        && workspace.title.trim() !== ""
         && typeof workspace.rootLabel === "string"
+        && workspace.rootLabel.trim() !== ""
+        && !workspace.title.includes("/")
+        && !workspace.title.includes("\\")
         && Array.isArray(workspace.issues))
-      || typeof fleetPayload.totals?.workspaces !== "number"
+      || !fleetWorkspaces.some((workspace) => workspace.title === storyLabel)
+      || fleetPayload.totals?.workspaces !== fleetWorkspaces.length
       || !Array.isArray(fleetPayload.skipped)
       || payloadContains(fleetPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged fleet overview failed: ${JSON.stringify({
@@ -1437,10 +1443,17 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       })}`);
     }
     const fleetRefresh = await dshFetch(`${origin}/oh-story/fleet/refresh?sessionId=${encodeURIComponent(storySession.sessionId)}`, { method: "POST" });
-    const fleetRefreshPayload = await fleetRefresh.json() as { readonly stale?: unknown; readonly generatedAt?: unknown };
+    const fleetRefreshPayload = await fleetRefresh.json() as {
+      readonly stale?: unknown;
+      readonly generatedAt?: unknown;
+      readonly workspaces?: readonly { readonly title?: unknown }[];
+    };
     if (!fleetRefresh.ok || fleetRefreshPayload.stale !== true
       || typeof fleetRefreshPayload.generatedAt !== "string"
-      || Number.isNaN(Date.parse(fleetRefreshPayload.generatedAt))) {
+      || Number.isNaN(Date.parse(fleetRefreshPayload.generatedAt))
+      || !Array.isArray(fleetRefreshPayload.workspaces)
+      || !fleetRefreshPayload.workspaces.some((workspace) => workspace.title === storyLabel)
+      || payloadContains(fleetRefreshPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged fleet refresh throttle failed: ${JSON.stringify({
         status: fleetRefresh.status,
         stale: fleetRefreshPayload.stale
@@ -1476,7 +1489,8 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       || payloadContains(consistencyPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged consistency check failed: ${JSON.stringify({
         status: consistencyResponse.status,
-        book: consistencyPayload.book,
+        title: typeof consistencyPayload.book?.title === "string" ? consistencyPayload.book.title : null,
+        settingFiles: consistencyPayload.book?.settingFiles ?? null,
         chapterCount: consistencyChapters.length,
         findingCount: Array.isArray(consistencyPayload.findings) ? consistencyPayload.findings.length : null
       })}`);
@@ -1484,13 +1498,20 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
     const audiobookAuditResponse = await dshFetch(`${origin}/oh-story/audiobook/audit?sessionId=${encodeURIComponent(storySession.sessionId)}&limit=5`);
     const audiobookAuditPayload = await audiobookAuditResponse.json() as {
       readonly records?: unknown;
-      readonly summary?: { readonly records?: unknown } | null;
+      readonly summary?: {
+        readonly records?: unknown;
+        readonly events?: Readonly<Record<string, unknown>>;
+      } | null;
     };
     const audiobookAuditSummary = audiobookAuditPayload.summary;
+    const audiobookAuditEvents = audiobookAuditSummary?.events;
     if (!audiobookAuditResponse.ok
       || !Array.isArray(audiobookAuditPayload.records)
+      || audiobookAuditPayload.records.length !== 0
       || audiobookAuditSummary === undefined || audiobookAuditSummary === null
-      || typeof audiobookAuditSummary.records !== "number"
+      || audiobookAuditSummary.records !== 0
+      || audiobookAuditEvents === undefined
+      || !["created", "completed", "failed", "paused", "recovered"].every((event) => typeof audiobookAuditEvents[event] === "number")
       || payloadContains(audiobookAuditPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged audiobook audit failed: ${JSON.stringify({ status: audiobookAuditResponse.status })}`);
     }
@@ -1500,13 +1521,20 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       body: "{}"
     });
     const audiobookGcPayload = await audiobookGcResponse.json() as {
-      readonly gc?: { readonly mode?: unknown; readonly candidates?: unknown; readonly deleted?: unknown };
+      readonly gc?: {
+        readonly mode?: unknown;
+        readonly candidates?: unknown;
+        readonly deleted?: unknown;
+        readonly skipped?: unknown;
+      };
     };
     const audiobookGc = audiobookGcPayload.gc;
     if (!audiobookGcResponse.ok || audiobookGc === undefined
       || audiobookGc.mode !== "preview"
       || !Array.isArray(audiobookGc.candidates)
       || !Array.isArray(audiobookGc.deleted)
+      || audiobookGc.deleted.length !== 0
+      || !Array.isArray(audiobookGc.skipped)
       || payloadContains(audiobookGcPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged audiobook gc preview failed: ${JSON.stringify({
         status: audiobookGcResponse.status,
@@ -1518,7 +1546,10 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       headers: { "content-type": "application/json" },
       body: "{}"
     });
-    if (audiobookRecoverWithoutConfirm.status !== 400) {
+    const audiobookRecoverRejected = await audiobookRecoverWithoutConfirm.json() as { readonly error?: unknown };
+    if (audiobookRecoverWithoutConfirm.status !== 400
+      || typeof audiobookRecoverRejected.error !== "string"
+      || !audiobookRecoverRejected.error.includes("确认")) {
       throw new Error(`Audiobook recover started without confirmation: ${String(audiobookRecoverWithoutConfirm.status)}.`);
     }
     const audiobookRecoverResponse = await dshFetch(`${origin}/oh-story/audiobook/recover?sessionId=${encodeURIComponent(storySession.sessionId)}`, {
@@ -1537,11 +1568,11 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
     };
     const audiobookRecovery = audiobookRecoverPayload.report;
     if (!audiobookRecoverResponse.ok || audiobookRecovery === undefined
-      || typeof audiobookRecovery.scanned !== "number"
-      || !Array.isArray(audiobookRecovery.paused)
-      || !Array.isArray(audiobookRecovery.resumed)
+      || audiobookRecovery.scanned !== 0
+      || !Array.isArray(audiobookRecovery.paused) || audiobookRecovery.paused.length !== 0
+      || !Array.isArray(audiobookRecovery.resumed) || audiobookRecovery.resumed.length !== 0
       || !Array.isArray(audiobookRecovery.skipped)
-      || !Array.isArray(audiobookRecovery.errors)
+      || !Array.isArray(audiobookRecovery.errors) || audiobookRecovery.errors.length !== 0
       || payloadContains(audiobookRecoverPayload, [storyRoot, homedir()])) {
       throw new Error(`Packaged audiobook recovery failed: ${JSON.stringify({ status: audiobookRecoverResponse.status })}`);
     }
@@ -2282,8 +2313,16 @@ const preloadPath = [...index.matchAll(/\/?plugins\/\?\?[^"'\s]+/gu)]
         await fleetPanel.waitFor({ state: "visible", timeout: 10_000 });
         const fleetSummary = fleetPanel.getByRole("group", { name: "书库汇总" });
         await fleetSummary.waitFor({ state: "visible", timeout: 20_000 });
-        if (!(await fleetSummary.innerText()).includes("工作区")) {
-          throw new Error(`Fleet panel missed workspace totals: ${JSON.stringify(await fleetSummary.innerText())}`);
+        const fleetCard = fleetPanel.locator(".oh-fleet-card").first();
+        await fleetCard.waitFor({ state: "visible", timeout: 20_000 });
+        const fleetSummaryText = await fleetSummary.innerText();
+        const fleetWorkspaceTotal = Number(/工作区 (\d+)/u.exec(fleetSummaryText)?.[1] ?? "0");
+        if (!fleetSummaryText.includes("工作区") || fleetWorkspaceTotal < 1
+          || await fleetPanel.locator(".oh-fleet-card").count() !== fleetWorkspaceTotal) {
+          throw new Error(`Fleet panel missed workspace totals: ${JSON.stringify(fleetSummaryText)}`);
+        }
+        if (!(await fleetPanel.innerText()).includes(storyWorkspace.workspace.title)) {
+          throw new Error("Fleet panel did not render the story workspace card.");
         }
         if (await fleetPanel.locator(".oh-fleet-error").count() > 0) {
           throw new Error(`Fleet panel rendered an error: ${await fleetPanel.locator(".oh-fleet-error").innerText()}`);
@@ -2303,6 +2342,15 @@ const preloadPath = [...index.matchAll(/\/?plugins\/\?\?[^"'\s]+/gu)]
         await consistencyButton.click();
         const consistencyChapterBar = page.locator(".oh-consistency-chapter-bar");
         await consistencyChapterBar.waitFor({ state: "visible", timeout: 15_000 });
+        await page.waitForFunction(
+          () => document.querySelectorAll(".oh-consistency-chapter-bar select option").length >= 20,
+          undefined,
+          { timeout: 15_000 }
+        );
+        const consistencyChapterCount = await consistencyChapterBar.locator("select option").count();
+        if (consistencyChapterCount < 20) {
+          throw new Error(`Consistency panel listed ${String(consistencyChapterCount)} chapters.`);
+        }
         const consistencyRoot = page.locator(".oh-diag-panel").filter({ has: consistencyChapterBar });
         const consistencyChips = consistencyRoot.getByRole("group", { name: "问题汇总" });
         await consistencyChips.waitFor({ state: "visible", timeout: 10_000 });
