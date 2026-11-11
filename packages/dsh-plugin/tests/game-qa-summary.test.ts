@@ -106,7 +106,7 @@ describe("workspaceGameProjects qa 摘要", () => {
     expect(project?.qa.verdict).toBe("PASS");
     expect(project?.qa.checks).toHaveLength(6);
     // 新鲜度来自 WorkspaceVerificationTracker 进程态追踪,摘要只透传不伪造。
-    expect(["CURRENT", "STALE", "UNBOUND", "PINNED"]).toContain(project?.qa.binding);
+    expect(["CURRENT", "STALE", "UNBOUND"]).toContain(project?.qa.binding);
     expect(project?.verification.status).toBe("PASS");
   });
 

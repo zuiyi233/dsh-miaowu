@@ -21,7 +21,7 @@ const DSH_SKILL_BRIDGE = [
   "All seven upstream Oh Story specialist Roles are bundled. Invoke one with oh_story_role and a self-contained prompt.",
   "Long generation can stage AI suggestions as decision candidates with oh_story_task stage_candidate (never writes files; the creator confirms and applies from the workbench 任务与候选 panel) and bookmark resumable progress with oh_story_task checkpoint_run.",
   "Never inspect .claude/agents, .codex/agents, .opencode/agents, .agents/agents, .zcode, or .story-deployed to decide whether a Role is available.",
-  "Oh Story Roles are reached only through oh_story_role. Never start one through a generic subagent or Task tool — not DSH's subagent or subagent_fork tools and not invoke_subagent — and never pass a Role name as subagent_type, agent_type, agent, or TypeName, even where the upstream text below describes that for another host.",
+  "Oh Story Roles are reached only through oh_story_role. Never start one through a generic subagent or Task tool — not DSH's subagent or subagent_fork tools, not invoke_subagent, and not an Agent tool — and never pass a Role name as subagent_type, agent_type, agent, or TypeName, even where the upstream text below describes that for another host.",
   "Build novel projects at the workspace root or in a single top-level book directory (a first-level subdirectory directly containing 正文/ or 追踪/); the workbench recognizes both.",
   "Use only DSH-visible tools. DSH sandbox and permission policy remain authoritative.",
   // Upstream deploys these 「与作者协作」 rules only in its CLAUDE.md/AGENTS.md
@@ -39,7 +39,7 @@ const DSH_ANALYSIS_BATCHES = [
   "Run manage_analysis_run.py and the other bundled Python 3 scripts through the current DSH execution world, trying python3, python, then py -3. If none is available, stop and tell the author in plain words that this step needs Python 3 on the machine running DSH; never simulate a script's output or hand-write the files it owns.",
   "Keep concurrent oh_story_role calls modest. The default is upstream's 有限并行 tier: three batches per round, issued together, the next round only after all three are committed; an unasked, full, multi-book, or import run uses it. DSH runs calls from one step in parallel only up to the host's own limit and may run them one after another, so never promise more. Use 串行 or 不限批次顺序 only when the author chooses it, and under 不限批次顺序 halve the count on any rate limit, timeout, or child error."
 ].join(" ");
-const DSH_AUTHOR_MEMORY_WORKSPACE = "For author memory in DSH's usual single-book layout, where 正文/ and 设定/ sit directly in the workspace root, pass that same root as both --workspace and --book-root; the book store lives at .story/作者记忆/书级/. For a book in a subdirectory, --book-root names that book's directory. Keep --workspace explicit, pass --book-root on every command for a book, and include --kind on queries. Use this writing Skill's references/author-memory-maintenance.md for single-book layout recovery, organizing memories, or migrating old 本书： entries.";
+const DSH_AUTHOR_MEMORY_WORKSPACE = "For author memory in DSH's usual single-book layout, where 正文/ and 设定/ sit directly in the workspace root, pass that same root as both --workspace and --book-root; the book store lives at .story/作者记忆/书级/. For a book in a subdirectory, --book-root names that book's directory. Keep --workspace explicit, pass --book-root on every command for a book, and include --kind on queries. This writing Skill's references/author-memory.md also covers organizing memories and migrating old 本书： entries.";
 const DSH_SKILL_OVERRIDES: Readonly<Partial<Record<string, string>>> = {
   story: "The 小说 workspace is an official DSH conversation view. Never start or open a second web application.",
 "story-setup": "Initialize or validate novel project data only. DSH already supplies Skills, Roles, hooks, tools, permissions, sessions, and UI; never deploy Claude/OpenCode/Codex/Antigravity/ZCode/OpenClaw/Reasonix files or a .story-deployed marker. Build at the workspace root or in one top-level book directory (a first-level subdirectory directly containing 正文/ or 追踪/); the workbench recognizes both.",
@@ -51,7 +51,8 @@ const DSH_SKILL_OVERRIDES: Readonly<Partial<Record<string, string>>> = {
   "story-short-analyze": "Use oh_story_role for specialist analysis. Never inspect platform agent directories or require external Agent deployment.",
   "story-short-write": `All named Roles are provided through oh_story_role. Do not inspect platform agent files; preserve the upstream short-fiction workflow and quality gates. ${DSH_AUTHOR_MEMORY_WORKSPACE}`,
   "browser-cdp": "Use only browser or web capabilities visible in the current DSH preset. Do not start a parallel browser host; if no compatible capability is visible, explain the limitation.",
-  "story-cover": "Use only image-generation or HTTP capabilities visible in the current DSH preset. Never assume a separate Codex or Claude runtime. When the oh_story_comfyui tool is visible, a cover may be produced through the local ComfyUI workflow the creator configured (preset API-format workflow + placeholders, see the plugin docs/comfyui.md); when that tool is absent or no workflow is configured, follow the upstream GPT-Image path and say so instead of silently switching."
+  "story-cover": "Use only image-generation or HTTP capabilities visible in the current DSH preset. Never assume a separate Codex or Claude runtime. When the oh_story_comfyui tool is visible, a cover may be produced through the local ComfyUI workflow the creator configured (preset API-format workflow + placeholders, see the plugin docs/comfyui.md); when that tool is absent or no workflow is configured, follow the upstream GPT-Image path and say so instead of silently switching. When no such capability is visible, offer the upstream prompt-only mode instead of a paid API.",
+  "story-publish": "Prepare the listing file only. Never sign in to, fill in, or submit anything on a platform's author backend, even when a browser tool is visible in the current DSH preset; hand the author the saved 发布资料 file instead."
 };
 const DSH_DRAMA_BRIDGE = [
   "<short-drama-dsh-integration>",
@@ -60,7 +61,7 @@ const DSH_DRAMA_BRIDGE = [
   "The 短剧 tab is the creator workspace. Never start dashboard_server.py, another web server, Dashboard, Agent runtime, session transport, or model configuration.",
   "Drama Skills uses a creator-first contract: each episode keeps only the requested documents, up to five creator-facing sources at 剧集/<EP>/剧本.md, 视觉设定.md, 分镜.md, 图片提示词.md, and 视频提示词.md. Never precreate empty documents, backfill nominal stages, or start work the creator did not request. Persisted reviews use creator-readable Markdown under 审查/; an oral review writes nothing.",
   "剧集/<EP>/剪辑单.md is the v0.7 assembly record, not a sixth creative truth: the five creator documents stay the creative truth. It is written after readable media exists and records what reaches the cut — which footage or accepted static keyframes are kept or left unused and why, each cut's in/out timing, its subtitles, 画面文字 overlays, 音效 cues, 配音 and 环境声, post-processing such as shot-match correction or an external mix, and the delivery spec including optional 颗粒 grain and 接镜匹配. It never changes a line, a shot's job, or a declared duration; changing any of those means returning to the document that owns it.",
-  "For a v0.6 project, never create a parallel JSON/JSONL lifecycle truth, indexes, fingerprints, coverage tables, or QA records merely because legacy maintenance scripts and templates remain bundled.",
+  "For a v0.6 project, never create a parallel JSON/JSONL lifecycle truth, indexes, fingerprints, coverage tables, or QA records; Drama 0.9.1 no longer bundles the legacy JSON checkers, and creator_markdown_check.py is the structural check.",
   "Never upgrade a v0.5 structured project in place or mix both contracts in one project root. Keep legacy production/audit artifacts read-only and pinned to v0.5; migrate only into a new creator-first root with manual per-episode creator confirmation.",
   "Use only tools visible in the current DSH preset and preserve the upstream project ownership, freshness, review, and explicit production-confirmation contracts.",
   "Use oh_story_production only for semantic production-view intents (open/focus, explicit shot order, or tracking a job that this Agent is actually executing). Cosmetic canvas layout remains creator-controlled. The tool changes only the Session projection: it does not edit creator documents, generate media, or authorize production.",
@@ -80,6 +81,12 @@ const DSH_DRAMA_OVERRIDES: Readonly<Partial<Record<string, string | ((skillRoot:
     "The 声音 line in 剪辑单.md is a record, not an instruction the built-in render executes. render trims, auto-matches adjacent cuts within one scene (a CUT's 画面 correction replaces it, `- 画面：不校` skips it, and `- 接镜匹配：无` in the delivery spec turns it off), hard-joins, mixes in the `音效` lines, cross-cut `配音` and looping `环境声`, burns subtitles and 画面文字, applies optional 颗粒, and normalises loudness. A mix beyond the declared 音效/配音/环境声 lines, crossfade, transition or format conversion is an external ffmpeg step, run under approval, that writes a temporary file, ends as render does with whole-film two-pass loudnorm to the declared 交付响度 (I=<交付响度>:TP=-1.5:LRA=11, the second pass fed the first pass's measurements with linear=true, audio re-encoded as AAC 192k at 48 kHz), and only then replaces 剧集/<EP>/制作成果/成片/成片.mp4; record its command in 剪辑单.md and repeat it after any re-render, which overwrites that file. Run edit_tool.py verify last, on that delivered file, and report every 未测 item as untested, never as passed.",
     "This stage never generates footage and never edits 剧本.md, 分镜.md, or 视频提示词.md — route those back to their owning Skill."
   ].join(" "),
+  "short-drama-breakdown": [
+    "Measure only videos, subtitles or transcripts the creator placed in this project or named in this Session; never search for or download a benchmark through a browser or web tool unless the creator asks for it and confirms the source.",
+    "Run breakdown_tool.py through the current DSH execution world. ffmpeg and ffprobe come from the DSH host — when one is missing, say so instead of estimating cuts or durations by eye.",
+    "Register the permitted use and external model upload permission before measurement. Without recorded upload permission, use local measurement only. For reconstruction, use a tool visible in the current DSH preset that can read both video and audio. If no such tool is available, deliver only the local measurements you can verify.",
+    "Keep reconstruction under 输入/对标/<REF-ID>/还原/. It can be copied out as a separate project only when registered as owned or licensed with a recorded basis. To use the 短剧 canvas or production view for an owned or licensed reconstruction, open its project root as a separate DSH workspace. Keep it separate from the active project's episodes."
+  ].join(" "),
   "short-drama-assets": "Keep one stable `- ID：VISUAL-*` line on every 人物/造型/地点/道具/状态 entry in 视觉设定.md, and never change an existing ID when editing its heading or text. The 生产 view identifies canvas nodes by that ID; entries without one still render, but the workbench reports their node identity as unstable."
 };
 const DSH_GAME_BRIDGE = [
@@ -97,7 +104,6 @@ const DSH_GAME_BRIDGE = [
   "Every wired image keeps one stable `- ID：ART-*` line in design/ART_DIRECTION.md, following the short-drama VISUAL-* stable-ID practice; game code references the file registered under that ID.",
   // NovelToGame 0.6.1 pipeline-contract.md: with no target player available, the whitebox playtest uses a fresh agent that has not read the design or source.
   "When the whitebox playtest calls for a fresh agent that has not read the design documents or source, run it as a DSH subagent visible in this preset, giving it only the playable entry and normal player input; in director mode, ask the user in this Session first whether a real target player can try it.",
-  "The bundled Jin Ping Mei project is a read-only example, not a template to copy mechanically and not proof that another adaptation passed QA.",
   "</novel-to-game-dsh-integration>"
 ].join("\n");
 const DSH_VIDEO_BRIDGE = [
@@ -135,7 +141,9 @@ const DSH_NATIVE_SKILLS: Readonly<Partial<Record<string, string>>> = {
 - 导入已有作品：story-import。导完长篇说 /story-long-write 写第N章（N 是导入后的下一章）
   续写；导完短篇用 /story-short-write 补完构思
 - 审稿与去 AI 味：story-review、story-deslop
-- 封面：story-cover
+- 封面：story-cover（只要封面提示词、不生图时也走它）
+- 整理平台建书资料（发布资料、建书表单、平台书名/简介/标签）：story-publish；只说「开书」
+  照常进 story-long-write
 - 查本书的角色、伏笔、进度或设定：用 oh_story_role 调用 story-explorer；查外部资料：
   story-researcher。助手返回的英文字段和缺口说明由你翻成白话再说；回答讲故事里的事，
   编号只跟着故事描述出现
@@ -154,7 +162,7 @@ node_modules、拆文库/、对标/，含 追踪/、正文/ 子目录或 正文.
 
 只说 /story、看不出意图时，不贴路由表，给四个白话选项：「开一本长篇或接着写」→
 story-long-write；「写一篇短篇」→ story-short-write；「把一章改得不那么 AI」→
-story-deslop；「更多（拆书、扫榜、导入旧稿、审稿、封面）」→ 再列进阶项。意图明确时
+story-deslop；「更多（拆书、扫榜、导入旧稿、审稿、封面、发布资料）」→ 再列进阶项。意图明确时
 直接进入对应 Skill；只差一个会改变流程的选择时只问这一个问题。项目文件、Agent、
 模型、权限、Session Log 和 UI 均由当前 DSH 会话管理。小说文件通过“小说”视图查看，
 Agent 过程通过右侧动态栏或官方 Chat 查看。禁止启动独立 Dashboard。`,
@@ -169,7 +177,7 @@ Agent 过程通过右侧动态栏或官方 Chat 查看。禁止启动独立 Dash
    也不写 追踪/_tracking-state.json：追踪在第一章正文动笔前，由 story-long-write
    单章流程用它的 scripts/tracking_commit.py init 初始化（事务 JSON 放书目录
    .story/work/，check 通过后删掉），之后每章由脚本提交。_tracking-state.json 与
-   上下文.md 等派生 Tracking 视图只由脚本生成，绝不手改。
+   上下文.md 等追踪视图文件只由脚本自动生成，绝不手改。
    第一章正文落盘前必须有对应细纲。短篇保持轻量结构，不强加长篇 Tracking。
 4. 已有正文却没有 追踪/_tracking-state.json 时，不自行补建追踪文件：已有旧 追踪/
    的是旧追踪结构，建议走 story-import 的「旧追踪项目迁移」；没有 追踪/ 的既有书稿

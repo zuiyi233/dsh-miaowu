@@ -1,7 +1,7 @@
 <!-- Last synced with README.md: 2026-10-20 -->
 
 <p align="center">
-  <img src="https://zenstory.ai/brand/zenstory-ai-mark.svg" alt="" width="76" height="76">
+  <img src="https://raw.githubusercontent.com/zenstory-ai/zenstory/main/apps/web/public/brand/zenstory-ai-mark.svg" alt="" width="76" height="76">
 </p>
 
 <h1 align="center">dsh-miaowu</h1>
@@ -41,16 +41,16 @@ The table describes the current source. Published packages pin their upstream co
 
 | Workbench | Upstream capability (pinned, bundled with the plugin) | Main entry points |
 | --- | --- | --- |
-| Novel | [Oh Story 0.9.0](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.9.0) · 13 Skills · 7 Roles | `/story`, `/story-long-write`, `/story-review` |
-| Short drama | [Drama Skills 0.9.2](https://github.com/zenstory-ai/drama-skills/releases/tag/v0.9.2) · 11 Skills | `/short-drama`, `/short-drama-write`, `/short-drama-storyboard`, `/short-drama-edit` |
-| Game | [NovelToGame 0.6.1](https://github.com/zenstory-ai/novel-to-game/releases/tag/v0.6.1) · 7 Skills · playable 《金瓶梅》 ADV sample (18+) | `/novel-to-game quick`, `/game-build`, `/game-qa` |
+| Novel | [Oh Story 0.10.3](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.10.3) · 14 Skills · 7 Roles | `/story`, `/story-long-write`, `/story-review`, `/story-publish` |
+| Short drama | [Drama Skills 0.11.2](https://github.com/zenstory-ai/drama-skills/releases/tag/v0.11.2) · 12 Skills | `/short-drama`, `/short-drama-write`, `/short-drama-storyboard`, `/short-drama-edit` |
+| Game | [NovelToGame 0.7.1](https://github.com/zenstory-ai/novel-to-game/releases/tag/v0.7.1) · 7 Skills | `/novel-to-game quick`, `/game-build`, `/game-qa` |
 | Video | [video-recap-skills 0.6.2](https://github.com/zenstory-ai/video-recap-skills/releases/tag/v0.6.2) · 7 Skills (3 user entry points) | `/video-recap`, `/video-script`, `/video-reference` |
 
-> Current source version **0.1.19** (2026-10-24): the 0.1.19 prebuilt package and npm package are not published yet, the last working prebuilt package is **v0.1.16**, and npm is unpublished (`@dsh-miaowu/dsh` returns 404 in the npm registry). The default install pins DeepSeek Harness `0.2.1-rc.3`; the earlier `0.2.0-rc.2` remains supported. See [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/zuiyi233/dsh-miaowu/releases); the two working install paths are under [Installation](#installation). Upgrade steps are in the FAQ entry [“What do I do after upgrading?”](#what-do-i-do-after-upgrading).
+> Current source version **0.1.19** (pending release after merging upstream v0.1.24): the fork prebuilt package and npm package are not published yet (`@dsh-miaowu/dsh` returns 404 in the npm registry), the last working prebuilt package is **v0.1.16**. The default install pins DeepSeek Harness `0.2.2-rc.1`; the earlier `0.2.0-rc.2` remains supported. See [CHANGELOG.md](CHANGELOG.md) and [Releases](https://github.com/zuiyi233/dsh-miaowu/releases); the two working install paths are under [Installation](#installation). Upgrade steps are in the FAQ entry ["What do I do after upgrading?"](#what-do-i-do-after-upgrading).
 
 ## The four workbenches
 
-All four animations below are the packaged plugin running inside the official DSH Web, captured during a native integration-test run; the Chat on the right, the model, token usage and timing are DSH's own.
+The screenshots and animations below show the packaged plugin running inside the official DSH Web. Native integration tests provide deterministic interface evidence; they do not establish paid model output quality. Chat, model selection, token usage and timing remain DSH's own.
 
 ### Novel
 
@@ -60,23 +60,25 @@ File tree, editor and Chat in three panes. The editor follows the agent as it wr
 
 ### Short drama
 
-![Short-drama workbench](docs/images/drama-workbench-demo.gif)
+![Short-drama workbench](docs/images/drama-canvas-workbench.png)
 
-Each episode maintains up to five core creative Markdown files as needed: `剧本.md` (screenplay), `视觉设定.md` (visual bible), `分镜.md` (storyboard), `图片提示词.md` (image prompts) and `视频提示词.md` (video prompts). The Production view projects them into a shot board, an asset board, jobs/versions, final-cut order and an infinite, pannable and zoomable relationship canvas, and flags duplicate IDs, dangling references and format errors in place. Image, video, speech and music jobs are previewed and confirmed by you before any vendor API is called; the final cut is rendered by `/short-drama-edit` from `剪辑单.md` (the edit decision list) into `剧集/<EP>/制作成果/成片/`.
+Each episode maintains up to five core creative Markdown files as needed: `剧本.md` (screenplay), `视觉设定.md` (visual bible), `分镜.md` (storyboard), `图片提示词.md` (image prompts) and `视频提示词.md` (video prompts). The episode opens on an infinite canvas of story scenes, characters, settings, shots and real media. Document navigation and native Chat can collapse independently; selecting a card offers contextual actions and access to its source. Assets, jobs, versions and final-cut order remain available, with production details and document diagnostics shown on demand. Image, video, speech and music jobs are previewed and confirmed by you before any vendor API is called; the final cut is rendered by `/short-drama-edit` from `剪辑单.md` (the edit decision list) into `剧集/<EP>/制作成果/成片/`.
 
 ### Game
 
-![Game workbench](docs/images/game-workbench-demo.gif)
+![Game workbench](docs/images/game-creative-workbench.png)
 
-Live playtest on the left, Chat on the right. Output from `/novel-to-game quick` goes to `game-adaptations/<project>/`; once `build/app/index.html` is ready the project appears in the list and can be refreshed, made full-screen or switched. Games run on a separate origin inside an iframe sandbox. The bundled Jin Ping Mei ADV sample plays without an API key: before you have any work, click 「先玩内置示例」 (play the bundled sample) on the welcome card; afterwards pick it under 「内置示例」 in the 「游戏项目」 (game project) list. Adapted from the classical novel, it contains adult content (18+) and asks you to confirm your age before it starts.
+The game workspace offers Playtest, Creative canvas and Documents. The canvas organizes actual story, gameplay and art documents alongside the playable build. Edit and save documents with draft and conflict protection, and continue in native Chat. View changes preserve the running game, Chat can collapse, and new builds load only when selected. Output from `/novel-to-game quick` goes to `game-adaptations/<project>/`; once `build/app/index.html` is ready the project appears in the list and can be refreshed, made full-screen or switched. Games run on a separate origin inside an iframe sandbox.
 
 ### Video recap
 
-![Video workbench](docs/images/video-workbench-demo.gif)
+![Video workbench](docs/images/video-narrative-workbench.png)
 
-Preview on the left, Chat on the right. Projects live in `video-recaps/<project>/`: source footage in `sources/`, working files in `work/`, deliverables in `outputs/`. Switch between source, rough cut and final, and inspect stage hints, the run checklist and QC artifacts; video streams over HTTP Range. Before any video project exists, the empty state lists the runtime check: whether Python 3.10+, ffmpeg/ffprobe and `MIMO_API_KEY` are ready.
+The video workspace offers Preview, Creative canvas and Documents. Review footage beside narration, compare source, edited footage and final, and jump back to source when validated mappings exist. The canvas presents actual creative intent, narration, original audio and playable media. Edit narration paragraph by paragraph while retaining timing and metadata; saving text does not regenerate existing audio or video. Native Chat opens when needed, view changes preserve playback position, and new media loads only when explicitly selected. Projects live in `video-recaps/<project>/`: source footage in `sources/`, working files in `work/`, deliverables in `outputs/`; video streams over HTTP Range. Runtime checks, production records and QC source files are available under Production details, including before a project exists.
 
 ### Rules shared by all four
+
+Selected content can continue in native Chat while preserving existing text, references and attachments. Older DSH hosts such as `0.2.0-rc.2` lack the safe draft initializer; the workbench retains a visible, copyable context card instead of replacing the draft.
 
 - **Files are the creative truth**: the workbench only projects the project's files and writes no parallel database; editing a file is editing that layer of the decision. Unsaved manual edits are never overwritten by a concurrent agent write.
 - **Confirm media production first**: short-drama media jobs show exact content and preflight results in Chat and run after you confirm that job. Media keys stay in host environment variables; the plugin reports only whether they are configured.
@@ -123,8 +125,8 @@ cd dsh-miaowu
 pnpm install --frozen-lockfile
 pnpm --filter @dsh-miaowu/dsh build
 pnpm --filter @dsh-miaowu/dsh pack --pack-destination release
-npx -y --package @deepseek-ai/dsh@0.2.1-rc.3 dsh plugin --profile web add ./release/dsh-miaowu-dsh-0.1.19.tgz
-npx -y @deepseek-ai/dsh@0.2.1-rc.3 web
+npx -y --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add ./release/dsh-miaowu-dsh-0.1.19.tgz
+npx -y @deepseek-ai/dsh@0.2.2-rc.1 web
 ```
 
 `pack` writes `release/dsh-miaowu-dsh-0.1.19.tgz` (`prepack` builds once more). Skip the first two lines if you are already in a source checkout; if `dsh plugin add` rejects the relative path, pass the absolute path to that file instead.
@@ -132,13 +134,13 @@ npx -y @deepseek-ai/dsh@0.2.1-rc.3 web
 **Quick trial: the last published prebuilt package v0.1.16** (older, so it lacks the 0.1.17–0.1.19 updates; this command provides pnpm temporarily, so a machine with only Node.js can run it)
 
 ```bash
-npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.1-rc.3 dsh plugin --profile web add https://github.com/zuiyi233/dsh-miaowu/releases/download/v0.1.16/dsh-miaowu-dsh-0.1.16.tgz &&
-npx -y @deepseek-ai/dsh@0.2.1-rc.3 web
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add https://github.com/zuiyi233/dsh-miaowu/releases/download/v0.1.16/dsh-miaowu-dsh-0.1.16.tgz &&
+npx -y @deepseek-ai/dsh@0.2.2-rc.1 web
 ```
 
 The [Releases](https://github.com/zuiyi233/dsh-miaowu/releases) page is authoritative for assets and checksums; its current asset is v0.1.16.
 
-Keep the terminal running; the browser opens automatically by default. If it does not, copy the full `http://127.0.0.1:3080/?token=...` link printed in the terminal — first-time authentication needs the token in the link. Closing the terminal stops the service. Use the same dsh version for install and start. The commands on this page pin `0.2.1-rc.3`, the npm `next` for DSH (`latest` still points at `0.2.1-rc.2`). The plugin accepts `>=0.2.0-rc.2 <0.2.1-0` and `>=0.2.1-alpha.1 <0.2.2-0`. If you stay on `0.2.0-rc.2`, use `@deepseek-ai/dsh@0.2.0-rc.2` in both the install and start commands; do not mix host versions. DSH checks compatibility while adding and loading the plugin and reports mismatches (`dsh plugin allow-version` overrides it at your own risk).
+Keep the terminal running; the browser opens automatically by default. If it does not, copy the full `http://127.0.0.1:3080/?token=...` link printed in the terminal — first-time authentication needs the token in the link. Closing the terminal stops the service. Use the same dsh version for install and start. The commands on this page pin `0.2.2-rc.1`. The plugin accepts `>=0.2.0-rc.2 <0.2.1-0`, `>=0.2.1-alpha.1 <0.2.2-0` and `>=0.2.2-alpha.2 <0.2.3-0`. If you stay on `0.2.0-rc.2`, or want to try another `0.2.2` prerelease, use that same version in both the install and start commands; do not mix host versions. DSH checks compatibility while adding and loading the plugin and reports mismatches (`dsh plugin allow-version` overrides it at your own risk).
 
 Before creating with AI, add a Provider and API key under DSH's Settings → Models, or set the `DEEPSEEK_API_KEY` environment variable before starting. To only browse existing work, choose "Configure later" in the first-run guide.
 
@@ -179,7 +181,7 @@ DeepSeek writes the screenplay, storyboard and prompts; image, video, speech and
 ```bash
 export OPENAI_API_KEY=...            # images
 export ARK_API_KEY=... SEEDANCE_MODEL=...   # video; use the model / endpoint ID enabled on your account
-npx -y @deepseek-ai/dsh@0.2.1-rc.3 web
+npx -y @deepseek-ai/dsh@0.2.2-rc.1 web
 ```
 
 Configure only what you use: without a video key you can still write storyboards and generate keyframe images. The top of the Production view shows whether each vendor is configured and which variable is missing. At startup the plugin registers the five built-in adapters in a credential-free config file (by default under `oh-story-dsh-<uid>/` in the system temp directory, readable and writable only by the current user; the "generation environment" bar shows the full path), and the agent references it directly when running `production_tool.py run`. To use your own adapter or change timeouts, point `OH_STORY_DRAMA_ADAPTER_CONFIG` at your own file. Each vendor's parameters, resolutions and duration limits are documented in the bundled `short-drama-produce/references/providers/`. Novel covers use whichever image-generation tool is visible in the current Preset.
@@ -194,7 +196,7 @@ Voice references require an explicit capability declaration: generated generic p
 Whichever profile the plugin is installed into, every Session of that profile loads the creation Skills. To keep the stock `web` profile clean, install into a separate profile. Run this from the source root; it uses the 0.1.19 tarball built in the previous section. To skip the build, use the v0.1.16 Release asset instead (replace the relative path with `https://github.com/zuiyi233/dsh-miaowu/releases/download/v0.1.16/dsh-miaowu-dsh-0.1.16.tgz`):
 
 ```bash
-npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.1-rc.3 dsh plugin --profile story add ./release/dsh-miaowu-dsh-0.1.19.tgz
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile story add ./release/dsh-miaowu-dsh-0.1.19.tgz
 ```
 
 A new profile has no UI by default. Edit `~/.dsh/profiles/story/package.json` and set `dsh.profile.bundles` to:
@@ -210,8 +212,8 @@ A new profile has no UI by default. Edit `~/.dsh/profiles/story/package.json` an
 `@deepseek-ai/dsh-web-app` is DSH's own Web UI package and must load before the creation plugin. The two profiles can then run at the same time on different ports; models, credentials, workspaces and session history are stored centrally by DSH:
 
 ```bash
-npx -y @deepseek-ai/dsh@0.2.1-rc.3 web                          # stock DSH
-npx -y @deepseek-ai/dsh@0.2.1-rc.3 --profile story --port 3081  # creation workbench
+npx -y @deepseek-ai/dsh@0.2.2-rc.1 web                          # stock DSH
+npx -y @deepseek-ai/dsh@0.2.2-rc.1 --profile story --port 3081  # creation workbench
 ```
 
 </details>
@@ -242,7 +244,7 @@ The requests below can be copied and adapted; replace the bracketed parts before
 
 ## See what it produces
 
-Excerpts from the bundled sample projects (synchronized from the [oh-story-claudecode demo](https://github.com/zenstory-ai/oh-story-claudecode/tree/abe96630d115afbd528f2329e2d8d604d5d5673c/demo/%E9%95%BF%E7%AF%87) and the [drama-skills public sample](https://github.com/zenstory-ai/drama-skills/tree/fdb7b7c58017e3eae64eca382c2a85ede368dab0/examples/creator-first/EP001)); omissions are marked "……".
+Excerpts from the bundled sample projects (synchronized from the [oh-story-claudecode demo](https://github.com/zenstory-ai/oh-story-claudecode/tree/abe96630d115afbd528f2329e2d8d604d5d5673c/demo/%E9%95%BF%E7%AF%87) and the [drama-skills public sample](https://github.com/zenstory-ai/drama-skills/tree/3d813c30871b4db5f2387d83bdc3a49db8ce7b2b/examples/creator-first/EP001)); omissions are marked "……".
 
 ### Use tracking files to locate the continuation
 
@@ -306,9 +308,9 @@ IMG-JIANGCHEN-SHEET 在当前集内重复，后出现的条目会遮蔽前一条
 
 (“Source EP001-SC009 does not exist in the screenplay.” / “Points at the non-existent SHOT-EP001-030.” / “Duplicated within this episode; the later entry shadows the earlier one.”)
 
-### The bundled game's QA record
+### A game's QA record
 
-See the complete [`qa/verification.json`](packages/knowledge/novel-to-game/examples/jin-ping-mei/qa/verification.json) for Jin Ping Mei. The simplified example below retains the six statuses and an experience limitation; its limitation wording is not a verbatim quote of the current record:
+See the complete [`qa/verification.json`](https://github.com/zenstory-ai/novel-to-game/blob/v0.7.0/examples/jin-ping-mei/qa/verification.json) for upstream's Jin Ping Mei example (the example is not bundled with the plugin). The simplified example below retains the six statuses and an experience limitation; its limitation wording is not a verbatim quote of the current record:
 
 ```json
 "checks": { "launch": "PASS", "render": "PASS", "input": "PASS", "coreLoop": "PASS", "outcome": "PASS", "restart": "PASS" },
@@ -355,11 +357,11 @@ Update the plugin using Installation and restart DSH. If the current version sti
 
 ### The workbench is blank after installing — no panel and no "创作工作台" button?
 
-Check the plugin and DSH versions, then follow [Installation](#installation) using one supported host line: `0.2.1-rc.3` by default, or the earlier `0.2.0-rc.2`. Use that version for both installation and startup, and check that the plugin is loaded in the same profile. If the workbench is still blank, report the versions and terminal error in an issue in this repository. The historical upstream Queue failure is recorded in [#50](https://github.com/zenstory-ai/oh-story-dsh/issues/50).
+Check the plugin and DSH versions, then follow [Installation](#installation) using one supported host line: `0.2.2-rc.1` by default, or the earlier `0.2.0-rc.2`. Use that version for both installation and startup, and check that the plugin is loaded in the same profile. If the workbench is still blank, report the versions and terminal error in an issue in this repository. The historical upstream Queue failure is recorded in [#50](https://github.com/zenstory-ai/oh-story-dsh/issues/50).
 
 ### I also installed Oh Story for Codex or OpenCode — which copy does DSH use?
 
-DSH also reads `~/.agents/skills` and prefers a same-named copy there over the plugin's bundled, DSH-adapted version, so when the two differ, the `~/.agents` copy wins. To make DSH use only the plugin's Skills, point `DSH_AGENTS_HOME` at another directory before starting (for example `DSH_AGENTS_HOME=~/.dsh-agents npx -y @deepseek-ai/dsh@0.2.1-rc.3 web`), or move the same-named folders out of `~/.agents/skills`.
+DSH also reads `~/.agents/skills` and prefers a same-named copy there over the plugin's bundled, DSH-adapted version, so when the two differ, the `~/.agents` copy wins. To make DSH use only the plugin's Skills, point `DSH_AGENTS_HOME` at another directory before starting (for example `DSH_AGENTS_HOME=~/.dsh-agents npx -y @deepseek-ai/dsh@0.2.2-rc.1 web`), or move the same-named folders out of `~/.agents/skills`.
 
 ### Install reports `pnpm not found on PATH`?
 
@@ -385,6 +387,18 @@ Version 0.1.19 closes the reliability gaps: history rollback and candidate apply
 
 This repository's 0.1.17 / 0.1.18 versions follow upstream Oh Story 0.9.0 and NovelToGame 0.6.0 and include the plugin-side P2/P3 interface fixes; see [CHANGELOG.md](CHANGELOG.md) for each change.
 
+Version 0.1.24 bundles Oh Story 0.10.3, Drama Skills 0.11.2 and NovelToGame 0.7.1. Start a new session after upgrading to load the bundled skills. Before reconstructing an existing short-drama benchmark, record its permitted use and whether it may be uploaded to an external model.
+
+Version 0.1.23 includes NovelToGame 0.7.0, which can turn a novel into an interactive film: each choice that matters later is followed by a short cutscene that acts out what it changed. The plugin no longer bundles the Jin Ping Mei example game (0.7.0's example is an interactive film of about 100 MB), so the 「内置示例」 entries on the welcome card and in the game project list are gone; your own game projects are unaffected. The DSH 0.2.2 trial line moves to `0.2.2-rc.1`; the default host stays `0.2.1-rc.5`. It needs no migration, only a reinstall and restart.
+
+Version 0.1.22 includes Oh Story 0.10.0 and Drama Skills 0.10.2; it needs no migration, only a reinstall and restart. The default host stays DSH `0.2.1-rc.5` and the trial line moves to `0.2.2-alpha.3`. Fiction volume and chapter outlines, the genre profile, and short-story settings and section outlines are now written in plain language, and older outlines still read and write; opening a book adds `设定/全书梗概.md`; each chapter check reports in plain words whether the chapter is ready; author memory uses only entries you confirmed, so habits you never confirmed stop applying until you state them again. The 小说 view's Markdown preview no longer shows `<!-- -->` comments as text. Short drama adds `/short-drama-breakdown`, which measures a benchmark drama you supply with ffmpeg (episode length, shot length, dialogue share, how episodes hand over) and compares it with your own script, storyboard or cut; the comic-drama pacing defaults are recalibrated, and one reference image may occupy only one slot (merge the two slots when the check reports 同一张图只能占一个槽位).
+
+Version 0.1.21 includes Oh Story 0.9.2 and Drama Skills 0.10.0, and the default host is now DSH `0.2.1-rc.5`; it needs no migration, only a reinstall and restart. Fiction gains `/story-publish`, which turns your existing settings and outline into 番茄小说 listing material (title, blurb, tags) saved as `发布资料-番茄小说.md` in the book folder; it writes only what you confirm and never signs in to the author backend or publishes for you. `/story-cover` can deliver just the cover prompt. Short drama storyboards fight scenes round by round and lets edits land reactions over the line; when a project has no reference images yet, the storyboard writes `PLAN-...` image plans and video prompts are still delivered, though real images are still needed before production. English dialogue is timed by words.
+
+Version 0.1.20 lets the plugin load on the DSH 0.2.2 prerelease line (verified on `0.2.2-alpha.2`); the default host and the upstream Skills are unchanged, so it needs no migration, only a reinstall and restart.
+
+Version 0.1.19 includes Oh Story 0.9.1, Drama Skills 0.9.2 and NovelToGame 0.6.1, and the default host is now DSH `0.2.1-rc.4`; it needs no migration, only a reinstall and restart. Oh Story's continuation status card now lists up to 20 active characters (previously 6). Short drama can check just the documents written so far after each one, multi-shot containers can be written as `GROUP-...` entries, and rendered cuts no longer drop audio at cut points; the legacy JSON checkers are no longer bundled, and `creator_markdown_check.py` is the one structural check.
+
 Version 0.1.18 finishes the interface findings from the 0.1.17 new-user audit (the bundled-example entry, the video runtime check, the game preview status, Python 3.9+ for short drama); it needs no migration, only a reinstall and restart.
 
 Version 0.1.17 includes Oh Story 0.9.0: each Skill's references are reorganized around the writing step they serve; manuscripts, settings, tracking and author memory need no migration, and in DSH the Skills and Roles update with the plugin, so `/story-setup` does not need to run again. For a long book imported earlier, have `/story-long-write` rewrite that volume's old plot units (剧情单元) as unit cards (单元卡) before continuing. The short-fiction platform is now called 知乎盐言; the old names 盐选 and 番茄短篇 are still recognized. NovelToGame 0.6.0 reviews scope against budget after the whitebox playtest and again halfway through production, and `director` mode pauses on visual-target candidates for your pick. The default host is now DSH `0.2.1-rc.2`.
@@ -395,7 +409,6 @@ Check the actions relevant to your project:
 - **Chapter outlines:** complete the chapter's outline before prose. An outline with fewer than 30 characters after removing `#` and whitespace is blocked.
 - **Short-drama projects:** v0.5 structured projects cannot be migrated in place to creator-first projects. Start a new root and keep only the creative documents needed now. Preserve each shot's real source scene and visual basis, declare the purpose of `REF-*`, and account for unused `MOTION-*` before the first `## CUT-` in `剪辑单.md`. On-screen text needs Remotion; when upgrading from before Drama Skills 0.8, rerun `npm install` in `~/.cache/short-drama-edit/remotion`. To disable automatic same-scene cut matching, put `- 接镜匹配：无` in the delivery specification.
 - **Character voice references:** bind audio to the character and validate `reference_roles`, identity and negative controls. Audio stays outside the image picker.
-- **Bundled game:** the current Jin Ping Mei ADV does not share saves with the former ledger game; start the example again after upgrading.
 - **Video projects:** an older incomplete work directory may need rebuilding from the first stage; an old PASS is not a new result. Dub clones the original speaker's voice and requires confirmed audio rights and speaker consent before adding `--confirm-voice-rights`, including to older resume commands. Without libass, deliver an external SRT.
 
 See [CHANGELOG.md](CHANGELOG.md) and [Validation](docs/VALIDATION.md) for release history and recorded evidence.

@@ -91,7 +91,7 @@ await build({
   treeShaking: true,
   define: { "process.env.NODE_ENV": '"production"' },
   // Full minification (syntax + whitespace + identifiers) keeps the shipped
-  // client bundle inside the 400 KB release budget as the workbench grows.
+  // client bundle inside the 600 KB release budget as the workbench grows.
   // Output UTF-8 directly: the default ASCII charset escapes every Chinese
   // string to \uXXXX, which nearly doubles their byte cost.
   minify: true,

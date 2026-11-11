@@ -52,7 +52,6 @@ function verdictBadge(qa: GameQaSummary): { readonly text: string; readonly stat
 function bindingLabel(binding: GameQaSummary["binding"]): string | undefined {
   if (binding === "CURRENT") return "与当前构建一致";
   if (binding === "STALE") return "构建已更新，QA 待重跑";
-  if (binding === "PINNED") return "内置示例（随包锁定）";
   if (binding === "UNBOUND") return "未绑定到当前构建";
   return undefined;
 }

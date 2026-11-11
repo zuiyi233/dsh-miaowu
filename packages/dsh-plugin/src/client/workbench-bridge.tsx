@@ -81,6 +81,8 @@ export function useWorkspace(sessionId: string, live: boolean): {
 
 export interface ProductionConversationFace {
   readonly sendProductionPrompt: (prompt: string) => Promise<void>;
+  /** 聚焦原生 Chat;带 prompt 时尝试写入草稿,宿主未应用返回 false(由工作台兜底展示)。 */
+  readonly focusProductionChat: (context?: string) => boolean;
   readonly cancelProduction: () => Promise<void>;
   readonly removeQueuedProduction: (itemId: string) => Promise<void>;
 }
@@ -132,7 +134,7 @@ function WorkbenchMemoryMirror({ sessionId, useStore }: Pick<WorkbenchSlotProps,
 }
 
 /** Mount beside the official conversation without replacing Chat or Composer. */
-function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat, useStore, actions, sendProductionPrompt, cancelProduction, removeQueuedProduction }: WorkbenchSlotProps) {
+function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat, useStore, actions, sendProductionPrompt, focusProductionChat, cancelProduction, removeQueuedProduction }: WorkbenchSlotProps) {
   const marker = useRef<HTMLSpanElement>(null);
   const [target, setTarget] = useState<HTMLElement>();
   const runningCalls = useChat((snapshot) => snapshot.legacy.runningCalls);
@@ -143,7 +145,11 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
   const liveTurn = useChat((snapshot) => openTurn(snapshot));
   const workbench = useStore((memory) => memory.workbench);
   const gamePane = useStore((memory) => memory.gamePane);
+  const gameChatOpen = useStore((memory) => memory.gameChatOpen);
+  const videoChatOpen = useStore((memory) => memory.videoChatOpen);
   const videoPane = useStore((memory) => memory.videoPane);
+  const dramaChatOpen = useStore((memory) => memory.dramaChatOpen);
+  const dramaFilesOpen = useStore((memory) => memory.dramaFilesOpen);
   const sessionRunning = useSession((snapshot) => snapshot.running);
   const inboxRows = useProjection("inbox", (inbox) => inbox?.["next-turn"]);
   const pendingSubmissions = useSession((snapshot) => snapshot.pendingSubmissions);
@@ -256,6 +262,10 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       // writing the variable DSH also owns can never turn into a resize duel.
       scroller.style.setProperty("--oh-story-composer-height", `${String(composerSeat()?.getBoundingClientRect().height ?? 0)}px`);
       scroller.dataset.ohStoryWorkbench = workbench;
+      scroller.dataset.ohGameChat = gameChatOpen ? "open" : "closed";
+      scroller.dataset.ohVideoChat = videoChatOpen ? "open" : "closed";
+      scroller.dataset.ohDramaChat = dramaChatOpen ? "open" : "closed";
+      scroller.dataset.ohDramaFiles = dramaFilesOpen ? "open" : "closed";
       const studioPane = workbench === "video" ? videoPane : gamePane;
       scroller.dataset.ohStudioPane = studioPane;
       const compactAt = workbench === "game" || workbench === "video" ? 720 : 620;
@@ -322,8 +332,12 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       delete scroller.dataset.ohStoryLayout;
       delete scroller.dataset.ohStoryWorkbench;
       delete scroller.dataset.ohStudioPane;
+      delete scroller.dataset.ohGameChat;
+      delete scroller.dataset.ohVideoChat;
+      delete scroller.dataset.ohDramaChat;
+      delete scroller.dataset.ohDramaFiles;
     };
-  }, [gamePane, open, target, videoPane, workbench]);
+  }, [dramaChatOpen, dramaFilesOpen, gameChatOpen, gamePane, open, target, videoChatOpen, videoPane, workbench]);
   return <>
     <span ref={marker} className="oh-story-bridge-marker" aria-hidden />
     {target === undefined ? null : createPortal(<CreativeWorkbench
@@ -344,6 +358,7 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       open={open}
       creativeProject={creativeProject}
       sendProductionPrompt={sendProductionPrompt}
+      focusProductionChat={focusProductionChat}
       cancelProduction={cancelProduction}
       removeQueuedProduction={removeQueuedProduction}
       useStore={useStore}

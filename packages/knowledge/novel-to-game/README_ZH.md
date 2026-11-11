@@ -1,13 +1,13 @@
 <!-- Last synced with README.md: 2026-10-20 -->
 
 <p align="center">
-  <img src="https://zenstory.ai/brand/zenstory-ai-mark.svg" alt="" width="76" height="76">
+  <img src="https://raw.githubusercontent.com/zenstory-ai/zenstory/main/apps/web/public/brand/zenstory-ai-mark.svg" alt="" width="76" height="76">
 </p>
 
 <h1 align="center">NovelToGame</h1>
 
 <p align="center">
-  <b>有原著依据的小说改编游戏工作流：改编设计、面向指定运行环境的游戏构建，以及基于运行证据的 QA。</b>
+  <b>忠于原著的小说改游戏工作流：涵盖改编策划、按目标运行环境构建游戏与实机运行验收。</b>
 </p>
 
 <p align="center">
@@ -33,11 +33,11 @@
   <a href="https://github.com/zenstory-ai/novel-to-game/issues"><img alt="GitHub Issues" src="https://img.shields.io/badge/GitHub%20Issues-181717?style=for-the-badge&logo=github&logoColor=white"></a>
 </p>
 
-NovelToGame 是装进你已在用的编码 Agent（Claude Code、Codex、Kimi Code）的七个开源 skills。把一本小说交给它——如果已有想法，再加上目标平台或引擎。它会读完整本书，选一个依据充分的游戏方向，设计世界和画面，在简报锁定的运行环境里构建，并用一次有记录的运行证明这个版本能玩。你拿到的是一款达到你所要求成色的可玩构建，加上它背后的设计文档。下面三个示例都是浏览器游戏，并提供可玩版本的链接。
+NovelToGame 是一套开源的 7-skill 工作流，可直接装进你常用的编码 Agent（Claude Code、Codex、Kimi Code）。把一本小说交给它——如果已有心仪的目标平台或引擎，也可以一并指定。它会通读全书，选定一个站得住脚的玩法方向，完成世界与美术设计，按需求简报锁定的运行环境构建游戏，并用一次完整的实机运行验证游戏可玩。最终你会拿到符合目标完成度的可玩版本，以及全套策划与美术文档。下方两个示例均为浏览器游戏，点击即可在线试玩。
 
 ## 在线试玩
 
-每款游戏都链接到它背后的改编工作区：原文来源、概念与被否决的方向、游戏与美术方向、可运行源码，以及来自可玩路径的 QA 记录。
+每款游戏都可以查看完整的改编工作区：原著版本说明、概念选型与淘汰理由、玩法与美术设计、可运行源码，以及实机通关的验收记录。
 
 ### 西游记 · 三借芭蕉扇
 
@@ -56,37 +56,29 @@ NovelToGame 是装进你已在用的编码 Agent（Claude Code、Codex、Kimi Co
 
 <p>
   <a href="https://jinpingmei.vibecoco.ai"><img src="examples/jin-ping-mei/screenshots/title.jpg" alt="动画标题：西门宅五人站在春日庭院里，旁边是书名与菜单" width="49%"></a>
-  <a href="https://jinpingmei.vibecoco.ai"><img src="examples/jin-ping-mei/screenshots/adv.jpg" alt="晚饭戏：三位女主站在堂中，孟玉楼在带名牌的文本框里说话，下方是 ADV 功能栏" width="49%"></a>
+  <a href="https://jinpingmei.vibecoco.ai"><img src="examples/jin-ping-mei/screenshots/cut.jpg" alt="选择之后的晚饭过场：吴月娘坐在上首开口，孙雪娥、潘金莲、李瓶儿在旁听着，她的台词以字幕压在画面下沿" width="49%"></a>
 </p>
 
 **那年春天，五扇门都为你留过灯。你说过的话，她们都记得。**
 
-一款 galgame 式古风恋爱 ADV，时间是李瓶儿刚过门的那个春天。共通线把五个女人放到同一张饭桌、同一场夜雨、同一席清明宴上；你的选择在每个人那里攒下的心意，决定分岔那夜哪扇院门还亮着灯。五条个人线各有良缘、寻常、错过三种结局（连同无人留灯共十六个），每个个人结局之后都翻开一页原著里她的命数（无人留灯则翻到西门庆之死与宅门散去）。自动、只跳已读的快进、回看、隐藏、快存、缩略图存档和回到上一选项一应俱全，另有 CG 鉴赏、回想、音乐室和结局流程图。
+一款古风恋爱互动影游，时间是李瓶儿刚过门的那个春天：每个要紧的选择做完，都有一段人物开口的剧情过场演出后果（谁转身走了、谁给你端来一碗粥、谁的脸色变了），台词以字幕压在画面上，演完在那一帧上接着读。共通线把五个女人放到同一张饭桌、同一场夜雨、同一席清明宴上；你的选择在每个人那里攒下的心意，决定分岔那夜哪扇院门还亮着灯。五条个人线各有良缘、寻常、错过三种结局（连同无人留灯共十六个），每个个人结局之后都翻开一页原著里她的命数（无人留灯则翻到西门庆之死与宅门散去）。当众的争执要限时开口，不作声也是一种回答，有它自己的分支；有两场戏可以先看清画面，看见对的细节才多出一句话可说；雨夜要按住按键护住手里的灯；她会记住的话当场盖一枚印；剧情树可以从任一到过的章节重来。自动、只跳已读的快进、回看、隐藏、快存、缩略图存档和回到上一选项一应俱全，另有 CG 鉴赏、过场鉴赏、回想、音乐室和结局流程图。
 
 **[浏览器试玩](https://jinpingmei.vibecoco.ai)** · [改编工作区](examples/jin-ping-mei/) · 设计估时单周目 20–30 分钟，五线全收 1–1.5 小时 · 18+ · 可玩原型
 
-### Project Plateau · 失落的世界 · 3D
-
-这是一款由柯南·道尔《失落的世界》改编而来的实时**第一人称 3D 野外摄影游戏**。西斜的低太阳下，从挑战者堡出发，穿过齐膝的草，沿一条荆棘拱廊找掩护，用长焦镜头曝光四张玻璃底片。每张底片当场按实时取景里真正框住的东西评定，盖上评语印章，再配一句多疑的萨默利教授的话。翼手龙先盘旋再俯冲，一头剑龙可能走下溪边饮水，你只有 300 秒天光把底片带回去。
-
-桌面浏览器可完整试玩，其他设备可直接观看 15 秒实机预览，它录自当前构建。
-
-https://github.com/user-attachments/assets/5ad62a58-1abe-4d73-b86e-1c8c6563fdb2
-
-**[浏览器直接试玩，无需安装](https://plateau.vibecoco.ai)** · [改编工作区](examples/project-plateau/) · [反馈体验](https://github.com/zenstory-ai/novel-to-game/discussions/7) · 设计估时 5–10 分钟（每局 300 秒天光） · 桌面 WebGL2 · 可玩原型
-
 ## 这是什么
 
-这套 skills 由你已在用的编码 Agent 的模型执行，按阶段组织改编工作。每个阶段负责一份文档，明确区分原著证据与设计选择：
+这套 skills 直接调用你当前编码 Agent 的模型，分阶段推进改编。每个阶段各司其职、产出一份独立文档，严格区分原著依据与原创设计：
 
-- **关键原作事实都有引证。** 拆解阶段读完全书，写出 `SOURCE_BIBLE`：硬规则、关键角色目标、转折结局和标志性锚点都标注章回或文件位置，改编边界表每行带证据位置。原作事实分为 `immutable`、`adaptable`、`open`、`conflicted` 四种边界；原著没有定义的部分标为设计发明，不会被悄悄写成事实。
-- **游戏形态是一个有记录的决定，不是默认值。** 概念阶段比较真实的替代方向，用具名的硬否决淘汰不合格方向（核心循环与原作中心张力无关；删掉专有名词后只剩通用模板；玩家只是花资源放行既定剧情）。概念、世界设计与美术方向分别由不同阶段写进各自的文档，构建阶段不得静默重做。
-- **借成熟品类，就连同它的外壳一起借。** 玩家认出一类游戏，靠的不只是核心玩法；系统玩法项目要用一张短表写清该品类的外壳（进入世界、目标指引、成长与回访理由）哪些实现、哪些降级、哪些不做以及为什么，并写清第一分钟玩家看到什么。《梦幻西游》式的 RPG 不会只交出一串战斗关卡。
-- **面向简报锁定的运行环境构建。** 产品简报（Agent 最先起草的一页需求单）锁定平台、引擎、目标运行时和实际可用的测试运行时。工具链缺失时不得悄悄改做网页。设计文档是不绑定引擎的 Markdown，归你所有。
-- **QA 是一次真实运行、六项检查和写明的限制。** 构建在测试运行时里真正启动，一次完整运行证明 `launch`、`render`、`input`、`coreLoop`、`outcome`、`restart` 六项。未测试的环境写入限制项（limitation）。
-- **语音默认关闭，默认在构建期生成。** 除非美术方向选用语音，没有任何台词会发给语音合成服务；运行时合成须经产品简报明确批准；小说和设计文档从不上传。
+- **关键原著事实均附原文出处。** 拆书阶段通读全书并产出 `SOURCE_BIBLE`：世界硬规则、关键角色目标、转折结局与标志性画面锚点均注明章回或文件位置，改编边界表逐行附上原文依据。原著事实分为 `immutable`（不可改）、`adaptable`（可调适）、`open`（原著留白）、`conflicted`（前后矛盾）四类；原著未交代的内容一律标明为“设计发明”，绝不冒充原著设定。
+- **玩法形态经过方案比选与论证。** 概念阶段横向对比多个可行方向，用明确的硬性淘汰标准筛掉不合格方案（例如：核心循环脱离原著核心冲突、遮去专有名词后只剩通用换皮模板、玩家只是花资源解锁既定剧情）。概念选型、世界设计与美术方向各自落入独立文档，构建阶段不得擅自推翻重来。
+- **借鉴成熟品类时，同步保留该品类的基础体验外壳。** 玩家辨认一类游戏，既看核心机制，也看熟悉的外围体验。系统玩法项目需用简表列明该品类的基础外壳（进入世界与移动、目标指引、成长反馈与重返动力）哪些完整实现、哪些简化降级、哪些明确不做及原因，并写清玩家进入游戏第一分钟看到的画面。《梦幻西游》式的回合制 RPG 绝不会只交出一串光秃秃的战斗关卡。
+- **严格按产品简报锁定的运行环境构建。** 产品简报（Agent 最先起草的一页需求单）会锁定目标平台、生产引擎、目标运行环境与实际可用的测试环境；缺少目标工具链时，绝不擅自降级成网页游戏交差。全套设计文档均为不绑定特定引擎的 Markdown 文件，完全归你掌控。
+- **实机运行验收涵盖一次完整通关、六项检查与明确的限制说明。** 游戏会在测试环境中真实启动，通过同一次完整运行验证 `launch`、`render`、`input`、`coreLoop`、`outcome`、`restart` 六项指标；未测试到的环境与特性则如实记入限制项（`limitations`）。
+- **配音默认关闭，启用时默认在构建期预生成。** 除非美术方向明确选用角色配音，否则不会向语音合成服务发送任何台词；运行期实时合成须经产品简报明确批准，且原著全文与设计文档绝不外传。
 
-这套 skills 完整支持互动叙事：连续场景、对白、证词与关键选择可以承载整个游戏，但要满足与系统玩法同样的能动性和证据要求。人物路线的关键选择针对该人物自己的心结或议程，关系进展由人物反应、称呼、可进入的场所与可托付的事呈现，而不是屏幕上的数值。
+互动叙事同样是一等公民：连续场景、人物对白、证词交锋与关键抉择可以独立撑起整部作品，并遵循与系统玩法同等的玩家能动性与原著考据标准。人物个人线的关键抉择直指该角色自身的心结与盘算，关系远近通过神态反应、称呼变化、向你敞开的场所与托付的私事来体现，无需挂一个生硬的好感度数字。
+
+互动影游在此基础上将文字冒险与短剧结合：玩家每做出一个影响后续走向的关键选择，就会播放一段演绎当场后果的剧情短片，播完定格在末帧画面上继续阅读后续台词。凡是配有过场的选择点，每个选项都有专属短片，绝不拿花瓣飘落、立绘眨眼之类的动态静帧充数。工作流会按选择点与选项数量核算影像预算、先行编写分镜，待全流程打磨定稿后再依据通用资产台账批量生成；即使关闭动态影像或视频未加载，玩家依然能靠定格画面完整通关（详见[互动影游交互设计](skills/game-world-design/references/interactive-film-method.md)与[剧情过场的生产与接入](skills/game-build/references/cutscene-production.md)）。上方的《金瓶梅》示例便采用了这套做法。
 
 ## 安装
 
@@ -145,7 +137,7 @@ codex plugin add novel-to-game@novel-to-game-skills
 
 ## 看看它的输出
 
-下面每段节选都摘自本仓库的文件；两个中文示例的文档是简体中文，原样引用；Project Plateau 的文档是英文，其中 Markdown 节选译成中文并标注（译），JSON 记录保留英文原样，在前后正文里说明。原文均有链接。省略处以“…”标出。
+下面每段节选都摘自本仓库的文件。两个示例的文档都是简体中文，原样引用；JSON 记录保留原文，在前后正文里说明。原文均有链接，省略处以“…”标出。
 
 ### 设计文档长什么样
 
@@ -270,54 +262,6 @@ codex plugin add novel-to-game@novel-to-game-skills
 }
 ```
 
-### 一次记录在案的运行漏掉了什么
-
-[Project Plateau](examples/project-plateau/) 是 3D 示例，文档为英文。它的概念比较了三个各自锚定章节的方向——A · Proof Before Dark（野外观察与带着受损证据返回）、B · Fire Across the Lake（沿溪到湖、逃离追踪的猎食者）、C · The Eighteenth Cave（背着证据的洞穴下降）——并写下胜出方向应被放弃的条件，见 [`concepts/CONCEPT.md`](examples/project-plateau/concepts/CONCEPT.md)（译）：
-
-```markdown
-三个方向都支持可重复的玩家决策和有边界的原型。方向 A 胜出，
-因为它把整个改编承诺——侦察、记录、生存、带回——
-装进一个可读的白昼画面里，而 B 把游戏收窄成追逐，C 收窄成路线判读。
-…
-若位置或时机无法产生肉眼可见更好的底片，或者拍摄从不改变之后的路线或防御决定，
-则选定方向被证伪。`GAME_DESIGN.md` 必须定义这条因果链，并保住不致命的侦察幻想。
-```
-
-`npm run verify` 用键鼠事件驱动真实构建，在同一次运行里写出输入轨迹和 `qa/verification.json`。[`build/evidence/current-run/report.json`](examples/project-plateau/build/evidence/current-run/report.json) 里的输入轨迹就是整次远征——沿荆棘带走到观察掩体，再原路退回：
-
-```json
-"inputTrace": [
-  "KeyW: reach the brook",
-  "Right Mouse + Left Mouse: record the brook",
-  "KeyW: reach the basalt shelf",
-  "Right Mouse + Left Mouse: record basalt scale",
-  "KeyA: step under the thorn arches",
-  …
-  "KeyW: settle in the glade-edge blind",
-  "Right Mouse + Left Mouse: record young at play from the blind",
-  "hold KeyC under cover: crouch until the wings lose interest",
-  …
-  "KeyS: back up the thorn band to Fort"
-]
-```
-
-[`qa/verification.json`](examples/project-plateau/qa/verification.json) 点名这次运行漏掉了什么，包括新加的剑龙段落：
-
-```json
-{
-  "scope": "tested runtime",
-  "reason": "The run used local desktop Chromium on one Apple M1 Pro; other browsers, GPUs and devices were not exercised."
-},
-{
-  "scope": "optional stegosaurus beat",
-  "reason": "The complete run does not photograph the stegosaurus; its framing rule is covered by one unit test only."
-}
-```
-
-也就是：只在一台 Apple M1 Pro 的本地桌面 Chromium 上跑过，其他浏览器、GPU 和设备没有测；完整运行没有拍剑龙，它的取景规则只有一个单元测试覆盖。
-
-单局时长改过两次，一次因为实测证据，一次出于负责人的决定，[`PRODUCT_BRIEF.md`](examples/project-plateau/PRODUCT_BRIEF.md) 把两步都留着。第一次实测跑完整条路线只用了 55.2 秒，推翻了原计划的 5–8 分钟单局，于是边界被压到 1–3 分钟一局、180 秒天光，而不是往路线里塞等待。后来负责人要求一次 5–10 分钟的到访，天光预算提到 300 秒，填进去的是新的决策（可选的第十二章剑龙段落和逐张底片评定），而不是更长的路；熟练的 Strong 路线仍约 90 秒跑完。
-
 ## 第一条请求
 
 把小说文件、目录或链接交给 Agent，然后复制下面任意一条请求，改一改就能用。
@@ -330,23 +274,23 @@ codex plugin add novel-to-game@novel-to-game-skills
 让玩家以原创角色的身份进入世界，走一条穿过原作冲突的新路线。
 ```
 
-**做互动小说 / 互动叙事**（这会锁定 `narrative-led` 体验档案，让概念、设计与 QA 都按连续场景、人物对白、证词和关键选择来判，而不是套用回合、卡牌和资源条）：
+**做互动小说 / 互动叙事**（这会锁定 `narrative-led` 体验重心，让概念、设计与实机验收都围绕连续场景、人物对白、证词交锋与关键选择展开，不硬套回合、卡牌和资源条）：
 
 ```text
 用 novel-to-game quick 把这本小说改编成一款互动叙事游戏。
 体验以连续场景、人物对白、证词与关键选择承载；数值只作为隐藏的剧情因果标签，不做常驻数值面板。
-关键选择要改变后续场景、人物态度和结局，并在后文被点名回读。
+关键选择要改变后续场景、人物态度和结局，并在后文得到明确呼应。
 ```
 
 **只要设计说明，先不构建：**
 
 ```text
-使用我获准改编的原文，为目标引擎规划一个小范围的玩法设计切片。
-控制选择与结果的数量；写清每项的证据、代价、可见变化，以及后续场景如何使用其状态。
-标明允许新增的设定与待决问题。只交付设计说明，不构建、不运行 QA，也不声称运行成品已经完成。
+使用我有改编权的原著文本，为目标引擎规划一小段完整可玩的玩法设计方案。
+控制选择与结局分支的规模；写清每个选项的依据、代价、看得见的局面变化，以及后续哪场戏会呼应这一结果。
+标明允许新增的原创设定与待决问题。只交付设计方案，不构建代码、不跑实机验收，也不要声称已完成可运行版本。
 ```
 
-`quick` 是默认模式：Agent 先用合理默认值起草产品简报，只在平台、核心玩法或核心幻想、成人内容、真实人物、版权或资产授权、付费服务、不可逆制作投入出现会改变方向的实质分支时停下等你裁决；其余未定项写进简报的未确认假设，比较有效替代后继续设计、构建和 QA。想自己做关键决定时用 `director`：Agent 会在概念方向、白盒试玩后的内容取舍（可以在这里请目标玩家试玩）和视觉目标图（仅在制作视觉目标包时）停下，给出候选和推荐；你已经做出决定的地方不再停靠。
+`quick` 是默认模式：Agent 先按合理默认值起草产品简报，只在目标平台、核心玩法与代入感、成人内容、真实人物、版权或素材授权、付费服务及高成本制作投入出现会影响全局走向的分歧时停下请你拍板；其余未定事项记入简报的「未确认假设」，对比可行方案后自动推进设计、构建与实机验收。如果你想亲自把关关键节点，可改用 `director` 模式：Agent 会在概念选型、白盒试玩后的内容取舍（可在此邀请目标玩家试玩）以及挑选视觉目标样张（仅在制作视觉目标包时）三个节点停下，给出候选方案与推荐意见；你已经明确指定过的内容则不再重复询问。
 
 ## 工作流
 
@@ -354,19 +298,19 @@ codex plugin add novel-to-game@novel-to-game-skills
 小说 → 游戏化拆解 → 游戏概念 → 世界设计 → 风险白盒 ↺ → 美术方向 → 正式构建 → QA → 可玩游戏
 ```
 
-世界设计完成后，先用白盒（不要求最终美术的粗略构建）只验证最大的一个设计风险，再进入完整美术生产：叙事因果可以用文本验证，实时操作、空间、物理或镜头不能；观察结果交回设计阶段。白盒试玩还要看出玩家反复回来做的是哪一部分，剧情、对白和关卡的内容预算据此修订；简报里的制作预算也在这一步、以及正式生产进行到一半时，与剩余范围各对照一次。正式构建面向批准的运行环境，并准备一条权威验证命令。QA 可以诊断、修复和复跑，但最终记录把六项检查绑定到同一次完整运行；发现的问题按产品、设计、美术、构建各自的文档归属回流。
+世界设计完成后，会先搭建一个不带最终美术的白盒原型，集中验证头号设计风险，通过后再投入批量美术制作：叙事分支因果可以用文字推演验证，而实时操作手感、空间走位、物理碰撞或镜头调度必须靠实机操作检验，试玩暴露出的问题直接反馈给设计阶段修正。白盒试玩还能检验玩家真正乐意反复体验的核心乐趣点，据此调整剧情、对白和关卡体量；同时在白盒结束与正式生产过半时，分两次对照产品简报核算剩余制作预算与待做范围。正式构建按批准的运行环境实现游戏，并配好一条一键验证命令。实机验收阶段可排查、修复并重跑测试，但最终验收记录要求六项检查全部出自同一次完整通关；发现的问题按产品、设计、美术、构建的职责归属退回对应环节处理。
 
 ## Skills
 
 | Skill | 职责 |
 |---|---|
 | [`novel-to-game`](skills/novel-to-game/) | 确认需求、选择模式、编排阶段并恢复中断进度 |
-| [`novel-game-analyze`](skills/novel-game-analyze/) | 提取有引证的规则、动作、空间、角色、系统和名场面 |
-| [`game-concept`](skills/game-concept/) | 比较有效替代，排除不合格方案，选择或验证方向 |
-| [`game-world-design`](skills/game-world-design/) | 定义玩家承诺、核心循环、世界响应、系统、关卡、失败与结果 |
-| [`game-art-direction`](skills/game-art-direction/) | 定义镜头、构图、视觉语法、色光材质、HUD、动效与声音 |
-| [`game-build`](skills/game-build/) | 先做与风险匹配的白盒，再在不重做策划的前提下实现正式候选 |
-| [`game-qa`](skills/game-qa/) | 用命令、状态、截图和实际游玩路径验证构建，并写明哪些没测 |
+| [`novel-game-analyze`](skills/novel-game-analyze/) | 提取附带原文出处的世界规则、动作、空间、角色、系统和名场面 |
+| [`game-concept`](skills/game-concept/) | 横向对比可行方案，筛除不合格方向，选定或验证游戏概念 |
+| [`game-world-design`](skills/game-world-design/) | 定义核心体验承诺、玩法循环、世界反馈、系统、关卡、失败与结局 |
+| [`game-art-direction`](skills/game-art-direction/) | 定义镜头、构图、视觉语言、色光材质、HUD、动效与声音 |
+| [`game-build`](skills/game-build/) | 先搭建针对核心风险的白盒原型，再严格按已批准的策划与美术方案实现正式版本 |
+| [`game-qa`](skills/game-qa/) | 通过实机命令、状态快照、画面截图和完整通关路径验收游戏，并如实注明未覆盖范围 |
 
 ## 产物
 
@@ -391,7 +335,11 @@ game-adaptations/<project>/
 
 ### 我要的是互动叙事，结果拿到卡牌、回合和数值面板。怎样才能得到场景、对白和关键选择？
 
-在请求里说出来，就像上面第二条示例那样。这会在产品简报里锁定 `experienceProfile: narrative-led`，并贯穿概念、设计、美术、构建和 QA。设计方法把每个关键选择记成实际言行、即时反应和一条持久事实及其后文读取点，而不是隐藏总分。这条赛道是在一位读者于 [Discussion #17](https://github.com/zenstory-ai/novel-to-game/discussions/17) 里给我们看到正是这种失败之后补上的；见 [`game-concept`](skills/game-concept/SKILL.md) 与[叙事设计方法](skills/game-world-design/references/narrative-design-method.md)。
+在请求里直接写明即可，写法可参考上方第二条请求示例。这会在产品简报里锁定 `experienceProfile: narrative-led`，并一路贯穿概念、设计、美术、构建和实机验收。叙事设计方法要求把每个关键选择落实为具体言行、当场人物反应，以及一条会被后续场次呼应的持久状态，不拿笼统的隐藏总分敷衍。这条专门赛道源于一位读者在 [Discussion #17](https://github.com/zenstory-ai/novel-to-game/discussions/17) 中反馈的真实踩坑案例；详见 [`game-concept`](skills/game-concept/SKILL.md) 与[互动叙事的改编边界](skills/game-world-design/references/narrative-design-method.md)。
+
+### 我想做互动影游，怎样得到选择之后的剧情过场，而不是会动的立绘？
+
+在请求里说要做互动影游；在意预算的话，再说明大约多少个选择要配过场。设计阶段会列出哪些选择点配过场、每个选项的过场演什么；构建阶段先做一段代表片，确认后再生成其余片段。生成视频需要你的 Agent 环境里有可用的服务；仓库里只保存台账、提示词和成片。
 
 ### 完整跑一次要多久、花多少钱？
 
@@ -399,19 +347,19 @@ Agent 要通过不同的 skill 调用读完整本小说、写改编文档、构�
 
 ### 会话中途断了，能接着做吗？
 
-能。用 `novel-to-game resume` 开始，它是 `quick`、`director` 之外的第三种模式。它读取 `_progress.md` 和实际存在的文档，找出最后一个真正完成的阶段，从那里继续；测试结果只从 `qa/verification.json` 读取。见[流程契约](skills/novel-to-game/references/pipeline-contract.md)。
+能。用 `novel-to-game resume` 开始，它是 `quick`、`director` 之外的第三种模式。它读取 `_progress.md` 和实际存在的文档，找出最后一个真正完成的阶段，从那里继续；测试结果只从 `qa/verification.json` 读取。见[流程规范](skills/novel-to-game/references/pipeline-contract.md)。
 
 ### 它面向哪个引擎或平台构建？我的工具链缺失时会不会退回网页？
 
-由你决定，并由产品简报锁定：平台、生产引擎、目标运行时，以及实际可用的测试运行时。目标工具链不可用时，构建不得自动改做网页；只能使用简报里已批准的替代运行时，并分开记录 `targetRuntime`、`testedRuntime` 和未覆盖项。替代运行的 QA 结果只覆盖实际测试环境。三个公开示例都是浏览器游戏（两个零依赖静态应用和一个 Three.js + Vite 构建），它们的简报选择了浏览器作为目标运行环境。目前没有任何公开示例面向原生引擎或主机；Godot、Unity 或移动端构建取决于你环境里的工具链，并按同样方式记录，未测到的部分写成限制项。见 [`game-build`](skills/game-build/SKILL.md) 与 [QA 契约](skills/game-qa/references/qa-contract.md)。
+由你决定，并由产品简报锁定：平台、生产引擎、目标运行时，以及实际可用的测试运行时。目标工具链不可用时，构建不得自动改做网页；只能使用简报里已批准的替代运行时，并分开记录 `targetRuntime`、`testedRuntime` 和未覆盖项。替代运行的 QA 结果只覆盖实际测试环境。两个公开示例都是零依赖静态浏览器游戏，因为它们的简报选择了浏览器作为目标运行环境。目前没有任何公开示例面向原生引擎或主机；Godot、Unity 或移动端构建取决于你环境里的工具链，并按同样方式记录，未测到的部分写成限制项。见 [`game-build`](skills/game-build/SKILL.md) 与 [QA 契约](skills/game-qa/references/qa-contract.md)。
 
 ### 需要 GPU 或自己的模型吗？图片和语音的钱谁出？
 
-拆解、设计和代码都由你已在用的编码 Agent 的模型完成。使用托管模型时，这些步骤不需要额外的本地模型或 GPU；运行生成的游戏仍需满足目标运行环境的硬件要求。外部服务是可选项。生成图片只在美术方向选择它时使用，工具在你的环境里按能力、许可与费用核实后选择（金瓶梅示例的图由 Codex 内置的图像工具生成，大部分在 `build/art/generated-art.json` 里按批次记录）。语音默认关闭，除非美术方向选用；默认在构建期生成为本地资产，只发送逐句台词与必要读音，从不上传小说和设计文档。见[语音资产生产合同](skills/game-build/references/tts-production-contract.md)。
+拆解、设计和代码都由你已在用的编码 Agent 的模型完成。使用托管模型时，这些步骤不需要额外的本地模型或 GPU；运行生成的游戏仍需满足目标运行环境的硬件要求。外部服务是可选项。生成图片只在美术方向选择它时使用，工具在你的环境里按能力、许可与费用核实后选择（金瓶梅示例的图由 Codex 内置的图像工具生成，大部分在 `build/art/generated-art.json` 里按批次记录）。语音默认关闭，除非美术方向选用；默认在构建期生成为本地资产，只发送逐句台词与必要读音，从不上传小说和设计文档。见[语音资产生产规范](skills/game-build/references/tts-production-contract.md)。
 
 ### 怎么知道它做出来的游戏真的能跑？QA 里的 PASS 是什么意思？
 
-它证明一条权威命令在测试运行时里的一次完整运行展示了六件事：构建启动了、画面非空且会变化、真实输入改变了状态、核心循环完整执行、至少到达一个设计结果、重开回到初态。状态只有 `NOT_RUN`、`FAIL`、`PASS` 三种；未验证不是通过，每次复跑都会覆盖旧的 PASS。每个缺口都写成带范围（scope）和原因（reason）的限制项。它不证明趣味、平衡、沉浸、其他浏览器或设备、权利与发布质量，也不要求真人试玩。见 [QA 契约](skills/game-qa/references/qa-contract.md)。
+它证明一条权威命令在测试运行时里的一次完整运行展示了六件事：构建启动了、画面非空且会变化、真实输入改变了状态、核心循环完整执行、至少到达一个设计结果、重开回到初态。状态只有 `NOT_RUN`、`FAIL`、`PASS` 三种；未验证不是通过，每次复跑都会覆盖旧的 PASS。每个缺口都写成带范围（scope）和原因（reason）的限制项。它不证明趣味、平衡、沉浸、其他浏览器或设备、权利与发布质量，也不要求真人试玩。见 [实机验收规范](skills/game-qa/references/qa-contract.md)。
 
 ### 我的小说是一种语言，游戏能用另一种语言吗？
 
@@ -427,14 +375,15 @@ Agent 要通过不同的 skill 调用读完整本小说、写改编文档、构�
 
 ## 延伸阅读
 
-- [小说改游戏入门](https://zenstory.ai/zh/novel-to-game/quick-start)——限定首次改编：分开记录获准使用的原文事实、作者批准的新增设定与待决问题，缩小第一版范围。
-- [有后果的选择指南](https://zenstory.ai/zh/novel-to-game/meaningful-choices)——写清每个玩家选项的证据、代价与可见结果，并指出后续哪个场景读取这项状态。
+- [小说改游戏入门](https://zenstory.ai/zh/novel-to-game/quick-start)——规划首个改编版本：分别整理有改编权的原著事实、作者批准的新增设定与待决问题，把第一版控制在可完成的小范围内。
+- [有后果的选择指南](https://zenstory.ai/zh/novel-to-game/meaningful-choices)——写清每个玩家选项的判断依据、代价与看得见的局面变化，并指明后续哪场戏会呼应这一结果。
+- [小说改游戏选什么类型](docs/novel-to-game-choose-gameplay.md)——先找玩家能反复做决定的事，再用同一个情境比较几种玩法。
 - [NovelToGame 与 story-to-game 类工具的区别](docs/novel-to-game-vs-story-to-game-tools.md)（英文）——三种工具形态和设计文档归谁所有。
-- [Blender 资产反馈记录](docs/research/blender-asset-feedback.md)——为什么 Blender 只是 `game-build` 里的条件入口而不是默认项，以及一次单资产实验证明了什么、没证明什么。
+- [Blender 资产反馈记录](docs/research/blender-asset-feedback.md)——为什么 Blender 只是 `game-build` 里的条件入口而不是默认项。
 
 ## 参与贡献
 
-欢迎提交可复现的 Bug、有证据支持的 Skill 能力缺口，以及能展示独特改编方法的示例提案。请使用 [Issues](https://github.com/zenstory-ai/novel-to-game/issues/new/choose) 里的结构化表单，并阅读[贡献指南](CONTRIBUTING.md)了解必跑的检查与权利规则；问题与早期想法请到 [Discussions](https://github.com/zenstory-ai/novel-to-game/discussions)。
+欢迎提交可复现的 Bug、有据可查的 Skill 能力缺口，以及能展示独特改编方法的示例提案。请使用 [Issues](https://github.com/zenstory-ai/novel-to-game/issues/new/choose) 里的结构化表单，并阅读[贡献指南](CONTRIBUTING.md)了解必跑的检查与版权规则；疑问与初步想法请发到 [Discussions](https://github.com/zenstory-ai/novel-to-game/discussions)。
 
 <a href="https://github.com/zenstory-ai/novel-to-game/graphs/contributors"><img alt="Contributors" src="https://contrib.rocks/image?repo=zenstory-ai/novel-to-game"></a>
 
@@ -448,13 +397,13 @@ NovelToGame 使用 [MIT License](LICENSE)。
 
 ## ZenStory AI 项目
 
-本项目由 [ZenStory AI](https://zenstory.ai/zh) 维护——一组开源、面向 agent 的故事创作、改编与生产工具（GitHub 组织：[zenstory-ai](https://github.com/zenstory-ai)）。同组织项目：
+本项目由 [ZenStory AI](https://zenstory.ai/zh) 维护——一组开源、原生支持编码 Agent 的故事创作、改编与制作工具（GitHub 组织：[zenstory-ai](https://github.com/zenstory-ai)）。同组织项目：
 
 | 项目 | 用途 |
 | --- | --- |
 | [oh-story-claudecode](https://github.com/zenstory-ai/oh-story-claudecode) | 网文写作 skill 包：扫榜、拆文、写作、去AI味、封面图 |
 | [drama-skills](https://github.com/zenstory-ai/drama-skills) | AI 短剧 / 漫剧创作 skill 合集：剧本、资产、分镜、图片/视频提示词、独立审查 |
-| [novel-to-game](https://github.com/zenstory-ai/novel-to-game) | 面向原著改编、指定运行环境构建与运行证据 QA 的 agent skills（本仓库） |
+| [novel-to-game](https://github.com/zenstory-ai/novel-to-game) | 小说改编游戏 skill 合集：原著拆解、目标运行环境构建与实机运行验收（本仓库） |
 | [video-recap-skills](https://github.com/zenstory-ai/video-recap-skills) | 从支持的视频文件生成中文解说成片，并可选导出可编辑的剪映/CapCut 草稿 |
 | [oh-story-dsh](https://github.com/zenstory-ai/oh-story-dsh) | DeepSeek Harness 社区插件，提供小说、短剧、游戏和视频解说工作台 |
 | [zenstory](https://github.com/zenstory-ai/zenstory) | 对话即创作的 AI 小说写作工作台（[app.zenstory.ai](https://app.zenstory.ai)） |

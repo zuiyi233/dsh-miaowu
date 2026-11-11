@@ -17,7 +17,9 @@ export default tseslint.config(
       "release/**",
       "参考项目/**",
       // Local probe/verification artifacts are not part of the package.
-      ".tmp/**"
+      ".tmp/**",
+      // Workflow runner drafts/run artifacts (session-local tooling, not repo code).
+      ".zcode/**"
     ]
   },
   {

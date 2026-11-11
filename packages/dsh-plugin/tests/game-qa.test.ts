@@ -1,20 +1,18 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { summarizeGameQa } from "../src/workspace-route.js";
 
-/** 真实样例:knowledge novel-to-game 金瓶梅 verification.json(schema v3,六项全 PASS)。 */
-function realSample(): unknown {
-  const path = resolve(import.meta.dirname, "../../knowledge/novel-to-game/examples/jin-ping-mei/qa/verification.json");
-  return JSON.parse(readFileSync(path, "utf8")) as unknown;
-}
+/** 样例:knowledge 示例已随上游 v0.1.23 停止随包(金瓶梅 verification.json 不在仓库),改为内联同构样例(schema v3,六项全 PASS,证据指向 run 级清单)。 */
+const sample: unknown = {
+  status: "PASS",
+  checks: { launch: "PASS", render: "PASS", input: "PASS", coreLoop: "PASS", outcome: "PASS", restart: "PASS" },
+  completeRun: { id: "sample-galgame-2026-11", evidence: "qa/evidence/run.json" }
+};
 
 describe("summarizeGameQa", () => {
-  it("解析真实样例:verdict PASS、六项检查、证据指向 run 级 evidence", () => {
-    const qa = summarizeGameQa(realSample(), "PINNED");
+  it("解析样例:verdict PASS、六项检查、证据指向 run 级 evidence", () => {
+    const qa = summarizeGameQa(sample);
     expect(qa.present).toBe(true);
     expect(qa.verdict).toBe("PASS");
-    expect(qa.binding).toBe("PINNED");
     expect(qa.checks).toHaveLength(6);
     expect(qa.checks?.map((check) => check.id)).toEqual(["launch", "render", "input", "coreLoop", "outcome", "restart"]);
     for (const check of qa.checks ?? []) {

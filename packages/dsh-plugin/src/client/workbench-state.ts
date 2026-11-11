@@ -3,6 +3,8 @@ import { defineStore } from "@deepseek-ai/dsh-client-store";
 import { SHORT_STORY_FILES, type WorkbenchMode } from "./file-activity.js";
 import type { GameQaSummary } from "./game-qa.js";
 import type { VideoProject } from "./video-studio.js";
+import type { VideoWorkspaceTab } from "./video-workspace-model.js";
+import type { GameCanvasState, GameWorkspaceTab } from "./game-workspace-types.js";
 import type { DramaProductionSection } from "./drama-production.js";
 import type { CanvasViewport } from "./canvas-viewport.js";
 import type {
@@ -68,13 +70,25 @@ export interface WorkbenchMemory {
   buffers: Record<string, FileBuffer>;
   workbenchPreference: WorkbenchPreference | undefined;
   editorMode: "preview" | "source" | "production" | "view";
+  /** 短剧工作区的双视图:制作画布 / 项目文稿(上游 #104;fork 画布特性沿用 productionSection)。 */
+  dramaPane: "canvas" | "documents";
+  /** 短剧工作区左侧文稿目录开关;关闭时文件树只保留品牌与工具栏。 */
+  dramaFilesOpen: boolean;
+  /** 短剧工作区右侧原生 Chat 展开开关。 */
+  dramaChatOpen: boolean;
+  /** 短剧工作区显式选择的剧集目录;undefined 表示跟随当前选中文档。 */
+  dramaEpisode: string | undefined;
   expanded: Record<string, boolean>;
   selected: string | undefined;
   workbench: WorkbenchMode;
-  gameTab: "preview" | "design" | "qa";
+  gameTab: GameWorkspaceTab | "qa";
+  gameChatOpen: boolean;
+  gameCanvas: Record<string, GameCanvasState>;
   gameProjectId: string | undefined;
   gamePane: "studio" | "chat";
-  videoTab: "preview" | "artifacts";
+  videoTab: VideoWorkspaceTab;
+  videoChatOpen: boolean;
+  videoCanvas: Record<string, GameCanvasState>;
   videoProjectId: string | undefined;
   videoPane: "studio" | "chat";
   productionSection: DramaProductionSection;
@@ -109,16 +123,24 @@ export function createWorkbenchStore() {
       buffers: {},
       workbenchPreference: undefined,
       editorMode: "preview",
+      dramaPane: "canvas",
+      dramaFilesOpen: false,
+      dramaChatOpen: false,
+      dramaEpisode: undefined,
       expanded: {},
       selected: undefined,
       workbench: "story",
       gameTab: "preview",
+      gameChatOpen: true,
+      gameCanvas: {},
       gameProjectId: undefined,
       gamePane: "studio",
       videoTab: "preview",
+      videoChatOpen: false,
+      videoCanvas: {},
       videoProjectId: undefined,
       videoPane: "studio",
-      productionSection: "shots",
+      productionSection: "canvas",
       productionSelectedIds: {},
       productionJobs: {},
       productionSelections: {},
@@ -154,6 +176,10 @@ export function createWorkbenchStore() {
       setEditorMode: (draft, update: Update<WorkbenchMemory["editorMode"]>) => {
         draft.editorMode = applyUpdate(draft.editorMode, update);
       },
+      setDramaPane: (draft, pane: WorkbenchMemory["dramaPane"]) => { draft.dramaPane = pane; },
+      setDramaFilesOpen: (draft, open: boolean) => { draft.dramaFilesOpen = open; },
+      setDramaChatOpen: (draft, open: boolean) => { draft.dramaChatOpen = open; },
+      setDramaEpisode: (draft, episode: string | undefined) => { draft.dramaEpisode = episode; },
       setExpanded: (draft, update: Update<Record<string, boolean>>) => {
         draft.expanded = applyUpdate(draft.expanded, update);
       },
@@ -166,6 +192,8 @@ export function createWorkbenchStore() {
       setGameTab: (draft, update: Update<WorkbenchMemory["gameTab"]>) => {
         draft.gameTab = applyUpdate(draft.gameTab, update);
       },
+      setGameChatOpen: (draft, open: boolean) => { draft.gameChatOpen = open; },
+      setGameCanvas: (draft, update: Update<WorkbenchMemory["gameCanvas"]>) => { draft.gameCanvas = applyUpdate(draft.gameCanvas, update); },
       setGameProjectId: (draft, update: Update<string | undefined>) => {
         draft.gameProjectId = applyUpdate(draft.gameProjectId, update);
       },
@@ -175,6 +203,8 @@ export function createWorkbenchStore() {
       setVideoTab: (draft, update: Update<WorkbenchMemory["videoTab"]>) => {
         draft.videoTab = applyUpdate(draft.videoTab, update);
       },
+      setVideoChatOpen: (draft, open: boolean) => { draft.videoChatOpen = open; },
+      setVideoCanvas: (draft, update: Update<WorkbenchMemory["videoCanvas"]>) => { draft.videoCanvas = applyUpdate(draft.videoCanvas, update); },
       setVideoProjectId: (draft, update: Update<string | undefined>) => {
         draft.videoProjectId = applyUpdate(draft.videoProjectId, update);
       },

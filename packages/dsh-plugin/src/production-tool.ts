@@ -92,7 +92,7 @@ export async function persistProductionSequence(
 }
 
 function intentMessage(intent: ProductionIntentArgs, persisted?: string): string {
-  if (intent.action === "track_job") return `已把 ${intent.targetId ?? "生产对象"} 的 ${intent.jobKind ?? "媒体"} 任务投影到 ${intent.episode} 的任务板。`;
+  if (intent.action === "track_job") return `已把 ${intent.targetId ?? "生产对象"} 的 ${intent.jobKind ?? "媒体"} 任务同步到 ${intent.episode} 的任务板。`;
   if (intent.action === "set_sequence") {
     const base = `已把 ${String(intent.shotIds?.length ?? 0)} 个镜头的顺序发送到 ${intent.episode} 成片视图。`;
     return persisted === undefined ? base : `${base}已落盘 ${persisted}。`;

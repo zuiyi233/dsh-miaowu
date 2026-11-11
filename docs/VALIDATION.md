@@ -1,6 +1,98 @@
 # Validation
 
-Current source: `@dsh-miaowu/dsh` 0.1.19 on DeepSeek Harness `0.2.1-rc.3` (npm `next`; npm `latest` is still `0.2.1-rc.2`), with the earlier `0.2.0-rc.2` line covered. Publication status (2026-10-24): 0.1.19 is tagged and pushed as `miaowu-v0.1.19` (commit `80bfd19`, CI green); its GitHub Release asset and npm package are not published yet, and `v0.1.16` remains the last published prebuilt asset. The 0.1.18 and 0.1.17 evidence below is inherited from the upstream release-candidate line, not a fork publication record; see [Fork distribution audit](#fork-distribution-audit-2026-10-20).
+Current source: `@dsh-miaowu/dsh` 0.1.19 on DeepSeek Harness `0.2.2-rc.1` (dev cohort, post upstream v0.1.24 merge), with the earlier `0.2.0-rc.2` and `0.2.1` lines still covered by the peer range. Publication status (2026-10-24): 0.1.19 is tagged and pushed as `miaowu-v0.1.19` (commit `80bfd19`, CI green); its GitHub Release asset and npm package are not published yet, and `v0.1.16` remains the last published prebuilt asset. The 0.1.18 and 0.1.17 evidence below is inherited from the upstream release-candidate line, not a fork publication record; see [Fork distribution audit](#fork-distribution-audit-2026-10-20).
+Candidate: `@oh-story/dsh` 0.1.24 on DeepSeek Harness `0.2.1-rc.5`, with `0.2.0-rc.2` and `0.2.2-rc.1` also covered. Local aggregate acceptance passed on 2026-11-08.
+
+## 0.1.24 release evidence
+
+- Oh Story 0.10.3 bundles 14 Skills and 7 Roles with `agents_version` 42. Drama Skills 0.11.2 bundles 12 Skills and passes all 7 upstream selftests. NovelToGame 0.7.1 bundles 7 Skills. Asset parity also verifies the video-recap 0.6.2 pin.
+- `pnpm verify:release` passed on 2026-11-08, including 251 plugin tests and packaged Chrome on DSH `0.2.1-rc.5`, `0.2.0-rc.2` and `0.2.2-rc.1`. Each run reported `ok: true` and `roleToolE2e: true` with the local fixture provider. The tarball checks include the new cross-book recall and short-drama reconstruction references.
+
+## 0.1.23 release evidence
+
+0.1.23 syncs NovelToGame 0.7.0 without bundling upstream examples, moves the trial line to DSH `0.2.2-rc.1`, and carries the workbench redesign merged in #104. The default host, Oh Story 0.10.0, Drama Skills 0.10.2 and video-recap 0.6.2 are unchanged from 0.1.22.
+
+### Local evidence
+
+- NovelToGame 0.7.0 (`b06f4b3b4f33`), 7 Skills, synced from a clean clone of the release tag; parity requires no `examples/` path in the manifest. The bundled NovelToGame directory is about 244 KB, and the packed tarball is 2.8 MB.
+- The example preview route, project `source` field, `PINNED` verification binding, welcome-card entry and project-list group are removed; unit tests no longer construct example projects.
+- The packaged smoke now asserts that the tarball has no `lib/novel-to-game/examples/`, that the first-launch guide and an empty Game Studio offer no example, that the retired example route serves nothing, and that the workspace reports only workspace games. Project switching, quick save/load through the sandboxed preview's `localStorage`, iframe preservation, fullscreen, the 500px layout and novel/game switching run against a second test-only workspace game (`smoke-game-alt`).
+- A scratch copy with dependencies on `0.2.2-rc.1`, Cordis `4.1.0`, Schemastery `3.19.0` and Cordis plugins `1.1.0` passed typecheck, 250 unit tests, 7 real-Cordis contract tests, the DSH boundary and the build.
+- On 2026-11-05, `pnpm verify:release` passed in a clean clone of the candidate (`672629a`) with the upstream release checkouts: lint, typecheck, four parity checks, the DSH boundary, release and upstream-update tests, 250 unit/contract tests, and the build. Packaged Chrome on DSH `0.2.1-rc.5`, `0.2.0-rc.2` and `0.2.2-rc.1` returned `"ok": true` with `gameSaveRestore: true`.
+
+### Release gates
+
+- **Local aggregate acceptance:** passed 2026-11-05.
+- **Paid provider:** not rerun. The Oh Story and Drama Skills, their bridges and the default host are unchanged since the 0.1.22 run on `0.2.1-rc.5` below; the paid run does not exercise the game pipeline.
+- **New-user audit:** not rerun.
+
+## 0.1.22 release evidence
+
+0.1.22 syncs Oh Story 0.10.0 and Drama Skills 0.10.2 and moves the trial line to DSH `0.2.2-alpha.3`. The default host stays `0.2.1-rc.5`; NovelToGame 0.6.1 and video-recap 0.6.2 keep their pins.
+
+### Local evidence
+
+- Oh Story 0.10.0 (`95c698a73a71`), 14 Skills, 7 Roles and `agents_version` 39; Drama Skills 0.10.2 (`c8f90a79032d`), 12 Skills with 7 passing selftests including the new `short-drama-breakdown`. Both were synced from clean clones of the release tags.
+- Every upstream file, command and step the DSH bridge, native hooks and Role code cite was checked against 0.10.0. `references/author-memory-maintenance.md` was merged upstream into `references/author-memory.md`, and the author-memory bridge now points there. The upstream `story_hook_core.js` is unchanged, so the native outline gate still mirrors it.
+- The Markdown preview now hides HTML comments outside code; a new unit test covers 0.10.0's `<!-- L1-01 -->` heading anchors, template comments and preserved code.
+- A scratch copy with dependencies on `0.2.2-alpha.3`, Cordis `4.0.6-alpha.2` and Schemastery `3.18.6-alpha.2` passed typecheck, 199 unit tests, 7 real-Cordis contract tests, the DSH boundary and the build.
+- On 2026-11-03, `pnpm verify:release` passed in a clean clone of the candidate (`970389a`) with the upstream release checkouts: lint, typecheck, four parity checks, the DSH boundary, release and upstream-update tests, 199 unit/contract tests, and the build. Packaged Chrome on DSH `0.2.1-rc.5`, `0.2.0-rc.2` and `0.2.2-alpha.3` returned `"ok": true`.
+
+### Release gates
+
+- **Local aggregate acceptance:** passed 2026-11-03.
+- **Paid provider:** passed 2026-11-03. `pnpm test:dsh:real` on the candidate ran on DSH `0.2.1-rc.5` with `deepseek-official/deepseek-flash`: 2 Role calls, both required Roles successful and non-empty, 86 and 48 durable events, project digest unchanged. The operator-authorized credential was read from a 0600 temporary file, deleted after the run, and never appeared in logs; the shared account balance dropped 0.16 CNY. The run covers the review chain, not `short-drama-breakdown` or `story-publish`.
+- **New-user audit:** not rerun.
+
+## 0.1.21 release evidence
+
+0.1.21 moves the default host to DSH `0.2.1-rc.5` (the npm `latest` and `next`) and syncs Oh Story 0.9.2 and Drama Skills 0.10.0. NovelToGame 0.6.1 and video-recap 0.6.2 keep their pins.
+
+### Local evidence
+
+- Oh Story 0.9.2 (`f08a66ddd599`), 14 Skills, 7 Roles and `agents_version` 38; Drama Skills 0.10.0 (`d22979578d35`), 11 Skills with 6 passing selftests. Both were synced from clean checkouts of the release tags. The drama demo fixture files are unchanged; only their provenance commit moved.
+- The new `story-publish` Skill is listed and routed by the DSH `story` entry, and its DSH bridge forbids operating a platform author backend. `story-cover` offers the prompt-only mode when no image capability is visible. Unit tests assert the 14-Skill catalog, the route and both bridge sentences.
+- Between DSH `0.2.1-rc.4` and `0.2.1-rc.5`, 19 of the plugin's 20 DSH peer packages are byte-identical; `dsh-client-ui-chat` only adds `rawText` to the reasoning-body Slot, which the plugin does not use.
+- On 2026-10-30, `pnpm verify:release` passed in a clean clone of the candidate (`84294ff`) with the upstream release checkouts: lint, typecheck, four parity checks, the DSH boundary, release and upstream-update tests, 198 unit/contract tests, and the build. Packaged Chrome on DSH `0.2.1-rc.5`, `0.2.0-rc.2` and `0.2.2-alpha.2` returned `"ok": true`.
+
+### Release gates
+
+- **Local aggregate acceptance:** passed 2026-10-30.
+- **Paid provider:** passed 2026-10-30. `pnpm test:dsh:real` ran on DSH `0.2.1-rc.5` with `deepseek-official/deepseek-flash`: 2 Role calls, both required Roles successful and non-empty, 94 and 68 durable events, project digest unchanged. The operator-authorized credential was read from a 0600 temporary file, deleted after the run, and never appeared in logs; the shared account balance dropped 0.15 CNY. The run covers the review chain, not `story-publish`.
+- **New-user audit:** not rerun.
+
+## 0.1.20 release evidence
+
+0.1.20 widens the declared DSH range to the 0.2.2 prerelease line. The default host, development host and upstream Skill pins are unchanged from 0.1.19.
+
+### Local evidence
+
+- `engines.dsh` and the DSH peers add `>=0.2.2-alpha.2 <0.2.3-0`, and the Cordis and Schemastery peers add `^4.0.6-alpha.1` / `^3.18.6-alpha.1`. With the `semver` package, `0.2.0-rc.2`, `0.2.1-rc.2`, `0.2.1-rc.4`, `0.2.2-alpha.2` and `0.2.2-rc.1` satisfy the new range, and `0.2.3-alpha.1` does not.
+- Compared with `0.2.1-rc.4`, 17 of the plugin's 20 DSH peer packages change their type declarations. A scratch copy with development dependencies and overrides on `0.2.2-alpha.2`, Cordis `4.0.6-alpha.1`, Schemastery `3.18.6-alpha.1` and the matching Cordis plugin alphas passed typecheck, 198 unit tests, 7 real-Cordis contract tests, the DSH boundary and the build.
+- On 2026-10-29, `pnpm verify:release` passed in a clean clone of the candidate (`585f401`) with the three upstream release checkouts: lint, typecheck, four parity checks, the DSH boundary, release and upstream-update tests, 198 unit/contract tests, and the build. Packaged Chrome on DSH `0.2.1-rc.4`, `0.2.0-rc.2` and `0.2.2-alpha.2` returned `"ok": true`.
+
+### Release gates
+
+- **Local aggregate acceptance:** passed 2026-10-29.
+- **Paid provider:** not rerun. The Skills, bridge and default host are unchanged since the 0.1.19 run on `0.2.1-rc.4` below; the `0.2.2-alpha.2` line has deterministic packaged evidence only.
+- **New-user audit:** not rerun.
+
+## 上游 0.1.19 release evidence
+
+0.1.19 moves the default host to DSH `0.2.1-rc.4` and syncs Oh Story 0.9.1, Drama Skills 0.9.2 and NovelToGame 0.6.1. video-recap 0.6.2 keeps its pin.
+
+### Local evidence
+
+- Oh Story 0.9.1 (`70d1cf426f8c`), 13 Skills, 7 Roles and `agents_version` 37; Drama Skills 0.9.2 (`fdb7b7c58017`), 11 Skills; NovelToGame 0.6.1 (`c3075f35cc14`), 7 Skills. All three were synced from clean clones of the release tags with the existing exclusion rules.
+- Drama 0.9.1 no longer bundles the legacy JSON checkers, so only the six Skills that ship scripts carry a selftest. Drama parity now requires a passing selftest for every Skill with scripts, and all six pass. The drama demo fixture was re-copied from the pinned `examples/creator-first/EP001` and passes the bundled `creator_markdown_check.py`.
+- Between DSH `0.2.1-rc.2` and `0.2.1-rc.4`, 18 of the plugin's 20 DSH peer packages are byte-identical. `dsh-api-session-controller` changes one doc comment. `dsh-client-ui-conversation` only adds a View-tab More menu, `ComposerSubmission.newSession` and a `whenDraftExists` draft option, none of which the plugin imports. The `@deepseek-ai/dsh` dependency set is unchanged.
+- On 2026-10-27, `pnpm verify:release` passed in a clean clone of the candidate (`e723653`) with the three upstream release checkouts: lint, typecheck, four parity checks, the DSH boundary, release and upstream-update tests, 198 unit/contract tests across 25 files, and the build. Packaged Chrome on DSH `0.2.1-rc.4` and `0.2.0-rc.2` returned `"ok": true`; a separate packaged Chrome run on `0.2.1-rc.2` also returned `"ok": true`.
+
+### Release gates
+
+- **Local aggregate acceptance:** passed 2026-10-27.
+- **Paid provider:** passed 2026-10-27. `pnpm test:dsh:real` on the candidate source ran on DSH `0.2.1-rc.4` with `deepseek-official/deepseek-flash`. Both review Skills resolved to the installed plugin. There were 2 Role calls, and both required Roles returned successful, non-empty results. Story and drama produced 118 and 86 durable events, and the project digest remained unchanged. The operator-authorized credential was read from a 0600 temporary file, deleted after the run, and never appeared in logs. The account balance dropped 0.89 CNY during the run, an upper bound because other traffic shares the account.
+- **New-user audit:** not rerun. 0.1.19 changes no workbench surface; the 0.1.17 audit below still describes the product flow.
 
 ## Four-direction slice audit (2026-10-25)
 

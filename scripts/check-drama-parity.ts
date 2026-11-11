@@ -27,8 +27,8 @@ const actualFiles = await currentDramaFiles();
 if (JSON.stringify(actualFiles) !== JSON.stringify(manifest.files)) {
   throw new Error("Bundled Drama Skills files differ from manifest; run pnpm assets:sync:drama.");
 }
-if (manifest.skills.length !== 11 || !manifest.skills.every((name) => name === "short-drama" || name.startsWith("short-drama-"))) {
-  throw new Error(`Expected 11 pinned Drama Skills, found ${String(manifest.skills.length)}.`);
+if (manifest.skills.length !== 12 || !manifest.skills.every((name) => name === "short-drama" || name.startsWith("short-drama-"))) {
+  throw new Error(`Expected 12 pinned Drama Skills, found ${String(manifest.skills.length)}.`);
 }
 if (!manifest.skills.includes("short-drama-edit")) {
   throw new Error("Bundled Drama Skills are missing the v0.7 assembly stage short-drama-edit.");
@@ -38,6 +38,7 @@ for (const required of [
   "skills/short-drama/references/creator-documents.md",
   "skills/short-drama-storyboard/references/comic-keyframe-lexicon.md",
   "skills/short-drama-edit/scripts/edit_tool.py",
+  "skills/short-drama-breakdown/scripts/breakdown_tool.py",
   "skills/short-drama-edit/references/still-cuts.md",
   "skills/short-drama-edit/references/delivery-verify.md"
 ]) {
@@ -109,15 +110,17 @@ for (const expected of dramaFixture.files) {
     throw new Error(`Drama demo fixture ${expected.path} differs from its recorded upstream content.`);
   }
 }
+// v0.9.1 dropped the legacy JSON checkers, and with them the selftests of Skills that now ship
+// no scripts; every Skill that still ships scripts must still ship and pass its selftest.
+const scriptedSkills = [...new Set(manifest.files
+  .map(({ path }) => /^skills\/([^/]+)\/scripts\/[^/]+\.py$/u.exec(path)?.[1])
+  .filter((skill) => skill !== undefined))].sort();
 const selftests = manifest.files
   .map(({ path }) => path)
   .filter((path) => path.endsWith("/scripts/selftest.py"));
-// Since 0.9.0 five Skills ship no Python tooling (their old JSON checkers moved out), so
-// the invariant is one selftest per Skill that still bundles scripts, not per Skill.
-const skillsWithScripts = manifest.skills.filter((skill) => manifest.files.some(({ path }) =>
-  path.startsWith(`skills/${skill}/scripts/`) && path.endsWith(".py") && !path.endsWith("/scripts/selftest.py")));
-if (selftests.length !== skillsWithScripts.length) {
-  throw new Error(`Expected one Drama selftest per Skill with scripts (${String(skillsWithScripts.length)}), found ${String(selftests.length)}.`);
+const missingSelftests = scriptedSkills.filter((skill) => !paths.has(`skills/${skill}/scripts/selftest.py`));
+if (scriptedSkills.length === 0 || missingSelftests.length > 0) {
+  throw new Error(`Every Drama Skill with scripts needs a selftest; missing: ${missingSelftests.join(", ") || "all"}.`);
 }
 const python = await dramaPython();
 for (const selftest of selftests) {
@@ -142,4 +145,4 @@ if (process.env.DRAMA_SKILLS_UPSTREAM_DIR !== undefined && (await stat(source).c
     if (!upstream.equals(local)) throw new Error(`Drama demo fixture ${expected.path} differs from the pinned upstream example.`);
   }
 }
-process.stdout.write(`Drama parity OK: ${String(manifest.skills.length)} bundled skills and selftests at ${manifest.upstream.commit.slice(0, 12)}.\n`);
+process.stdout.write(`Drama parity OK: ${String(manifest.skills.length)} bundled skills and ${String(selftests.length)} selftests at ${manifest.upstream.commit.slice(0, 12)}.\n`);

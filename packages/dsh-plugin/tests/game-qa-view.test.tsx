@@ -5,7 +5,7 @@ import { GameQa } from "../src/client/game-qa.js";
 const PASS_QA = {
   present: true as const,
   verdict: "PASS",
-  binding: "PINNED" as const,
+  binding: "STALE" as const,
   checks: [
     { id: "launch" as const, status: "PASS" as const, evidence: "启动通过（见运行证据 qa/evidence/run.json）" },
     { id: "render" as const, status: "PASS" as const, evidence: "渲染通过（见运行证据 qa/evidence/run.json）" },
@@ -20,7 +20,7 @@ describe("GameQa", () => {
   it("渲染 verdict 徽标与六项检查列表", () => {
     const html = renderToStaticMarkup(<GameQa qa={PASS_QA} projectTitle="演示" />);
     expect(html).toContain("通过");
-    expect(html).toContain("内置示例");
+    expect(html).toContain("QA 待重跑");
     for (const label of ["启动", "渲染", "输入", "核心循环", "设计结果", "重开"]) {
       expect(html).toContain(label);
     }

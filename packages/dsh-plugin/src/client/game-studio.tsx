@@ -1,9 +1,16 @@
 /**
- * 游戏 Studio 组件层(由 src/client/index.tsx 389-731 行逐字迁移,仅 import 来源调整)。
+ * 游戏 Studio 组件层(由 src/client/index.tsx 389-731 行逐字迁移;上游 #104 改版创作画布后交织合并:
+ * 保留 fork 的 质检/GameExportButton/浮窗/GameDesign(美术·音频·ART 诊断),吸收上游的
+ * 创作画布 tab、新建想法空态、试玩版本保持与设备预览)。
  * 状态类型与 json 工具由 ./workbench-state.js 提供;本文件不得 import ./index.js(成环)。
  */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { workbenchLabel, type WorkbenchMode } from "./file-activity.js";
+import type { WorkbenchMode } from "./file-activity.js";
+import { WorkbenchModeTabs } from "./workbench-mode-tabs.js";
+import { GameCanvas } from "./game-canvas.js";
+import { gameCreativeDocuments } from "./game-canvas-model.js";
+import type { GameDocumentEditor } from "./game-documents.js";
+import { EMPTY_GAME_CANVAS, type GameCanvasState } from "./game-workspace-types.js";
 import { isGameArtImage } from "./game-art.js";
 import { GameQa } from "./game-qa.js";
 import { MarkdownPreview } from "./markdown-preview.js";
@@ -42,7 +49,7 @@ export function PreviewProbe({ href, onResult }: { readonly href: string; readon
   return null;
 }
 
-export function GamePreview({ project, building }: { readonly project: GameProject; readonly building: boolean }) {
+export function GamePreview({ project, building, onDiscuss }: { readonly project: GameProject; readonly building: boolean; readonly onDiscuss: () => void }) {
   const shellRef = useRef<HTMLDivElement>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFullscreenFocus = useRef(false);
@@ -51,7 +58,15 @@ export function GamePreview({ project, building }: { readonly project: GameProje
   const [loadError, setLoadError] = useState(false);
   const [probe, setProbe] = useState<{ readonly href: string; readonly result: "ok" | "failed" }>();
   const [revision, setRevision] = useState(0);
-  const [loadedVersion, setLoadedVersion] = useState(project.previewVersion);
+  // 保留最后一个可玩的构建:新构建待确认时画面不闪空(上游 #104)。
+  const lastPlayable = useRef<GameProject>(project);
+  if (project.previewReady) lastPlayable.current = project;
+  const [acceptedVersion, setLoadedVersion] = useState<string | undefined>(project.previewReady ? project.previewVersion : undefined);
+  const loadedVersion = acceptedVersion ?? project.previewVersion;
+  useEffect(() => {
+    if (project.previewReady && acceptedVersion === undefined) setLoadedVersion(project.previewVersion);
+  }, [acceptedVersion, project.previewReady, project.previewVersion]);
+  const [device, setDevice] = useState<"desktop" | "phone">("desktop");
   useEffect(() => {
     const document = shellRef.current?.ownerDocument;
     if (document === undefined) return;
@@ -63,14 +78,16 @@ export function GamePreview({ project, building }: { readonly project: GameProje
     document.addEventListener("fullscreenchange", restore);
     return () => { document.removeEventListener("fullscreenchange", restore); };
   }, []);
-  if (!project.previewReady || project.previewUrl === undefined) return <div className="oh-game-preview-empty">
+  const playable = lastPlayable.current;
+  if (!playable.previewReady || playable.previewUrl === undefined) return <div className="oh-game-preview-empty">
     <span aria-hidden>◫</span>
     <strong>还没有可试玩版本</strong>
-    <p>在右侧 Chat 使用 <code>/novel-to-game quick</code>，产物写入 <code>game-adaptations/&lt;project&gt;/build/app/</code> 后会自动出现在这里。</p>
+    <p>故事已经有了轮廓。可以继续完善创作设定，也可以先做一小段能玩的体验。</p>
+    <button type="button" onClick={onDiscuss}>和 AI 做一段试玩</button>
     <div className="oh-game-prompt-example"><span>描述示例</span><q>把《作品名》改编成网页互动游戏，目标玩家是……，核心玩法是……，希望整体风格……</q></div>
   </div>;
-  const preview = previewUrls(project.previewUrl, loadedVersion, revision, globalThis.location.origin);
-  const pending = project.previewVersion !== loadedVersion;
+  const preview = previewUrls(playable.previewUrl, loadedVersion, revision, globalThis.location.origin);
+  const pending = project.previewReady && project.previewVersion !== loadedVersion;
   /** Accept the newer build the creator just chose. */
   const reload = (): void => {
     setLoaded(false);
@@ -100,14 +117,16 @@ export function GamePreview({ project, building }: { readonly project: GameProje
     restoreFullscreenFocus.current = true;
     void shell.requestFullscreen().catch(() => { restoreFullscreenFocus.current = false; });
   };
-  return <div ref={shellRef} className="oh-game-preview-shell" data-state={status.tone}>
+  return <div ref={shellRef} className="oh-game-preview-shell" data-state={status.tone} data-device={device} data-update={pending && !building ? "pending" : undefined}>
+    {pending && !building && <div className="oh-game-new-version" role="status"><div><strong>新的试玩版本已准备好</strong><span>可以先玩完这里，再选择载入更新。</span></div><button type="button" onClick={reload}>载入新版本</button></div>}
     <div className="oh-game-preview-status">
       <span className="oh-game-runtime-state" role="status" aria-live="polite" title={runtimeState}><i aria-hidden /><em>{runtimeState}</em></span>
       {/* 放在状态栏而不是盖在画面上:游戏自己的角落控件要保持可点。 */}
       <span className="oh-game-focus-hint" data-focused={focused || undefined}>{focused ? "游戏正在接收键鼠输入" : "点击画面进入试玩"}</span>
       <div>
-        {pending && !building && <button type="button" onClick={reload}>载入新版本</button>}
-        <button className="oh-game-reload" type="button" onClick={refresh} aria-label="重新载入游戏"><span aria-hidden>↻</span><b>刷新</b></button>
+        <button type="button" className="oh-game-device" aria-label="桌面预览" aria-pressed={device === "desktop"} onClick={() => { setDevice("desktop"); }}><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden><rect x="2" y="3" width="16" height="11" rx="1" /><path d="M10 14v3M6 17h8" /></svg></button>
+        <button type="button" className="oh-game-device" aria-label="手机预览" aria-pressed={device === "phone"} onClick={() => { setDevice("phone"); }}><svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden><rect x="6" y="2" width="8" height="16" rx="1" /><path d="M9 15h2" /></svg></button>
+        <button className="oh-game-reload" type="button" disabled={pending || building || !project.previewReady} title={pending ? "请通过载入新版本更新试玩" : undefined} onClick={refresh} aria-label="重新载入游戏"><span aria-hidden>↻</span><b>刷新</b></button>
         <button ref={fullscreenButtonRef} type="button" onClick={fullscreen}>全屏试玩</button>
       </div>
     </div>
@@ -255,7 +274,8 @@ export function GameExportButton({ sessionId, project }: {
   </span>;
 }
 
-export function GameStudio({  sessionId,
+export function GameStudio({
+  sessionId,
   workspace,
   building,
   selected,
@@ -264,14 +284,19 @@ export function GameStudio({  sessionId,
   hidden,
   onGameTab,
   onGameProject,
-  workbenches,
   paneId,
   labelledBy,
   onWorkbench,
   onCollapse,
   onSelect,
   floatActive,
-  onFloatToggle
+  onFloatToggle,
+  editor,
+  canvasByProject,
+  onCanvasChange,
+  chatOpen,
+  onChatOpen,
+  onContinueInChat
 }: {
   readonly sessionId: string;
   readonly workspace: WorkspacePayload;
@@ -282,7 +307,6 @@ export function GameStudio({  sessionId,
   readonly hidden: boolean;
   readonly onGameTab: (tab: WorkbenchMemory["gameTab"]) => void;
   readonly onGameProject: (id: string) => void;
-  readonly workbenches: readonly WorkbenchMode[];
   readonly paneId: string;
   readonly labelledBy: string;
   readonly onWorkbench: (mode: WorkbenchMode) => void;
@@ -291,44 +315,48 @@ export function GameStudio({  sessionId,
   /** The studio floats in a FreeWindow; the toolbar button docks it back. */
   readonly floatActive: boolean;
   readonly onFloatToggle: () => void;
+  readonly editor: GameDocumentEditor;
+  readonly canvasByProject: Readonly<Record<string, GameCanvasState>>;
+  readonly onCanvasChange: (projectId: string, value: GameCanvasState) => void;
+  readonly chatOpen: boolean;
+  readonly onChatOpen: (open: boolean) => void;
+  readonly onContinueInChat: (prompt: string) => void;
 }) {
-  const project = workspace.games.find((value) => value.id === gameProjectId) ?? workspace.games[0];
+  // 空字符串表示创作者显式选择「新建游戏想法」:不落任何已有项目(上游 #104)。
+  const project = gameProjectId === "" ? undefined : workspace.games.find((value) => value.id === gameProjectId) ?? workspace.games[0];
   const studioRef = useRef<HTMLElement>(null);
   const tabsId = useId();
   useLayoutEffect(() => {
     const studio = studioRef.current;
     if (studio === null) return;
-    const publishWidth = () => {
-      studio.toggleAttribute("data-oh-game-narrow", studio.clientWidth <= 300);
-    };
-    publishWidth();
-    const observer = new ResizeObserver(publishWidth);
+    // 低于该宽度,工作台切换 tab 在 制作/对话 开关旁放不下(上游 #104 把阈值 300 收到 340)。
+    const measure = () => { studio.toggleAttribute("data-oh-game-narrow", studio.clientWidth <= 340); };
+    measure();
+    const observer = new ResizeObserver(measure);
     observer.observe(studio);
     return () => { observer.disconnect(); };
   }, []);
   useEffect(() => {
     if (project !== undefined && project.id !== gameProjectId) onGameProject(project.id);
   }, [gameProjectId, onGameProject, project]);
-  if (project === undefined) return <main ref={studioRef} id={paneId} className="oh-game-studio" role="tabpanel" aria-labelledby={labelledBy} hidden={hidden}><div className="oh-game-design-empty">游戏能力正在载入…</div></main>;
-  const tabs = ["preview", "design", "qa"] as const;
-  return <main ref={studioRef} id={paneId} className="oh-game-studio" data-source={project.source} data-oh-floated={floatActive || undefined} role="tabpanel" aria-labelledby={labelledBy} hidden={hidden}>
+  const documents = Object.fromEntries(Object.entries(editor.buffers).filter(([, value]) => value.missing !== true).map(([path, value]) => [path, value.content]));
+  const canvasDocumentsReady = project === undefined || gameCreativeDocuments(project, workspace.files).every(({ path }) => editor.buffers[path] !== undefined || editor.errors[path] !== undefined);
+  const selectTab = (tab: WorkbenchMemory["gameTab"]) => {
+    onGameTab(tab);
+    // 创作画布占满工作台:进入画布时收起原生 Chat(上游 #104)。
+    if (tab === "canvas") onChatOpen(false);
+  };
+  const tabs = ["preview", "canvas", "design", "qa"] as const;
+  const tabLabels: Readonly<Record<(typeof tabs)[number], string>> = { preview: "试玩", canvas: "创作画布", design: project?.source === "example" ? "说明" : "项目文件", qa: "质检" };
+  return <main ref={studioRef} id={paneId} className="oh-game-studio" data-oh-floated={floatActive || undefined} role="tabpanel" aria-labelledby={labelledBy} hidden={hidden}>
     <header className="oh-game-toolbar">
       <div className="oh-workbench-cluster">
-        {workbenches.length > 1 && <div className="oh-game-mode-tabs" role="tablist" aria-label="创作工作台">
-          {workbenches.map((mode) => <button
-            type="button"
-            role="tab"
-            key={mode}
-            aria-selected={mode === "game"}
-            tabIndex={mode === "game" ? 0 : -1}
-            onKeyDown={(event) => { handleTabKey(event, workbenches, "game", onWorkbench); }}
-            onClick={() => { onWorkbench(mode); }}
-          >{workbenchLabel(mode)}</button>)}
-        </div>}
+        <WorkbenchModeTabs className="oh-game-mode-tabs" current="game" onSelect={onWorkbench} />
         <button className="oh-workbench-collapse" type="button" title="收起创作工作台" aria-label="收起创作工作台" onClick={onCollapse}>×</button>
         <button className="oh-workbench-float" type="button" title={floatActive ? "放回工作台" : "拖出为浮窗"} aria-label={floatActive ? "将游戏放回工作台" : "将游戏拖出为浮窗"} aria-pressed={floatActive} onClick={onFloatToggle}>⧉</button>
       </div>
-      <label className="oh-game-project" title="切换项目将重新载入试玩"><span>游戏项目</span><select aria-label="游戏项目；切换将重新载入试玩" value={project.id} onChange={(event) => { onGameProject(event.target.value); }}>
+      <label className="oh-game-project" title="切换项目将重新载入试玩"><span>游戏项目</span><select aria-label="游戏项目；切换将重新载入试玩" value={project?.id ?? ""} onChange={(event) => { onGameProject(event.target.value); }}>
+        <option value="">新建游戏想法</option>
         {workspace.games.some((item) => item.source === "workspace") && <optgroup label="我的项目">{workspace.games.filter((item) => item.source === "workspace").map((item) => <option value={item.id} key={item.id}>{`我的项目 · ${item.title}`}</option>)}</optgroup>}
         {workspace.games.some((item) => item.source === "example") && <optgroup label="内置示例">{workspace.games.filter((item) => item.source === "example").map((item) => <option value={item.id} key={item.id}>{`内置示例 · ${item.title}`}</option>)}</optgroup>}
       </select></label>
@@ -341,22 +369,25 @@ export function GameStudio({  sessionId,
           aria-selected={gameTab === tab}
           id={`${tabsId}-${tab}-tab`}
           aria-controls={`${tabsId}-${tab}-panel`}
-          onKeyDown={(event) => { handleTabKey(event, tabs, gameTab, onGameTab); }}
-          onClick={() => { onGameTab(tab); }}
-        >{tab === "preview" ? "试玩" : tab === "qa" ? "质检" : project.source === "example" ? "说明" : "项目文件"}</button>)}
+          onKeyDown={(event) => { handleTabKey(event, tabs, gameTab, selectTab); }}
+          onClick={() => { selectTab(tab); }}
+        >{tabLabels[tab]}</button>)}
       </div>
-      <GameExportButton sessionId={sessionId} project={project} />
+      {project !== undefined && <GameExportButton sessionId={sessionId} project={project} />}
+      <div className="oh-game-toolbar-actions"><button type="button" className="oh-game-chat-toggle" aria-label={chatOpen ? "收起原生 Chat" : "展开原生 Chat"} aria-expanded={chatOpen} onClick={() => { onChatOpen(!chatOpen); }}>Chat</button></div>
     </header>
-    <div className="oh-game-panels">
-      <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-preview-panel`} aria-labelledby={`${tabsId}-preview-tab`} hidden={gameTab !== "preview"}>
-        <GamePreview key={`${project.id}:${String(project.previewReady)}`} project={project} building={building} />
-      </div>
-      <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-design-panel`} aria-labelledby={`${tabsId}-design-tab`} hidden={gameTab !== "design"}>
-        <GameDesign project={project} files={workspace.files} selected={selected} sessionId={sessionId} onSelect={onSelect} />
-      </div>
-      <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-qa-panel`} aria-labelledby={`${tabsId}-qa-tab`} hidden={gameTab !== "qa"}>
-        <GameQa qa={project.qa ?? { present: false }} projectTitle={project.title} />
-      </div>
-    </div>
+    {project === undefined ? <div className="oh-game-create-empty"><span aria-hidden>◫</span><small>一个故事，可以有很多种玩法</small><h2>把你的故事，变成能玩的世界。</h2><p>带来一部小说、一个人物，或者一个刚冒出来的念头。<br />先聊聊你希望玩家经历什么。</p><div><button type="button" onClick={() => { onContinueInChat("我想做一段可以选择结局的故事，先聊聊玩家会经历什么。"); }}>一段可以选择的故事</button><button type="button" onClick={() => { onContinueInChat("我想围绕小说里的人物做一款轻策略游戏，先和我讨论核心玩法。"); }}>围绕人物的轻策略</button><button type="button" onClick={() => { onContinueInChat("我想把小说里的地点做成可以探索的世界，先讨论可玩的体验。"); }}>可以探索的世界</button></div><button type="button" className="oh-game-primary" onClick={() => { onContinueInChat("我有一个游戏想法，想先聊聊故事和玩家的体验。"); }}>和 AI 讨论游戏想法</button></div>
+      : <div className="oh-game-panels">
+        <div className="oh-game-panel oh-game-play-panel" role="tabpanel" id={`${tabsId}-preview-panel`} aria-labelledby={`${tabsId}-preview-tab`} hidden={gameTab !== "preview"}>
+          <GamePreview key={project.id} project={project} building={building} onDiscuss={() => { onContinueInChat(`先把「${project.title}」做成一小段可以玩的体验，请先和我核对故事、玩法和范围。`); }} />
+        </div>
+        <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-canvas-panel`} aria-labelledby={`${tabsId}-canvas-tab`} hidden={gameTab !== "canvas"}>{canvasDocumentsReady ? <GameCanvas key={project.id} project={project} files={workspace.files} documents={documents} state={canvasByProject[project.id] ?? EMPTY_GAME_CANVAS} onChange={(value) => { onCanvasChange(project.id, value); }} onOpenDocument={(path) => { editor.onSelect(path); onGameTab("design"); editor.onMode("preview"); }} onContinueInChat={(title, path) => { onContinueInChat(`我想继续讨论「${title}」。${path === undefined ? "" : `文稿：${path}`} 请先和我讨论玩家体验，不直接开始制作。`); }} onPlay={() => { onGameTab("preview"); }} /> : <div className="oh-game-design-empty" role="status">正在整理创作画布…</div>}</div>
+        <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-design-panel`} aria-labelledby={`${tabsId}-design-tab`} hidden={gameTab !== "design"}>
+          <GameDesign project={project} files={workspace.files} selected={selected} sessionId={sessionId} onSelect={onSelect} />
+        </div>
+        <div className="oh-game-panel" role="tabpanel" id={`${tabsId}-qa-panel`} aria-labelledby={`${tabsId}-qa-tab`} hidden={gameTab !== "qa"}>
+          <GameQa qa={project.qa ?? { present: false }} projectTitle={project.title} />
+        </div>
+      </div>}
   </main>;
 }

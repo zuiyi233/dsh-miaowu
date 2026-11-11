@@ -12,7 +12,10 @@ import { CreativeSplitBridge } from "./workbench-bridge.js";
 import { ComfyuiToolView, OH_STORY_COMFYUI_TOOL_NAME } from "./comfyui-toolview.js";
 import { registerClientFeatures } from "./features/index.js";
 import { registerSettingsFeature } from "./layout/layout-settings.js";
+import { focusChatContext } from "./chat-context.js";
 import styles from "./plugin.css?inline";
+import gameCanvasStyles from "./game-canvas.css?inline";
+import videoStudioStyles from "./video-studio.css?inline";
 
 export const name = "oh-story";
 export const inject = ["slots", "sessions", "conversation"];
@@ -42,7 +45,7 @@ function WorkbenchWelcome() {
     return () => { observer.disconnect(); };
   }, []);
   return <>
-    <style>{styles}</style>
+    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
     <span ref={marker} className="oh-story-bridge-marker" aria-hidden />
     {target === undefined ? null : createPortal(<section className="oh-story-welcome" aria-label="Oh Story 使用引导">
       <h2>Oh Story 已加载</h2>
@@ -81,7 +84,7 @@ export function RoleToolView({ block, inspect }: ToolCallViewProps) {
   const output = resultOf(block);
   const state = !("kind" in block) ? "running" : block.isError ? "error" : "done";
   return <details className="oh-story-role" data-state={state}>
-    <style>{styles}</style>
+    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
     <summary><span>✦ Role</span><strong>{role}</strong><em>{state === "running" ? "运行中" : state === "error" ? "失败" : "完成"}</em></summary>
     {output !== undefined && <pre>{output}</pre>}
     {inspect !== undefined && <button type="button" onClick={inspect}>在轨迹中检查</button>}
@@ -94,7 +97,7 @@ export function ProductionToolView({ block, inspect }: ToolCallViewProps) {
   const episode = typeof args.episode === "string" ? args.episode : "短剧";
   const state = !("kind" in block) ? "running" : block.isError ? "error" : "done";
   return <details className="oh-story-role" data-state={state}>
-    <style>{styles}</style>
+    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
     <summary><span>▦ 生产</span><strong>{episode} · {action}</strong><em>{state === "running" ? "执行中" : state === "error" ? "失败" : "已应用"}</em></summary>
     {resultOf(block) !== undefined && <pre>{resultOf(block)}</pre>}
     {inspect !== undefined && <button type="button" onClick={inspect}>在轨迹中检查</button>}
@@ -121,12 +124,16 @@ export function apply(context: ClientContext): void {
         if (binding === undefined || conversation === undefined) {
           return {
             sendProductionPrompt: () => Promise.reject(new Error("DSH 会话当前不可用。")),
+            focusProductionChat: () => false,
             cancelProduction: () => Promise.reject(new Error("DSH 会话当前不可用。")),
             removeQueuedProduction: () => Promise.reject(new Error("DSH 会话当前不可用。"))
           };
         }
         return {
           sendProductionPrompt: (prompt: string) => conversation.send(prompt),
+          focusProductionChat: (prompt?: string) => {
+            return focusChatContext(conversation.input, binding, prompt);
+          },
           cancelProduction: () => conversation.cancel(),
           removeQueuedProduction: (itemId: string) => conversation.updateQueue(itemId as Parameters<IConversation["updateQueue"]>[0], { kind: "remove" })
         };

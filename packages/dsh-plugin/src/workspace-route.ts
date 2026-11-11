@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, mkdir, readFile as readNodeFile, readdir, realpath as nodeRealpath, stat as nodeStat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, realpath as nodeRealpath, stat as nodeStat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import type { Context } from "@deepseek-ai/cordis";
@@ -16,7 +16,7 @@ import { validateGameArtInventory, type GameArtDiagnostic } from "./game-art-val
 import { comfyuiWorkflowStatus, probeComfyui, parseWorkspaceComfyuiConfig, comfyuiConfigResponse, validateWorkspaceComfyuiConfigBody, writeWorkspaceComfyuiConfigFile, COMFYUI_CONFIG_RELATIVE_PATH, type ComfyuiPreflightSummary, type WorkspaceComfyuiConfig } from "./comfyui-status.js";
 import { dramaAdapterStatuses, ensureDramaAdapterConfig, type DramaAdapterStatus } from "./drama-adapters.js";
 import { commandOutput, DRAMA_PYTHON, hostPython, VIDEO_PYTHON, type PythonProbe } from "./host-python.js";
-import { defaultDramaSkillRoot, defaultNovelToGameSkillRoot } from "./skill-provider.js";
+import { defaultDramaSkillRoot } from "./skill-provider.js";
 import { skipVideoDirectory, summarizeVideoProject, VIDEO_DIRECTORY, videoProjectRoot, visibleVideoPath, type VideoProjectSummary } from "./video-project.js";
 import { isTrustedPreviewNavigation, isTrustedWorkspaceRequest } from "./workspace-request-trust.js";
 import { workspaceExtensions, notifyWorkspaceWrite } from "./services/registry.js";
@@ -55,7 +55,6 @@ const MEDIA_TYPES: ReadonlyMap<string, string> = new Map([
 const MEDIA_MAX_BYTES = 256 * 1_024 * 1_024;
 const FILE_LIMIT = 1_000;
 const PREVIEW_FILE_LIMIT = 32 * 1024 * 1024;
-const BUNDLED_GAME_EXAMPLE = "jin-ping-mei";
 const workspaceVerificationTracker = new WorkspaceVerificationTracker();
 let videoPreflightCache: { readonly expires: number; readonly value: VideoPreflightSummary } | undefined;
 let dramaPreflightCache: { readonly expires: number; readonly value: DramaPreflightSummary } | undefined;
@@ -94,7 +93,8 @@ interface GameProjectSummary {
   readonly id: string;
   readonly root: string;
   readonly title: string;
-  readonly source: "workspace" | "example";
+  /** 客户端 GameProject 契约字段:「我的项目」分组按 source === "workspace" 过滤。 */
+  readonly source: "workspace";
   readonly previewReady: boolean;
   readonly previewUrl?: string | undefined;
   readonly previewVersion: string;
@@ -952,6 +952,8 @@ export async function workspaceGameProjects(
       id: `workspace:${id}`,
       root,
       title: gameProjectTitle(brief, id),
+      // 客户端 GameProject 契约要求 source(工作台「我的项目」分组靠它过滤);
+      // 合并上游 workspace-route 时曾丢字段,导致游戏项目下拉拿不到选项。
       source: "workspace" as const,
       previewReady: preview.ready,
       previewUrl: preview.ready
@@ -971,7 +973,10 @@ async function workspaceVideoProjects(realm: WorkspaceRealm, files: readonly Wor
     return root === undefined ? [] : [root];
   }))].sort((left, right) => left.localeCompare(right, "zh-Hans-CN"));
   return Promise.all(roots.map(async (root) => {
-    const findPath = (name: string): string | undefined => files.find((file) => file.path.startsWith(`${root}/`) && file.path.split("/").at(-1) === name)?.path;
+    const findPath = (name: string): string | undefined => {
+      const matches = files.filter((file) => file.path.startsWith(`${root}/`) && file.path.split("/").at(-1) === name);
+      return matches.length === 1 ? matches[0]?.path : undefined;
+    };
     const readJson = async (name: string): Promise<unknown> => {
       const path = findPath(name);
       if (path === undefined) return undefined;
@@ -980,43 +985,18 @@ async function workspaceVideoProjects(realm: WorkspaceRealm, files: readonly Wor
       try { return JSON.parse(content) as unknown; }
       catch { return undefined; }
     };
-    const [project, runManifest, assembly, ttsMeta] = await Promise.all([
+    const [project, runManifest, assembly, ttsMeta, narration, validatedClips, visualAudioBoard, storyPlan] = await Promise.all([
       readJson("project.json"),
       readJson("recap_run_manifest.json"),
       readJson("assembly_manifest.json"),
-      readJson("tts_meta.json")
+      readJson("tts_meta.json"),
+      readJson("narration.json"),
+      readJson("clip_plan_validated.json"),
+      readJson("visual_audio_board.json"),
+      readJson("recap_story_plan.json")
     ]);
-    return summarizeVideoProject(root, files, { project, runManifest, assembly, ttsMeta });
+    return summarizeVideoProject(root, files, { project, runManifest, assembly, ttsMeta, narration, validatedClips, visualAudioBoard, storyPlan });
   }));
-}
-
-function bundledExampleRoot(): string {
-  return resolve(defaultNovelToGameSkillRoot(), `../examples/${BUNDLED_GAME_EXAMPLE}`);
-}
-
-async function bundledGameExample(): Promise<GameProjectSummary> {
-  const root = bundledExampleRoot();
-  const [example, verification, manifest] = await Promise.all([
-    readNodeFile(resolve(root, "example.json"), "utf8"),
-    readNodeFile(resolve(root, "qa/verification.json"), "utf8"),
-    readNodeFile(resolve(defaultNovelToGameSkillRoot(), "../manifest.json"), "utf8")
-  ]);
-  const exampleJson = JSON.parse(example) as { readonly title?: unknown };
-  const manifestJson = JSON.parse(manifest) as { readonly upstream?: { readonly commit?: unknown } };
-  const previewVersion = typeof manifestJson.upstream?.commit === "string" ? manifestJson.upstream.commit.slice(0, 16) : "bundled";
-  const parsedVerification = JSON.parse(verification) as unknown;
-  const resolvedVerification = normalizedVerification(parsedVerification, "PINNED", previewVersion);
-  return {
-    id: `example:${BUNDLED_GAME_EXAMPLE}`,
-    root: `examples/${BUNDLED_GAME_EXAMPLE}`,
-    title: typeof exampleJson.title === "string" ? exampleJson.title : "金瓶梅 · 风月总账",
-    source: "example",
-    previewReady: true,
-    previewUrl: `/oh-story/game-preview/example/${BUNDLED_GAME_EXAMPLE}/index.html`,
-    previewVersion,
-    verification: resolvedVerification,
-    qa: summarizeGameQa(parsedVerification, resolvedVerification.binding)
-  };
 }
 
 function previewContentType(path: string): string {
@@ -1096,19 +1076,6 @@ async function previewBytes(context: Context, pathname: string): Promise<{ reado
     throw new WorkspaceHttpError(400, "游戏预览地址无效。");
   }
   const kind = segments.shift();
-  if (kind === "example") {
-    const id = segments.shift();
-    const path = segments.join("/") || "index.html";
-    if (id !== BUNDLED_GAME_EXAMPLE || !safeRelativePath(path)) throw new WorkspaceHttpError(404, "游戏示例不存在。");
-    const appRoot = resolve(bundledExampleRoot(), "build/app");
-    const target = resolve(appRoot, path);
-    const escaped = relative(appRoot, target);
-    if (escaped.startsWith("..") || isAbsolute(escaped)) throw new WorkspaceHttpError(403, "预览资源离开了游戏目录。");
-    const info = await nodeStat(target).catch(() => undefined);
-    if (!info?.isFile()) throw new WorkspaceHttpError(404, "预览资源不存在。");
-    if (info.size > PREVIEW_FILE_LIMIT) throw new WorkspaceHttpError(413, "预览资源过大。");
-    return { path, bytes: await readNodeFile(target) };
-  }
   if (kind === "workspace") {
     const session = segments.shift();
     const project = segments.shift();
@@ -1168,11 +1135,8 @@ async function handle(context: Context, request: IncomingMessage, response: Serv
       const metadataErrors = [tracking.error, shortDrama.error].filter((value): value is string => value !== undefined);
       const sessionId = url.searchParams.get("sessionId");
       if (sessionId === null) throw new WorkspaceHttpError(400, "缺少 DSH sessionId。");
-      const games = [
-        ...await workspaceGameProjects(realm, files, sessionId, options.maxBytes,
-          (message) => context.logger("oh-story").warn(message)),
-        await bundledGameExample()
-      ];
+      const games = await workspaceGameProjects(realm, files, sessionId, options.maxBytes,
+        (message) => context.logger("oh-story").warn(message));
       const videos = await workspaceVideoProjects(realm, files, options.maxBytes);
       send(response, 200, { cwd: realm.cwd, files, games, videos, tracking: tracking.value, shortDrama: shortDrama.value, metadataErrors, mode: "dsh-session", bookDirectories });
       return;
