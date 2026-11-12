@@ -9,7 +9,7 @@
 `Removed` / `Fixed` / `Security`），正文为中文。收紧到会拒绝旧输入的改动记入 `Changed`。
 同步上游时写清上游版本号与提交，便于定位。
 
-## [Unreleased]
+## [0.1.25] - 2026-11-13
 
 ### Added
 
@@ -523,7 +523,8 @@
 - 提供 13 个 Oh Story 小说 Skills、7 个专业 Roles 与 10 个 Drama Skills。
 - 提供文件树、Markdown/JSONL 编辑预览与官方 DSH Chat 同屏的三栏工作台。
 
-[Unreleased]: https://github.com/zenstory-ai/oh-story-dsh/compare/v0.1.24...HEAD
+[Unreleased]: https://github.com/zuiyi233/dsh-miaowu/compare/miaowu-v0.1.25...HEAD
+[0.1.25]: https://github.com/zuiyi233/dsh-miaowu/compare/v0.1.16...miaowu-v0.1.25
 [0.1.24]: https://github.com/zenstory-ai/oh-story-dsh/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/zenstory-ai/oh-story-dsh/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/zenstory-ai/oh-story-dsh/compare/v0.1.21...v0.1.22
