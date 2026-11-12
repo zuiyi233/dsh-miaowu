@@ -613,8 +613,198 @@ describe("snooze", () => {
   });
 });
 
+describe("书籍发现与混排归一", () => {
+  it("只有根级布局：根级 正文/第N章.md + 设定/追踪 选定工作区根", async () => {
+    const seed = {
+      "设定/角色/甲.md": "# 甲\n",
+      "追踪/_tracking-state.json": tracking(),
+      "正文/第1章 起.md": "第1章 起\n\n甲登场。",
+      "正文/第2章 续.md": "第2章 续\n\n甲继续。"
+    };
+    const report = await checkConsistency(memoryFs(seed).realm);
+    expect(report.book.root).toBe("");
+    expect(report.chapters.map((chapter) => chapter.path)).toEqual([
+      "正文/第1章 起.md",
+      "正文/第2章 续.md"
+    ]);
+  });
+
+  it("只有嵌套布局：正文/<书名>/第N章.md（无设定/追踪）也选定工作区根", async () => {
+    const report = await checkConsistency(memoryFs({
+      "正文/书A/第1章 起.md": "第1章 起\n\n甲登场。"
+    }).realm);
+    expect(report.book.root).toBe("");
+    expect(report.chapters.map((chapter) => chapter.path)).toEqual(["正文/书A/第1章 起.md"]);
+  });
+
+  it("两者并存（根级章节 + 嵌套章节）：根即书，两组章节都收录", async () => {
+    const seed = {
+      "设定/角色/甲.md": "# 甲\n",
+      "追踪/_tracking-state.json": tracking(),
+      "正文/第1章 起.md": "第1章 起\n\n甲登场。",
+      "正文/书A/第2章 续.md": "第2章 续\n\n甲继续。"
+    };
+    const report = await checkConsistency(memoryFs(seed).realm);
+    expect(report.book.root).toBe("");
+    expect(report.chapters.map((chapter) => chapter.path)).toEqual([
+      "正文/第1章 起.md",
+      "正文/书A/第2章 续.md"
+    ]);
+  });
+
+  it("混排归一：嵌套 正文/<书>/ 与同名书目录并存时选定书目录，不误报多书 409", async () => {
+    const seed = {
+      // 嵌套正文目录与一级书目录同名：这些章节归属书A，工作区根不再是另一本书的候选。
+      "正文/书A/第1章 起.md": "第1章 起\n\n甲登场。",
+      "书A/设定/角色/甲.md": "# 甲\n",
+      "书A/正文/第2章 续.md": "第2章 续\n\n甲继续。",
+      "书A/追踪/_tracking-state.json": tracking({ last_committed_chapter: 1 })
+    };
+    const state = memoryFs(seed);
+    const report = await checkConsistency(state.realm, { chapter: "第2章 续.md" });
+    expect(report.book.root).toBe("书A");
+    expect(report.chapter?.path).toBe("书A/正文/第2章 续.md");
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it("根级直接章节与书目录并存时仍显式 409（散章归属不可判定，.active-book 可解）", async () => {
+    const seed = {
+      "正文/第1章 散章.md": "第1章 散章\n\n甲登场。",
+      "正文/书A/第2章 影子.md": "第2章 影子\n\n甲继续。",
+      "书A/设定/角色/甲.md": "# 甲\n",
+      "书A/正文/第3章 续.md": "第3章 续\n\n甲继续。"
+    };
+    await expect(checkConsistency(memoryFs(seed).realm)).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe("拆书证据 v2", () => {
+  /**
+   * 本书同名 sidecar：书名取 root/cwd 的 basename（= "demo"），路径与
+   * analysis.writeSidecar 的 `.oh-story/analysis/<书名>.json` 对齐；
+   * schemaVersion 对齐 STATE_SCHEMA_VERSION（state-contract.ts = 1）。
+   */
+  function sidecarFile(entities: unknown[], overrides: Record<string, unknown> = {}): string {
+    return JSON.stringify({
+      book: "demo",
+      parsedAt: "2026-01-01T00:00:00.000Z",
+      schemaVersion: 1,
+      entities,
+      relations: [],
+      timeline: [],
+      foreshadows: [],
+      scenes: [],
+      ...overrides
+    }, null, 2);
+  }
+
+  it("本书 sidecar 实体别名扩展别名歧义，证据标注 source=sidecar", async () => {
+    const seed = baseFixture();
+    // 设定里乙不再挂「阿甲」（单 owner 不歧义）；sidecar 给 乙 补挂「阿甲」制造第二 owner。
+    seed["设定/角色/乙.md"] = "# 乙\n";
+    seed[".oh-story/analysis/demo.json"] = sidecarFile([
+      {
+        name: "乙",
+        type: "character",
+        aliases: ["阿甲"],
+        evidence: [{ path: "拆文库/demo/人物.md", line: 5 }],
+        evidenceText: ""
+      }
+    ]);
+    const state = memoryFs(seed);
+    const report = await checkConsistency(state.realm, { chapter: "第4章 别名.md" });
+    const finding = reportAt(report, "alias-ambiguity");
+    expect(finding?.subject).toBe("阿甲");
+    expect(finding?.message).toContain("乙");
+    // sidecar 别名证据指向 sidecar 文件本身（JSON 内别名无独立行号），并带 source 标注。
+    expect(finding?.evidence).toContainEqual(expect.objectContaining({
+      path: ".oh-story/analysis/demo.json",
+      line: 1,
+      source: "sidecar"
+    }));
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it("sidecar 别名撞设定 canonical 名也算歧义，证据来自 sidecar", async () => {
+    const seed = {
+      "设定/角色/丁丁.md": "# 丁丁\n",
+      "正文/第1章 歧义.md": "第1章 歧义\n\n丁丁推门而入。",
+      ".oh-story/analysis/demo.json": sidecarFile([
+        { name: "阿五", type: "character", aliases: ["丁丁"], evidence: [], evidenceText: "" }
+      ])
+    };
+    const report = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 歧义.md" });
+    const finding = reportAt(report, "alias-ambiguity");
+    expect(finding?.subject).toBe("丁丁");
+    expect(finding?.evidence.some((item) => item.source === "sidecar")).toBe(true);
+  });
+
+  it("sidecar 实体并入实体列表；单 owner 别名不进歧义索引（宁漏不误）", async () => {
+    const seed = baseFixture();
+    seed[".oh-story/analysis/demo.json"] = sidecarFile([
+      { name: "独孤老祖", type: "character", aliases: ["老祖"], evidence: [], evidenceText: "" }
+    ]);
+    const state = memoryFs(seed);
+    const index = await loadConsistencyIndex(state.realm, "");
+    expect(index.entities.some((entity) => entity.name === "独孤老祖")).toBe(true);
+    expect(index.aliases.some((alias) => alias.alias === "老祖")).toBe(false);
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it("sidecar 损坏或 schema 过期时降级说明，不阻塞既有设定规则", async () => {
+    const broken = memoryFs({ ...baseFixture(), ".oh-story/analysis/demo.json": "{oops" });
+    const brokenReport = await checkConsistency(broken.realm, { chapter: "第4章 别名.md" });
+    expect(brokenReport.skipped.some((reason) => reason.includes("拆书 sidecar"))).toBe(true);
+    expect(brokenReport.skipped.some((reason) => reason.includes("不是合法 JSON"))).toBe(true);
+    expect(reportAt(brokenReport, "alias-ambiguity")).toBeDefined();
+
+    const stale = memoryFs({
+      ...baseFixture(),
+      ".oh-story/analysis/demo.json": sidecarFile([], { schemaVersion: 99 })
+    });
+    const staleReport = await checkConsistency(stale.realm, { chapter: "第4章 别名.md" });
+    expect(staleReport.skipped.some((reason) => reason.includes("schemaVersion"))).toBe(true);
+    expect(reportAt(staleReport, "alias-ambiguity")).toBeDefined();
+  });
+
+  it("sidecar 缺失（未拆书）时静默，不新增 skipped 说明", async () => {
+    const state = memoryFs(baseFixture());
+    const report = await checkConsistency(state.realm);
+    expect(report.skipped.some((reason) => reason.includes("拆书 sidecar"))).toBe(false);
+    expect(state.writes).toHaveLength(0);
+  });
+
+  it("sidecar 的 location 实体不进地点冲突索引（宁漏不误）", async () => {
+    const seed = {
+      "设定/角色/江晨.md": "# 江晨\n",
+      "设定/地点/文工团.md": "# 文工团\n",
+      "追踪/_tracking-state.json": tracking(),
+      "正文/第1章 起.md": "第1章 起\n\n江晨来到黑塔。",
+      ".oh-story/analysis/demo.json": sidecarFile([
+        { name: "黑塔", type: "location", aliases: [], evidence: [], evidenceText: "" }
+      ])
+    };
+    const report = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 起.md" });
+    // 黑塔只在实体展示层可见；若它混进地点索引，「江晨来到黑塔」会误报地点冲突。
+    expect(report.findings.some((finding) => finding.rule === "location-conflict")).toBe(false);
+  });
+
+  it("sidecar relations 计数并入 book.relations", async () => {
+    const without = await checkConsistency(memoryFs(baseFixture()).realm);
+    expect(without.book.relations).toBe(0);
+    const withSidecar = memoryFs({
+      ...baseFixture(),
+      ".oh-story/analysis/demo.json": sidecarFile([], {
+        relations: [{ from: "甲", to: "乙", kind: "同门", evidence: [], evidenceText: "" }]
+      })
+    });
+    const report = await checkConsistency(withSidecar.realm);
+    expect(report.book.relations).toBe(1);
+  });
+});
+
 describe("loadConsistencyIndex", () => {
-  it("只从本书 设定/ 与追踪读取，不碰拆文库 sidecar", async () => {
+  it("其他书的拆书 sidecar 不读取（跨书红线仍然有效）", async () => {
     const seed = baseFixture();
     seed[".oh-story/analysis/别的书.json"] = JSON.stringify({
       book: "别的书",

@@ -2,8 +2,11 @@
  * Deterministic writing-time consistency check.
  *
  * The check reads the author's own `设定/` documents and `追踪/_tracking-state.json`.
- * It deliberately does not treat a 拆文库 sidecar as the current book's world
- * bible: those sidecars describe other books and would produce cross-book noise.
+ * v2 evidence sources: a 拆书 sidecar (`.oh-story/analysis/<书>.json`) is read ONLY when
+ * its file name matches the current book and its `schemaVersion` matches the sidecar
+ * contract; it extends the alias-ambiguity index (never the location index), and any
+ * evidence it contributes is tagged `source: "sidecar"`. Sidecars of other books or
+ * unreadable/mismatched sidecars degrade silently and never block the v1 rules.
  */
 
 export const CONSISTENCY_ROUTES = {
@@ -30,6 +33,11 @@ export interface ConsistencyEvidence {
   /** 1-based line number. */
   readonly line: number;
   readonly text?: string;
+  /**
+   * 证据来源；缺省为作者自己的 设定/追踪/正文。`"sidecar"` 表示该证据来自拆书
+   * sidecar（`.oh-story/analysis/<书>.json`）——第三证据源，只参与别名歧义扩展。
+   */
+  readonly source?: "sidecar";
 }
 
 export interface ConsistencyFinding {

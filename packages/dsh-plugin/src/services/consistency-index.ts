@@ -1,12 +1,15 @@
 /**
  * 一致性检查的结构化索引。
  *
- * 数据源红线（务必保持）：索引只来自作者自己的
+ * 数据源（务必保持边界）：
  *   1. `设定/` 下的 Markdown（经 analysis.parseBookTree 复用实体/关系/时间线解析能力）；
- *   2. `追踪/_tracking-state.json`（权威角色状态、地点、时间线与揭示顺序）。
- *
- * 拆文库 sidecar（`.oh-story/analysis/*.json`）描述的是**其他参考书**，不是本书的世界圣经；
- * 把它当作本书设定来检查会产生跨书误报。v1 不允许把 sidecar 接进这里。
+ *   2. `追踪/_tracking-state.json`（权威角色状态、地点、时间线与揭示顺序）；
+ *   3. v2 新增：本书同名拆书 sidecar（`.oh-story/analysis/<书名>.json`）——只在文件可读、
+ *      `schemaVersion` 匹配 STATE_SCHEMA_VERSION 时启用，用其实体 aliases 扩展别名歧义
+ *      索引；缺失/损坏/schema 过期一律静默降级（只记 skipped，不新增报错、不阻塞规则 1/2）。
+ *      其他书的 sidecar（文件名不匹配）绝不读取——v1 的跨书误报教训仍然有效。
+ *      sidecar 的 location 实体不进入地点索引（地点冲突规则强依赖 追踪/语境抑制，
+ *      sidecar 的类型判定是启发式的，宁可漏报不误报）。
  *
  * 解析器是确定性启发式：单文件读取失败只跳过并记录原因，不中断整轮检查；
  * 没有 `设定/`、没有追踪或追踪损坏都返回空索引 + skipped 说明，绝不 500。
@@ -19,6 +22,7 @@ import {
   CONSISTENCY_MAX_SETTING_FILES,
   type ConsistencyEvidence
 } from "./consistency-contract.js";
+import { readAnalysisSidecar, type AnalysisSidecarSource } from "./consistency-sidecar.js";
 import {
   discoverBookDirectories,
   WorkspaceHttpError,
@@ -129,9 +133,12 @@ interface EntityDraft {
   type: EntityType;
   evidence: ConsistencyEvidence[];
   aliases: { alias: string; evidence: ConsistencyEvidence }[];
+  /** true=实体只来自拆书 sidecar（设定文档没认领）；地点索引据此排除 sidecar 实体。 */
+  fromSidecar: boolean;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+// 以下小工具导出给 consistency-sidecar.ts 复用（同一命名守卫与坐标约定，勿各自复制）。
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -139,7 +146,7 @@ function finiteInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isInteger(value) ? value : null;
 }
 
-function basenameOf(path: string): string {
+export function basenameOf(path: string): string {
   const parts = path.split(/[\\/]+/u).filter((part) => part !== "");
   return parts.at(-1) ?? "";
 }
@@ -281,21 +288,34 @@ async function collectNestedChapterFiles(
   }
 }
 
+/** 根级 `正文/` 的章节布局：直接章节与一层嵌套书目录分开报，供多书归一判定使用。 */
+interface ChapterLayoutProbe {
+  /** `正文/` 直接含 `第N章*.md` 文件（根级布局的强信号）。 */
+  readonly hasRootChapters: boolean;
+  /** `正文/` 下一层有章节文件的子目录名（`正文/<书名|卷>/第N章.md` 布局）。 */
+  readonly nestedChapterBookNames: readonly string[];
+}
+
 /** 根级 `正文/` 是否有直接或一层嵌套的章节文件；空目录不算。 */
-async function storyDirectoryHasChapters(realm: WorkspaceRealm): Promise<boolean> {
+async function probeChapterLayout(realm: WorkspaceRealm): Promise<ChapterLayoutProbe> {
   const entries = await listEntries(realm, CONSISTENCY_CHAPTER_DIRECTORY);
-  if (entries === undefined) return false;
+  if (entries === undefined) return { hasRootChapters: false, nestedChapterBookNames: [] };
+  let hasRootChapters = false;
+  const nested: string[] = [];
   let probed = 0;
   for (const entry of entries) {
-    if (chapterFromEntry(realm, CONSISTENCY_CHAPTER_DIRECTORY, entry) !== undefined) return true;
+    if (chapterFromEntry(realm, CONSISTENCY_CHAPTER_DIRECTORY, entry) !== undefined) {
+      hasRootChapters = true;
+      continue;
+    }
     if (entry.type !== "directory" || entry.name.startsWith(".")) continue;
-    if (probed >= NESTED_BOOK_DIRECTORY_LIMIT) return false;
+    if (probed >= NESTED_BOOK_DIRECTORY_LIMIT) break;
     probed += 1;
     if (!realm.fs.contains(realm.root, entry.target)) continue;
     const children = await listEntries(realm, `${CONSISTENCY_CHAPTER_DIRECTORY}/${entry.name}`);
-    if (children?.some((child) => chapterFromEntry(realm, "", child) !== undefined)) return true;
+    if (children?.some((child) => chapterFromEntry(realm, "", child) !== undefined)) nested.push(entry.name);
   }
-  return false;
+  return { hasRootChapters, nestedChapterBookNames: nested };
 }
 
 /** `.active-book` 优先；没有时只在候选唯一的情况下选中，多书一律显式报错。 */
@@ -320,13 +340,22 @@ export async function detectConsistencyBook(realm: WorkspaceRealm): Promise<Cons
     return { root: raw, candidates: [raw], activeBookState: "valid" };
   }
 
+  const bookDirectories: string[] = await discoverBookDirectories(realm).catch(() => []);
+  const layout = await probeChapterLayout(realm);
+  /*
+   * 混排归一规则：`正文/<书名>/` 嵌套章节目录若与一级书目录同名，其章节归属那本书
+   * （同名归一），不再把工作区根拉成另一本书的候选——否则“嵌套 正文/<书>/ 与 <书>/正文/
+   * 混排”会误报多书 409。嵌套目录名没有对应书目录时保持 v1 行为（单书嵌套布局，根即书）。
+   */
+  const nestedOwned = layout.nestedChapterBookNames.some((name) => bookDirectories.includes(name));
   const candidates = new Set<string>();
-  for (const name of await discoverBookDirectories(realm).catch(() => [])) candidates.add(name);
-  // 工作区根只有在确实是“根级书”（根级 设定/追踪，或 正文/ 里真的有章节）时才算候选；
-  // 空 正文/ 目录不能被当成一本书与真实书目录并列，否则会误报多书 409。
+  for (const name of bookDirectories) candidates.add(name);
+  // 工作区根只有在确实是“根级书”（根级 设定/追踪，或 正文/ 直接有章节，或存在不归属
+  // 任何书目录的嵌套章节）时才算候选；空 正文/ 目录不能被当成一本书与真实书目录并列。
   if (await isDirectory(realm, CONSISTENCY_SETTING_DIRECTORY)
     || await isDirectory(realm, "追踪")
-    || await storyDirectoryHasChapters(realm)) {
+    || layout.hasRootChapters
+    || (layout.nestedChapterBookNames.length > 0 && !nestedOwned)) {
     candidates.add("");
   }
   const sorted = [...candidates].sort(compareText);
@@ -397,7 +426,7 @@ async function collectSettingDocs(
   return docs;
 }
 
-function validEntityName(name: string): boolean {
+export function validEntityName(name: string): boolean {
   if (name.length === 0 || name.length > MAX_ENTITY_NAME_LENGTH) return false;
   if (NAME_PUNCT.test(name) || SECTION_TITLE.test(name)) return false;
   // 角色总览/人物列表这类分组文档标题不是实体名。
@@ -407,7 +436,7 @@ function validEntityName(name: string): boolean {
 }
 
 /** 单字别名（“晨”“爷”）在中文里几乎无法可靠消歧，v1 直接忽略。 */
-function validAlias(alias: string): boolean {
+export function validAlias(alias: string): boolean {
   if (alias.length < 2 || alias.length > MAX_ALIAS_LENGTH) return false;
   return !NAME_PUNCT.test(alias);
 }
@@ -420,7 +449,7 @@ function stripParenthetical(text: string): string {
   return text.replace(/[（(][^）)]*[）)]\s*$/u, "").trim();
 }
 
-function stripInlineMarkdown(text: string): string {
+export function stripInlineMarkdown(text: string): string {
   return text
     .replace(/`([^`]*)`/gu, "$1")
     .replace(/\*\*([^*]*)\*\*/gu, "$1")
@@ -466,7 +495,8 @@ function aliasSectionLines(content: string): { text: string; line: number }[] {
 function buildEntityDrafts(
   root: string,
   docs: readonly BookDocInput[],
-  sidecar: BookSidecar
+  sidecar: BookSidecar,
+  external: AnalysisSidecarSource | null
 ): EntityDraft[] {
   const drafts = new Map<string, EntityDraft>();
   const upsert = (name: string, type: EntityType): EntityDraft => {
@@ -476,7 +506,7 @@ function buildEntityDrafts(
       if (type === "location" && existing.type !== "location") existing.type = "location";
       return existing;
     }
-    const draft: EntityDraft = { name, type, evidence: [], aliases: [] };
+    const draft: EntityDraft = { name, type, evidence: [], aliases: [], fromSidecar: false };
     drafts.set(name, draft);
     return draft;
   };
@@ -510,6 +540,24 @@ function buildEntityDrafts(
     for (const alias of aliasSectionLines(doc.content)) {
       if (alias.text === name) continue;
       draft.aliases.push({ alias: alias.text, evidence: { path: relative, line: alias.line } });
+    }
+  }
+
+  // v2 第三证据源：本书 sidecar 实体（设定文档优先，同名时只补别名，fromSidecar 不翻 true）。
+  if (external !== null) {
+    for (const entity of external.entities) {
+      const existing = drafts.get(entity.name);
+      if (existing !== undefined) {
+        existing.aliases.push(...entity.aliases);
+        continue;
+      }
+      drafts.set(entity.name, {
+        name: entity.name,
+        type: entity.type,
+        evidence: [...entity.evidence],
+        aliases: [...entity.aliases],
+        fromSidecar: true
+      });
     }
   }
   return [...drafts.values()];
@@ -696,13 +744,16 @@ export async function loadConsistencyIndex(
       scenes: []
     };
   }
-  const drafts = buildEntityDrafts(root, docs, sidecar);
+  // v2 第三证据源：本书同名拆书 sidecar（缺失/损坏静默降级，见 readAnalysisSidecar）。
+  const sidecarSource = await readAnalysisSidecar(realm, root, maxBytes, skipped);
+  const drafts = buildEntityDrafts(root, docs, sidecar, sidecarSource);
   const entities = drafts
     .map((draft) => ({ name: draft.name, type: draft.type }))
     .sort((left, right) => compareText(left.name, right.name));
   const aliases = buildAliasIndex(drafts);
   const locations = drafts
-    .filter((draft) => draft.type === "location")
+    // sidecar 的 location 实体不进地点冲突索引：类型判定是启发式的，宁可漏报（见头注释）。
+    .filter((draft) => draft.type === "location" && !draft.fromSidecar)
     .map((draft) => ({ name: draft.name, evidence: draft.evidence }))
     .sort((left, right) => compareText(left.name, right.name));
   if (locations.length === 0) {
@@ -718,7 +769,7 @@ export async function loadConsistencyIndex(
     entities,
     aliases,
     locations,
-    relationCount: sidecar.relations.length,
+    relationCount: sidecar.relations.length + (sidecarSource?.relationCount ?? 0),
     tracking,
     skipped
   };
