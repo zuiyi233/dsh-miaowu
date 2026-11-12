@@ -1,16 +1,21 @@
 #!/usr/bin/env node
-/* global Buffer, process */
+/* global AbortSignal, Buffer, URL, process */
 
 // Synthetic performance/scale benchmark for the raw filesystem and JSON
-// primitives the plugin uses. It is not a release gate and it does not load or
-// exercise the packaged plugin UI. See docs/PERFORMANCE.md.
+// primitives the plugin uses, plus the rule-based 拆书 parser (via a tsx
+// subprocess helper; see perf-analysis-helper.ts). It is not a release gate and
+// it does not load or exercise the packaged plugin UI. See docs/PERFORMANCE.md.
 
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+
+import { ANALYSIS_BOOK_COUNT, ANALYSIS_DOCS_PER_BOOK, generateAnalysisCorpus } from "./perf-analysis-corpus.mjs";
 
 const SCHEMA_VERSION = 1;
 const MARKER_NAME = ".perf-scale.json";
@@ -45,7 +50,8 @@ export const BUDGETS = [
   { id: "walk-support-10k", label: "recursive walk of 10k support files", budgetMs: 2000 },
   { id: "chapters-1000", label: "enumerate 1000 chapter files with stat", budgetMs: 500 },
   { id: "read-hash-1m", label: "read 1M CJK chars and sha256", budgetMs: 500 },
-  { id: "backup-collect", label: "backup-like walk+read of the creative tree", budgetMs: 30000 }
+  { id: "backup-collect", label: "backup-like walk+read of the creative tree", budgetMs: 30000 },
+  { id: "analysis-parse-10x100", label: "analysis parse of 10 books × 100 docs (real parseBookTree)", budgetMs: 2000 }
 ];
 
 const CAVEATS = [
@@ -54,7 +60,9 @@ const CAVEATS = [
   "Budgets are raw-primitive ceilings, not the roadmap UI SLOs (search, tree refresh, backup, bundle).",
   "The synthetic creative corpus is far smaller than 100 MB, so the backup budget is not the 30 s / 100 MB target.",
   "The 400 KB browser bundle budget is enforced by pnpm build, not by this script.",
-  "The backup-like collection reads every text file and does not apply the backup service's 2000-file cap."
+  "The backup-like collection reads every text file and does not apply the backup service's 2000-file cap.",
+  "The analysis scenario runs the real rule-based parser (parseBookTree) in a tsx subprocess: its ms covers collect+extract, wallMs adds subprocess startup, and the sidecar write is only counted (serializeMs), not performed.",
+  "The 拆书 corpus is a fixed 10 books × 100 docs regardless of --scale."
 ];
 
 export const usage = `Usage: node scripts/perf-scale.mjs [options]
@@ -71,16 +79,20 @@ Options:
   --assert              Exit 1 when a measurement exceeds its raw-primitive budget.
   --json                Print one JSON report to stdout.
   --scale <full|small>  Corpus preset. small (20 chapters / 200 files) is for
-                        wiring tests only; the budgets do not scale down.
+                        wiring tests only; the budgets do not scale down. The
+                        拆书 corpus is fixed at 10 books × 100 docs for both
+                        scales.
   --help, -h            Show this help and exit 0.
 
 Measured: recursive walk of 10k support files, 1000-chapter enumeration + stat,
 read 1M CJK chars, sha256 of those chars, a combined read+hash pass, JSON
-parse+stringify of the 200-run state, and a backup-like walk+read of the
-creative tree.
+parse+stringify of the 200-run state, a backup-like walk+read of the creative
+tree, and the 拆书 parse: 10 books × 100 docs run through the real parseBookTree
+pipeline in a tsx subprocess (scripts/perf-analysis-helper.ts).
 
 Budgets (raw primitives only): walk 10k files < 2000 ms; enumerate 1000 chapters
-< 500 ms; read+hash 1M chars < 500 ms; backup-like collection < 30000 ms.
+< 500 ms; read+hash 1M chars < 500 ms; backup-like collection < 30000 ms;
+analysis parse of the 10-book 拆书 corpus < 2000 ms.
 The 400 KB browser bundle budget is enforced by pnpm build, not here.
 
 Exit codes: 0 pass or no --assert, 1 budget exceeded, 2 usage or setup error.
@@ -127,7 +139,10 @@ export function expectedCorpus(scale) {
     creativeFiles: chapters + supportFiles,
     shelfEntries: scale.shelfEntries,
     foreshadows: scale.foreshadows,
-    runs: scale.runs
+    runs: scale.runs,
+    // 拆书语料固定规模,与 --scale 无关;2s 预算按固定语料校准。
+    analysisBooks: ANALYSIS_BOOK_COUNT,
+    analysisFiles: ANALYSIS_BOOK_COUNT * ANALYSIS_DOCS_PER_BOOK
   };
 }
 
@@ -318,6 +333,9 @@ export async function generateWorkspace(root, scaleName = "full") {
     });
   }
 
+  // 拆书语料(拆文库/)与创作树(正文/大纲/…)互不相交,不影响既有场景的文件计数。
+  await generateAnalysisCorpus(root);
+
   const stateDir = path.join(root, ".oh-story");
   const tasksDir = path.join(stateDir, "tasks");
   await mkdir(tasksDir, { recursive: true });
@@ -442,6 +460,84 @@ async function collectTextFiles(root, relativeDir, out) {
       out.push({ relativePath, absolutePath: path.join(root, relativePath) });
     }
   }
+}
+
+const ANALYSIS_HELPER_TIMEOUT_MS = 60_000;
+const ANALYSIS_MEASUREMENT_ID = "analysis-parse-10x100";
+const ANALYSIS_RECORD_KINDS = ["entities", "relations", "timeline", "foreshadows", "scenes"];
+
+function requireHelperCount(source, key) {
+  const value = source?.[key];
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new PerfScaleError(`analysis helper report is missing a usable count at ${key}: ${String(value)}`);
+  }
+  return value;
+}
+
+function requireHelperMs(source, key) {
+  const value = source?.[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new PerfScaleError(`analysis helper report is missing a usable number at ${key}: ${String(value)}`);
+  }
+  return value;
+}
+
+function validateHelperReport(report) {
+  if (report?.tool !== "perf-analysis-helper" || report?.schemaVersion !== 1) {
+    throw new PerfScaleError(`analysis helper report is not perf-analysis-helper schema 1`);
+  }
+  for (const key of ["books", "files", "failures"]) requireHelperCount(report.totals, key);
+  for (const key of ["collectMs", "extractMs", "parseMs", "serializeMs"]) requireHelperMs(report.totals, key);
+  for (const kind of ANALYSIS_RECORD_KINDS) requireHelperCount(report.totals.records, kind);
+  requireHelperCount(report.totals.records, "total");
+  return report;
+}
+
+/**
+ * 以 tsx 子进程运行拆书解析助手(perf-analysis-helper.ts):主脚本是 .mjs,无法直接
+ * import 仓库 TS,助手在子进程里跑真实 parseBookTree 并向 stdout 输出一份 JSON 统计。
+ * 失败(启动失败/非零退出/超时/非 JSON 输出)一律显式抛错,不做静默降级。
+ */
+async function runAnalysisHelper(root) {
+  const require = createRequire(import.meta.url);
+  let tsxCli;
+  try {
+    tsxCli = require.resolve("tsx/cli");
+  } catch (error) {
+    throw new PerfScaleError(`cannot resolve tsx/cli (needed to run the analysis helper): ${message(error)}`);
+  }
+  const helperPath = fileURLToPath(new URL("./perf-analysis-helper.ts", import.meta.url));
+  const child = spawn(process.execPath, [tsxCli, helperPath, "--root", root, "--json"], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    signal: AbortSignal.timeout(ANALYSIS_HELPER_TIMEOUT_MS)
+  });
+  const stdout = [];
+  const stderr = [];
+  child.stdout.on("data", (chunk) => stdout.push(chunk));
+  child.stderr.on("data", (chunk) => stderr.push(chunk));
+  const exited = await new Promise((resolve) => {
+    child.on("error", (error) => resolve({ error }));
+    child.on("close", (exitCode, killSignal) => resolve({ exitCode, killSignal }));
+  });
+  const output = Buffer.concat(stdout).toString("utf8");
+  const errors = Buffer.concat(stderr).toString("utf8").trim();
+  if (exited.error !== undefined) {
+    throw new PerfScaleError(`analysis helper failed to start: ${message(exited.error)}`);
+  }
+  if (exited.exitCode !== 0) {
+    const why = exited.exitCode === null && exited.killSignal !== null
+      ? `terminated by ${exited.killSignal} (timeout ${ANALYSIS_HELPER_TIMEOUT_MS} ms)`
+      : `exit code ${String(exited.exitCode)}`;
+    throw new PerfScaleError(`analysis helper failed (${why}): ${errors.slice(-400) || "no stderr"}`);
+  }
+  let report;
+  try {
+    report = JSON.parse(output);
+  } catch (error) {
+    throw new PerfScaleError(`analysis helper did not print one JSON report: ${message(error)}; stdout head: ${output.slice(0, 200)}`);
+  }
+  return validateHelperReport(report);
 }
 
 export async function measureWorkspace(root, corpus) {
@@ -572,6 +668,48 @@ export async function measureWorkspace(root, corpus) {
   }
   measurements.push(measurement("backup-collect", "backup-like walk+read of the creative tree", backup, backup.value));
 
+  // 拆书解析:子进程跑真实 parseBookTree;measurement.ms = helper 汇总的 collect+extract
+  // 耗时(与 2s 预算口径一致),wallMs 另计子进程启动开销,记录数做下限校验防"空转计时"。
+  const analysisWall = await time(async () => runAnalysisHelper(root));
+  const helperTotals = analysisWall.value.totals;
+  if (helperTotals.books !== corpus.analysisBooks || helperTotals.files !== corpus.analysisFiles) {
+    throw new PerfScaleError(
+      `corpus incomplete: analysis helper parsed ${helperTotals.books} books / ${helperTotals.files} files, expected ${corpus.analysisBooks} / ${corpus.analysisFiles}`
+    );
+  }
+  if (helperTotals.failures !== 0) {
+    throw new PerfScaleError(`analysis corpus unreadable: ${helperTotals.failures} file(s) reported as failures`);
+  }
+  for (const kind of ANALYSIS_RECORD_KINDS) {
+    if (helperTotals.records[kind] < corpus.analysisBooks) {
+      throw new PerfScaleError(
+        `analysis records implausibly low: ${kind}=${helperTotals.records[kind]}, floor ${corpus.analysisBooks} (parser rules stopped matching the synthetic corpus)`
+      );
+    }
+  }
+  measurements.push(
+    measurement(
+      ANALYSIS_MEASUREMENT_ID,
+      "analysis parse of the 10-book 拆书 corpus (real parseBookTree via tsx helper)",
+      { ms: helperTotals.parseMs, value: helperTotals },
+      {
+        books: helperTotals.books,
+        files: helperTotals.files,
+        failures: helperTotals.failures,
+        collectMs: helperTotals.collectMs,
+        extractMs: helperTotals.extractMs,
+        serializeMs: helperTotals.serializeMs,
+        wallMs: analysisWall.ms,
+        entities: helperTotals.records.entities,
+        relations: helperTotals.records.relations,
+        timeline: helperTotals.records.timeline,
+        foreshadows: helperTotals.records.foreshadows,
+        scenes: helperTotals.records.scenes,
+        totalRecords: helperTotals.records.total
+      }
+    )
+  );
+
   return measurements;
 }
 
@@ -682,7 +820,7 @@ export function formatHuman(report) {
   const lines = [
     `perf-scale: ${report.root}`,
     `scale=${report.scale} reused=${report.reused} runtime=node ${report.runtime.node} ${report.runtime.platform}-${report.runtime.arch}`,
-    `corpus: ${corpus.chapters} chapters (${corpus.chapterCjkChars} CJK chars), ${corpus.supportFiles} support files, shelf=${corpus.shelfEntries}, foreshadows=${corpus.foreshadows}, runs=${corpus.runs}`,
+    `corpus: ${corpus.chapters} chapters (${corpus.chapterCjkChars} CJK chars), ${corpus.supportFiles} support files, 拆书 ${corpus.analysisBooks} books / ${corpus.analysisFiles} docs, shelf=${corpus.shelfEntries}, foreshadows=${corpus.foreshadows}, runs=${corpus.runs}`,
     ""
   ];
   for (const item of report.measurements) {

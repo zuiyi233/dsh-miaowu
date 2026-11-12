@@ -191,3 +191,87 @@ test("temporary workspaces are removed unless --keep is passed", async (t) => {
   assert.equal(existsSync(keptReport.root), true);
   assert.equal(existsSync(path.join(keptReport.root, "正文")), true);
 });
+
+test("拆书语料:10 书 × 100 文档,五类节均有可抽取锚点且不影响既有计数", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "dsh-perf-analysis-gen-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  const corpus = await generateWorkspace(root, "small");
+  assert.equal(corpus.analysisBooks, 10);
+  assert.equal(corpus.analysisFiles, 1000);
+
+  const books = (await readdir(path.join(root, "拆文库"))).sort();
+  assert.equal(books.length, 10);
+  assert.equal(books[0], "合成书-01");
+  assert.equal(books[9], "合成书-10");
+  const docPlan = [["角色档案", 30], ["关系", 25], ["时间线", 20], ["伏笔", 15], ["剧情梗概", 10]];
+  for (const book of books) {
+    const docs = await readdir(path.join(root, "拆文库", book));
+    assert.equal(docs.filter((name) => name.endsWith(".md")).length, 100, `${book} md count`);
+    for (const [prefix, count] of docPlan) {
+      assert.equal(docs.filter((name) => name.startsWith(prefix) && name.endsWith(".md")).length, count, `${book}/${prefix}`);
+    }
+  }
+
+  // 每类文档的抽取锚点与 analysis-extract.ts 的规则一一对应(实体标题/别名/加粗、
+  // 关系三式、时间线括号式、伏笔状态标记、场景二级标题)。
+  const sample = (book, kind) => readFile(path.join(root, "拆文库", book, `${kind}-01.md`), "utf8");
+  const character = await sample("合成书-01", "角色档案");
+  assert.match(character, /^## 角色档案$/mu);
+  assert.match(character, /^### \S{2,16}（\S{1,12}）$/mu);
+  assert.match(character, /^- 别名：\S{1,12}、\S{1,12}$/mu);
+  assert.match(character, /^- \*\*\S{2,16}\*\*/mu);
+  const relation = await sample("合成书-01", "关系");
+  assert.match(relation, /^## 关系网$/mu);
+  assert.match(relation, /^- \S{2,16} — \S{2,16}（\S{1,20}）$/mu);
+  assert.match(relation, /^- \S{2,16} 与 \S{2,16} 是 \S{1,20}$/mu);
+  assert.match(relation, /^- \S{2,16} 是 \S{2,16} 的 \S{1,20}$/mu);
+  const timeline = await sample("合成书-01", "时间线");
+  assert.match(timeline, /^## 时间线$/mu);
+  assert.match(timeline, /^- .+（时间：第\S{1,3}年）$/mu);
+  const foreshadow = await sample("合成书-01", "伏笔");
+  assert.match(foreshadow, /^## 伏笔清单$/mu);
+  assert.match(foreshadow, /^### \S{1,60}（(?:已揭晓|已回收|待回收|未回收)）$/mu);
+  assert.match(foreshadow, /^- \S+(?:已回收|待回收|未回收)$/mu);
+  const scene = await sample("合成书-01", "剧情梗概");
+  assert.match(scene, /^## 第\S幕 \S{1,60}$/mu);
+});
+
+test("拆书解析基准:真实 parseBookTree 子进程测量,记录数达标且耗时低于宽松上限", async (t) => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "dsh-perf-analysis-cli-"));
+  t.after(() => rm(parent, { recursive: true, force: true }));
+  const root = path.join(parent, "workspace");
+
+  const run = runCli(["--root", root, "--scale", "small", "--json"]);
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.corpus.analysisBooks, 10);
+  assert.equal(report.corpus.analysisFiles, 1000);
+  const measured = report.measurements.find((item) => item.id === "analysis-parse-10x100");
+  assert.ok(measured !== undefined, "missing analysis-parse-10x100 measurement");
+  assert.equal(measured.iterations, 1);
+  assert.equal(measured.details.books, report.corpus.analysisBooks);
+  assert.equal(measured.details.files, report.corpus.analysisFiles);
+  assert.equal(measured.details.failures, 0);
+  for (const kind of ["entities", "relations", "timeline", "foreshadows", "scenes"]) {
+    assert.ok(measured.details[kind] >= report.corpus.analysisBooks, `records.${kind} below floor`);
+  }
+  assert.ok(measured.details.totalRecords >= report.corpus.analysisBooks * 5);
+  // 宽松防抖上限:预算口径 2s(parseMs),断言放宽到 5s;wallMs 含 tsx 子进程启动。
+  assert.ok(measured.ms <= 5000, `analysis parse took ${measured.ms} ms (>5000)`);
+  assert.ok(measured.details.wallMs <= 5000, `analysis helper wall took ${measured.details.wallMs} ms (>5000)`);
+  const budget = report.budgets.find((row) => row.id === "analysis-parse-10x100");
+  assert.ok(budget !== undefined, "missing analysis-parse-10x100 budget row");
+  assert.equal(budget.budgetMs, 2000);
+  assert.equal(budget.measuredMs, measured.ms);
+
+  const again = runCli(["--root", root, "--scale", "small", "--json"]);
+  assert.equal(again.status, 0, again.stderr);
+  const reused = JSON.parse(again.stdout);
+  assert.equal(reused.reused, true);
+  const againMeasured = reused.measurements.find((item) => item.id === "analysis-parse-10x100");
+  assert.ok(againMeasured !== undefined, "analysis measurement missing on reused root");
+  assert.equal(againMeasured.details.books, 10);
+  assert.equal(againMeasured.details.files, 1000);
+  assert.equal(againMeasured.details.failures, 0);
+});
