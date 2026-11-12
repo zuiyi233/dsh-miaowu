@@ -13,6 +13,7 @@ import {
   runChapterJob,
   type AudiobookJobRuntime,
 } from "../src/services/audiobook-jobs.js";
+import { audiobookResumeIdle } from "../src/services/audiobook-lease.js";
 import { durationQcWarning } from "../src/services/audiobook-duration.js";
 import { loadAudiobookProject } from "../src/services/audiobook-project.js";
 import { OpenAiCompatibleTtsClient, type TtsClient } from "../src/services/audiobook-tts.js";
@@ -262,8 +263,9 @@ describe("重启后显式恢复", () => {
     const stale = (await loadAudiobookJob(realm, "stale")).job;
     expect(stale.status).toBe("paused");
     expect(stale.recoveryReason).toContain("进程重启");
-    expect(report.resumed.map((item) => item.jobId)).toEqual(["auto-1", "auto-2"]);
-    expect(report.resumed.every((item) => item.status === "completed")).toBe(true);
+    // 恢复只登记后台续跑：请求返回时刚排队，批次跑完才算数。
+    expect(report.queued.map((item) => item.jobId)).toEqual(["auto-1", "auto-2"]);
+    await audiobookResumeIdle(realm);
     expect(bodies).toEqual([book.texts[chapterAt(book, 0)] ?? "", book.texts[chapterAt(book, 1)] ?? ""]);
     expect((await loadAudiobookJob(realm, "auto-1")).job.status).toBe("completed");
     expect((await loadAudiobookJob(realm, "auto-2")).job.status).toBe("completed");
@@ -273,7 +275,8 @@ describe("重启后显式恢复", () => {
     const second = await recoverAudiobookJobs(realm, runtime);
 
     expect(second.paused).toEqual([]);
-    expect(second.resumed).toEqual([]);
+    expect(second.queued).toEqual([]);
+    await audiobookResumeIdle(realm);
     expect(bodies).toHaveLength(2);
     expect(await listAudiobookJobs(realm)).toHaveLength(3);
     expect((await readAudiobookAudit(realm, 100)).summary.records).toBe(auditAfterFirst.summary.records);
@@ -288,9 +291,10 @@ describe("重启后显式恢复", () => {
 
     const report = await recoverAudiobookJobs(realm, runtimeFor());
 
-    expect(report.resumed).toEqual([]);
+    expect(report.queued).toEqual([]);
     expect(report.skipped).toEqual([{ jobId: "manual", chapter: chapterAt(book, 0), reason: "manual" }]);
     expect((await loadAudiobookJob(realm, "manual")).job.status).toBe("paused");
+    await audiobookResumeIdle(realm);
   });
 
   it("30 秒内更新过的残留 running 只记 recent，不误暂停另一个进程的任务", async () => {
@@ -308,6 +312,7 @@ describe("重启后显式恢复", () => {
     expect(report.paused).toEqual([]);
     expect(report.skipped).toEqual([{ jobId: "fresh", chapter: chapterAt(book, 0), reason: "recent" }]);
     expect((await loadAudiobookJob(realm, "fresh")).job.status).toBe("running");
+    await audiobookResumeIdle(realm);
   });
 
   it("暂停后正文被改：recover 不合成，skipped 标记 stale-source", async () => {
@@ -326,10 +331,11 @@ describe("重启后显式恢复", () => {
     const report = await recoverAudiobookJobs(realm, runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl })));
 
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(report.resumed).toEqual([]);
+    expect(report.queued).toEqual([]);
     expect(report.skipped).toEqual([{ jobId: "stale-source", chapter: chapterAt(book, 0), reason: "stale-source" }]);
     // 暂停任务被门禁挡住时保持 paused（可修复正文后重试），不会被改判 failed。
     expect((await loadAudiobookJob(realm, "stale-source")).job.status).toBe("paused");
+    await audiobookResumeIdle(realm);
   });
 
   it("超过单章字符上限：recover 不合成，skipped 标记 over-limit", async () => {
@@ -350,6 +356,7 @@ describe("重启后显式恢复", () => {
 
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(report.skipped).toEqual([{ jobId: "over", chapter: chapterAt(book, 0), reason: "over-limit" }]);
+    await audiobookResumeIdle(realm);
   });
 
   it("快照后任务版本变化：recover 标记 changed，不重复合成", async () => {
@@ -394,8 +401,9 @@ describe("重启后显式恢复", () => {
     const report = await recoverAudiobookJobs(state.realm, runtimeFor(new OpenAiCompatibleTtsClient({ fetchImpl })));
 
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(report.resumed).toEqual([]);
+    expect(report.queued).toEqual([]);
     expect(report.skipped).toEqual([{ jobId: "paused-1", chapter: chapterAt(book, 0), reason: "changed" }]);
+    await audiobookResumeIdle(state.realm);
   });
 
   it("path 作用域只扫描并续跑该项目；不存在的项目 404", async () => {
@@ -442,7 +450,8 @@ describe("重启后显式恢复", () => {
 
     const scoped = await recoverAudiobookJobs(realm, runtime, { path: PROJECT_PATH });
     expect(scoped.scanned).toBe(1);
-    expect(scoped.resumed.map((item) => item.jobId)).toEqual(["main"]);
+    expect(scoped.queued.map((item) => item.jobId)).toEqual(["main"]);
+    await audiobookResumeIdle(realm);
     expect((await loadAudiobookJob(realm, "other")).job.status).toBe("paused");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
@@ -469,8 +478,9 @@ describe("重启后显式恢复", () => {
     })), { autoResumeOnly: true });
 
     expect(report.scanned).toBe(2);
-    expect(report.resumed.map((item) => item.jobId)).toEqual(["paused-2"]);
+    expect(report.queued.map((item) => item.jobId)).toEqual(["paused-2"]);
     expect(report.skipped).toEqual([{ jobId: "queued-1", chapter: chapterAt(book, 0), reason: "queued" }]);
+    await audiobookResumeIdle(realm);
     expect((await loadAudiobookJob(realm, "queued-1")).job.status).toBe("queued");
     expect((await loadAudiobookJob(realm, "paused-2")).job.status).toBe("completed");
   });

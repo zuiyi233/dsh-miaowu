@@ -16,6 +16,8 @@ export const AUDIOBOOK_TEMP_ROOT = ".oh-story/audiobook/tmp";
 export const AUDIOBOOK_WAVEFORM_ROOT = ".oh-story/audiobook/waveforms";
 /** 请求审计（JSONL）：只记计数、模型/音色与成本，不记正文与密钥。 */
 export const AUDIOBOOK_AUDIT_FILE = ".oh-story/audiobook/audit.jsonl";
+/** 批量执行租约：CAS 防止两个进程同时对同一工作区做批量/恢复执行。 */
+export const AUDIOBOOK_LEASE_FILE = ".oh-story/audiobook/lease.json";
 export const AUDIOBOOK_ROUTES = {
   overview: "/oh-story/audiobook",
   project: "/oh-story/audiobook/project",
@@ -210,9 +212,21 @@ export interface AudiobookBatchCreateResult {
 export interface AudiobookRecoveryReport {
   readonly scanned: number;
   readonly paused: readonly { readonly jobId: string; readonly chapter: string }[];
-  readonly resumed: readonly { readonly jobId: string; readonly chapter: string; readonly status: AudiobookJobStatus }[];
+  /** 已登记后台续跑的任务：请求返回时刚排队，执行结果从任务列表与审计观察。 */
+  readonly queued: readonly { readonly jobId: string; readonly chapter: string }[];
   readonly skipped: readonly { readonly jobId: string; readonly chapter: string; readonly reason: string }[];
   readonly errors: readonly { readonly jobId: string; readonly chapter: string; readonly message: string }[];
+}
+
+/**
+ * 批量执行租约文档：`holder` 非 null 表示被持有（`expiresAt` 为过期时间戳），
+ * null 表示已释放标记——DSH fs 没有删除 API，释放只写空标记、下次获取覆盖。
+ */
+export interface AudiobookLease {
+  readonly schemaVersion: typeof AUDIOBOOK_SCHEMA_VERSION;
+  readonly holder: string | null;
+  readonly acquiredAt: number | null;
+  readonly expiresAt: number | null;
 }
 
 export type AudiobookAuditEvent = "created" | "completed" | "failed" | "paused" | "recovered";
@@ -241,6 +255,8 @@ export interface AudiobookAuditSummary {
   readonly estimatedCost: number;
   readonly lastAt: number | null;
   readonly events: Readonly<Record<AudiobookAuditEvent, number>>;
+  /** 进程内累计的审计追加失败次数：宿主重启清零，跨进程不共享。 */
+  readonly appendFailures: number;
 }
 
 export interface AudiobookAuditView {
@@ -248,7 +264,13 @@ export interface AudiobookAuditView {
   readonly summary: AudiobookAuditSummary;
 }
 
-export type AudiobookGcKind = "cache-without-meta" | "empty-audio" | "stale-tmp" | "stale-job";
+export type AudiobookGcKind =
+  | "cache-without-meta"
+  | "empty-audio"
+  | "stale-tmp"
+  | "stale-job"
+  | "orphan-waveform"
+  | "orphan-duration";
 
 /** 孤儿治理候选：`path` 是工作区相对路径，绝不含绝对路径。 */
 export interface AudiobookGcCandidate {

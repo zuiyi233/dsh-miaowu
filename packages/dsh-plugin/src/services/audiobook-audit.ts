@@ -17,7 +17,9 @@ import {
  *
  * 追加在同一宿主进程内用模块级队列串行，读取到的最新版本做 CAS 写回，避免
  * 多个任务同时追加时互相覆盖；跨进程并发仍按 CAS 冲突失败，由调用方决定是否
- * 降级（任务本身不因审计写失败而回滚）。
+ * 降级（任务本身不因审计写失败而回滚）。追加失败保持 best-effort，但在进程内
+ * 累计失败次数（`appendFailures`），随 `GET /oh-story/audiobook/audit` 的汇总
+ * 一起返回——写不进审计不能静默到无法观测。
  */
 
 const AUDIT_MAX_BYTES = 2 * 1_024 * 1_024;
@@ -121,15 +123,29 @@ async function readAuditLines(realm: WorkspaceRealm): Promise<{ readonly records
 }
 
 let appendQueue: Promise<void> = Promise.resolve();
+/** 进程内累计的审计追加失败次数：单调递增、不落盘，宿主重启清零。 */
+let auditAppendFailures = 0;
+
+/** 读取当前进程的审计追加失败累计，供汇总响应观测。 */
+export function audiobookAuditAppendFailures(): number {
+  return auditAppendFailures;
+}
 
 /**
  * 追加一条审计记录：模块内串行，按最新版本 CAS 写回，保留最近 400 条。
- * 返回的 Promise 在真正落盘后结算，调用方可 await 让它与任务写入同序。
+ * 返回的 Promise 在真正落盘后结算（失败仍 reject），调用方可 await 让它与任务
+ * 写入同序；失败在队列推进分支计数，不打断后续追加。
  */
 export function appendAudiobookAudit(realm: WorkspaceRealm, entry: AudiobookAuditRecord): Promise<void> {
   const task = appendQueue.then(() => appendNow(realm, entry));
   // 队列必须继续推进：单条失败只影响该条，后续追加仍要执行。
-  appendQueue = task.then(() => undefined, () => undefined);
+  appendQueue = task.then(
+    () => undefined,
+    () => {
+      auditAppendFailures += 1;
+      return undefined;
+    },
+  );
   return task;
 }
 
@@ -166,8 +182,12 @@ function roundCost(value: number): number {
  * 汇总：`records` 与 `events` 统计全部事件（含同一任务的 created/completed 等），
  * 字符/缓存命中/请求/成本按**每个 jobId 最新一条**求和——同一任务的事件是新旧
  * 快照，直接相加会把同一批成本算两遍。同一毫秒的多条按文件追加顺序取最后一条。
+ * `appendFailures` 由调用方传入（进程内计数，纯函数不读时钟与全局状态）。
  */
-export function summarizeAudit(records: readonly AudiobookAuditRecord[]): AudiobookAuditSummary {
+export function summarizeAudit(
+  records: readonly AudiobookAuditRecord[],
+  appendFailures: number,
+): AudiobookAuditSummary {
   const events: Record<AudiobookAuditEvent, number> = { created: 0, completed: 0, failed: 0, paused: 0, recovered: 0 };
   const latestByJob = new Map<string, AudiobookAuditRecord>();
   let lastAt: number | null = null;
@@ -198,6 +218,7 @@ export function summarizeAudit(records: readonly AudiobookAuditRecord[]): Audiob
     estimatedCost: roundCost(estimatedCost),
     lastAt,
     events,
+    appendFailures,
   };
 }
 
@@ -210,5 +231,8 @@ export async function readAudiobookAudit(realm: WorkspaceRealm, limit: number): 
   const existing = await readAuditLines(realm);
   // 同一时间戳的多条记录按追加顺序取最新在前；稳定排序保留 reverse 的相对次序。
   const ordered = [...existing.records].reverse().sort((left, right) => right.at - left.at);
-  return { records: ordered.slice(0, safeLimit), summary: summarizeAudit(existing.records) };
+  return {
+    records: ordered.slice(0, safeLimit),
+    summary: summarizeAudit(existing.records, audiobookAuditAppendFailures()),
+  };
 }

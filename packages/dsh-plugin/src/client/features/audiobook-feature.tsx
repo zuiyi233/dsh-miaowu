@@ -924,7 +924,7 @@ export function AudiobookView({
                 <div className="oh-diag-chips" role="group" aria-label="有声剧恢复结果">
                   <span className="oh-diag-chip">扫描 {String(recovery.scanned)}</span>
                   <span className="oh-diag-chip">暂停 {String(recovery.paused.length)}</span>
-                  <span className="oh-diag-chip">续跑 {String(recovery.resumed.length)}</span>
+                  <span className="oh-diag-chip">待续跑 {String(recovery.queued.length)}</span>
                   <span className="oh-diag-chip">跳过 {String(recovery.skipped.length)}</span>
                   {recovery.errors.length === 0
                     ? null
@@ -1366,13 +1366,13 @@ function AudiobookPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
       );
       if (id !== requestId.current) return;
       setRecovery(payload.report);
-      const changed = payload.report.paused.length + payload.report.resumed.length;
+      const changed = payload.report.paused.length + payload.report.queued.length;
       setNotice(changed > 0
-        ? `恢复完成：暂停 ${String(payload.report.paused.length)} 个，续跑 ${String(payload.report.resumed.length)} 个。`
+        ? `恢复已登记：暂停 ${String(payload.report.paused.length)} 个，后台续跑 ${String(payload.report.queued.length)} 个。`
         : payload.report.skipped.length > 0
           ? `没有续跑任务，跳过 ${String(payload.report.skipped.length)} 个；可在章节行手动恢复。`
           : "没有需要恢复的中断任务。");
-      if (payload.report.resumed.length > 0) await load(current.record.path);
+      if (payload.report.queued.length > 0) await load(current.record.path);
     });
   }, [load, projectView, run, sessionId]);
 

@@ -33,6 +33,7 @@ import {
   type AudiobookRuntime,
 } from "../src/services/audiobook-route.js";
 import { runChapterJob } from "../src/services/audiobook-jobs.js";
+import { audiobookResumeIdle } from "../src/services/audiobook-lease.js";
 import { loadAudiobookProject } from "../src/services/audiobook-project.js";
 import type { TtsClient } from "../src/services/audiobook-tts.js";
 import { CHAPTERS, memoryRealm, type MemoryRealm } from "./audiobook-fixtures.js";
@@ -1592,6 +1593,8 @@ describe("N4-D 批量创建路由", () => {
     expect(Array.isArray(jobs)).toBe(true);
     expect((jobs as unknown[]).length).toBe(1);
     expect(asRecord((jobs as unknown[])[0])["autoResume"]).toBe(true);
+    // 批次在 setImmediate 里后台执行：等批次结算后再断言 runJob 已被调用。
+    await audiobookResumeIdle(harness.realm);
     expect(harness.runCalls).toHaveLength(1);
     expect(harness.writes.filter((path) => path.startsWith(`${AUDIOBOOK_JOB_ROOT}/`))).toHaveLength(1);
   });
@@ -1606,6 +1609,8 @@ describe("N4-D 批量创建路由", () => {
     expect(started.status).toBe(202);
     const skipped = asRecord(started.json)["skipped"] as { readonly chapter: string; readonly reason: string }[];
     expect(skipped.map((item) => [item.chapter, item.reason])).toEqual([[SECOND_CHAPTER, "missing-script"]]);
+    // 批次在后台执行：等它结算并释放批量租约，避免污染后续 recover 测试。
+    await audiobookResumeIdle(harness.realm);
 
     const empty = fixture();
     const unconfirmed = await callRoute(empty, "POST", "/oh-story/audiobook/jobs", {
@@ -1645,9 +1650,10 @@ describe("N4-D 恢复、审计与治理路由", () => {
     expect(result.status).toBe(200);
     const report = asRecord(asRecord(result.json)["report"]);
     expect((report["paused"] as unknown[]).length).toBe(1);
-    expect((report["resumed"] as unknown[]).length).toBe(0);
+    expect((report["queued"] as unknown[]).length).toBe(0);
     const job = asRecord(asRecord((await callRoute(harness, "GET", `/oh-story/audiobook/jobs/${JOB_ID}`)).json)["job"]);
     expect(job["status"]).toBe("paused");
+    await audiobookResumeIdle(harness.realm);
   });
 
   it("recover 支持 path/autoResumeOnly，参数非法或项目不存在时 400/404", async () => {
@@ -1664,8 +1670,9 @@ describe("N4-D 恢复、审计与治理路由", () => {
     const report = asRecord(asRecord(scoped.json)["report"]);
     expect(report["scanned"]).toBe(1);
     // autoResumeOnly 不续跑非自动任务，只报告 manual。
-    expect((report["resumed"] as unknown[]).length).toBe(0);
+    expect((report["queued"] as unknown[]).length).toBe(0);
     expect((report["skipped"] as unknown[])[0]).toMatchObject({ jobId: JOB_ID, reason: "manual" });
+    await audiobookResumeIdle(harness.realm);
 
     for (const body of [
       { confirm: true, path: 1 },

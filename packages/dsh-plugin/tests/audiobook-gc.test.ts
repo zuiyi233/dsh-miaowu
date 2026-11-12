@@ -341,3 +341,155 @@ describe("孤儿文件治理", () => {
     expect(JSON.stringify(confirmed)).not.toContain("E:\\secret");
   });
 });
+
+describe("波形与时长缓存孤儿", () => {
+  const WAVEFORMS = ".oh-story/audiobook/waveforms";
+  const DURATIONS = ".oh-story/audiobook/durations";
+  const LOST_KEY = "e".repeat(64);
+  const ALIVE_KEY = "f".repeat(64);
+  const LOST_WAVE = `${WAVEFORMS}/${LOST_KEY}.json`;
+  const LOST_DURATION = `${DURATIONS}/${LOST_KEY}.json`;
+  const ALIVE_WAVE = `${WAVEFORMS}/${ALIVE_KEY}.json`;
+  const ALIVE_AUDIO = `${CACHE}/${ALIVE_KEY}/audio.mp3`;
+  // fs 层可见但 0 字节的音频：键下没有可用音频，对应缓存是孤儿。
+  const LOST_AUDIO = `${CACHE}/${LOST_KEY}/audio.mp3`;
+  const STRAY_WAVE = `${WAVEFORMS}/not-a-key.json`;
+
+  /** 波形/时长孤儿夹具：音频丢失的键、音频健在的键、键形状不符的文件与子目录。 */
+  function derivedFixture() {
+    const state = memoryRealm({
+      [LOST_AUDIO]: "",
+      [`${CACHE}/${ALIVE_KEY}/meta.json`]: "{}",
+      [`${CACHE}/${ALIVE_KEY}/audio.mp3`]: "alive-bytes",
+      [LOST_WAVE]: '{"cacheKey":"lost"}',
+      [LOST_DURATION]: '{"cacheKey":"lost"}',
+      [ALIVE_WAVE]: '{"cacheKey":"alive"}',
+      [`${WAVEFORMS}/nested/inner.json`]: "{}",
+      [STRAY_WAVE]: "{}",
+    });
+    const base = memoryBinaryFileStore();
+    base.files.set(ALIVE_AUDIO, new Uint8Array([1, 2]));
+    base.files.set(LOST_WAVE, new Uint8Array([1, 2, 3]));
+    base.files.set(LOST_DURATION, new Uint8Array([4, 5]));
+    base.files.set(ALIVE_WAVE, new Uint8Array([9]));
+    const mtimes = new Map<string, number>([
+      [LOST_WAVE, NOW - 2 * HOUR],
+      [LOST_DURATION, NOW - 2 * HOUR],
+      [ALIVE_WAVE, NOW - 2 * HOUR],
+    ]);
+    const binary: BinaryFileStore = {
+      ...base,
+      mtimeMs: async (target) => mtimes.get(target.displayPath),
+    };
+    return { ...state, base, binary, mtimes };
+  }
+
+  function derivedRuntime(fixture: ReturnType<typeof derivedFixture>) {
+    return { binary: fixture.binary, now: () => NOW };
+  }
+
+  it("音频已丢失的波形/时长缓存入选孤儿候选；健在缓存、陌生文件与子目录不入选", async () => {
+    const fixture = derivedFixture();
+
+    const result = await gcAudiobookFiles(fixture.realm, derivedRuntime(fixture), { confirm: false, now: NOW });
+
+    expect(result.candidates.map((candidate) => [candidate.path, candidate.kind]).sort()).toEqual([
+      [LOST_DURATION, "orphan-duration"],
+      [LOST_WAVE, "orphan-waveform"],
+    ].sort());
+    const wave = result.candidates.find((candidate) => candidate.path === LOST_WAVE);
+    expect(wave?.bytes).toBe(3);
+    expect(result.totals.files).toBe(2);
+    expect(result.totals.bytes).toBe(5);
+    // 预览零删除。
+    expect(result.deleted).toEqual([]);
+    expect(fixture.base.files.has(LOST_WAVE)).toBe(true);
+    expect(fixture.read(ALIVE_AUDIO)).toBe("alive-bytes");
+  });
+
+  it("确认删除只删预览指定的孤儿文件，音频健在的缓存保留", async () => {
+    const fixture = derivedFixture();
+    const preview = await gcAudiobookFiles(fixture.realm, derivedRuntime(fixture), { confirm: false, now: NOW });
+    const paths = preview.candidates.map((candidate) => candidate.path);
+
+    const confirmed = await gcAudiobookFiles(fixture.realm, derivedRuntime(fixture), {
+      confirm: true,
+      paths,
+      now: NOW,
+    });
+
+    expect(confirmed.deleted.map((entry) => entry.path).sort()).toEqual([LOST_DURATION, LOST_WAVE].sort());
+    expect(confirmed.failed).toEqual([]);
+    expect(confirmed.skipped).toEqual([]);
+    expect(fixture.base.files.has(LOST_WAVE)).toBe(false);
+    expect(fixture.base.files.has(LOST_DURATION)).toBe(false);
+    expect(fixture.base.files.has(ALIVE_WAVE)).toBe(true);
+  });
+
+  it("刚写入或拿不到 mtime 的波形/时长缓存不算孤儿", async () => {
+    const fixture = derivedFixture();
+    fixture.mtimes.set(LOST_WAVE, NOW - 60 * 1_000);
+    const fresh = await gcAudiobookFiles(fixture.realm, derivedRuntime(fixture), { confirm: false, now: NOW });
+    expect(fresh.candidates.some((candidate) => candidate.path === LOST_WAVE)).toBe(false);
+    expect(fresh.candidates.some((candidate) => candidate.path === LOST_DURATION)).toBe(true);
+
+    const noMtime = derivedFixture();
+    noMtime.mtimes.delete(LOST_WAVE);
+    const unknown = await gcAudiobookFiles(noMtime.realm, derivedRuntime(noMtime), { confirm: false, now: NOW });
+    expect(unknown.candidates.some((candidate) => candidate.path === LOST_WAVE)).toBe(false);
+  });
+
+  it("波形/时长缓存路径是符号链接时不入选，不穿越删除", async () => {
+    const linkKey = "1".repeat(64);
+    const linkWave = `${WAVEFORMS}/${linkKey}.json`;
+    const linkDuration = `${DURATIONS}/${linkKey}.json`;
+    // seed 同名文件 + symlinks 同路径：枚举呈 file，lstat 呈 symlink，mtime 与字节齐全——
+    // 唯一阻止删除的因素就是符号链接检查本身。
+    const state = memoryRealm({
+      [LOST_AUDIO]: "",
+      [linkWave]: "{}",
+      [linkDuration]: "{}",
+    }, { symlinks: [linkWave, linkDuration] });
+    const binary = memoryBinaryFileStore();
+    binary.files.set(linkWave, new Uint8Array([1]));
+    binary.files.set(linkDuration, new Uint8Array([2]));
+    const mtimes = new Map<string, number>([
+      [linkWave, NOW - 2 * HOUR],
+      [linkDuration, NOW - 2 * HOUR],
+    ]);
+    const withMtime: BinaryFileStore = { ...binary, mtimeMs: async (target) => mtimes.get(target.displayPath) };
+
+    const result = await gcAudiobookFiles(state.realm, { binary: withMtime, now: () => NOW }, {
+      confirm: false,
+      now: NOW,
+    });
+
+    expect(result.candidates.filter((candidate) => candidate.kind.startsWith("orphan-"))).toEqual([]);
+  });
+
+  it("扫描后音频回来了：复核发现缓存不再孤儿，记 changed 不删", async () => {
+    const fixture = derivedFixture();
+    let stats = 0;
+    const racing: BinaryFileStore = {
+      ...fixture.binary,
+      stat: async (target) => {
+        if (target.displayPath === LOST_AUDIO) {
+          stats += 1;
+          // 第一次是候选扫描（0 字节），第二次是删除前复核（音频已写回）。
+          if (stats >= 2) return { size: 1 };
+        }
+        return await fixture.binary.stat(target);
+      },
+    };
+
+    const confirmed = await gcAudiobookFiles(fixture.realm, { binary: racing, now: () => NOW }, {
+      confirm: true,
+      paths: [LOST_WAVE],
+      now: NOW,
+    });
+
+    expect(confirmed.deleted).toEqual([]);
+    expect(confirmed.skipped).toEqual([{ path: LOST_WAVE, reason: "changed" }]);
+    expect(fixture.base.files.has(LOST_WAVE)).toBe(true);
+  });
+});

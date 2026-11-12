@@ -377,6 +377,7 @@ describe("AudiobookView", () => {
         estimatedCost: 0.0001,
         lastAt: 1_700_000_000_000,
         events: { created: 1, completed: 0, failed: 0, paused: 0, recovered: 0 },
+        appendFailures: 0,
       },
     };
     const html = renderToStaticMarkup(<AudiobookView {...baseProps} audit={audit} onLoadAudit={noop} />);
@@ -393,7 +394,7 @@ describe("AudiobookView", () => {
     const recovery: AudiobookRecoveryReport = {
       scanned: 2,
       paused: [{ jobId: "job-a", chapter: "第0001章_开篇" }],
-      resumed: [{ jobId: "job-b", chapter: "第0002章_转折", status: "completed" }],
+      queued: [{ jobId: "job-b", chapter: "第0002章_转折" }],
       skipped: [],
       errors: [],
     };

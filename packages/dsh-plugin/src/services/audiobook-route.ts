@@ -29,6 +29,7 @@ import { hostBinaryFileStore } from "./audiobook-binary.js";
 import { AUDIOBOOK_AUDIT_MAX_LIMIT, readAudiobookAudit } from "./audiobook-audit.js";
 import { ttsCacheKey } from "./audiobook-cache.js";
 import { gcAudiobookFiles } from "./audiobook-gc.js";
+import { startAudiobookBatch } from "./audiobook-lease.js";
 import {
   AUDIOBOOK_ACTIVE_JOB_STATUSES,
   AUDIOBOOK_CACHE_ROOT,
@@ -768,7 +769,11 @@ export async function handleAudiobookRequest(
           throw new WorkspaceHttpError(400, "批量创建会调用 TTS 服务并产生费用，需要显式确认（confirm: true）。");
         }
         const created: AudiobookBatchCreateResult = await createChapterJobs(realm, record, chapters, runtime, { autoResume });
-        launchJobs(context, realm, created.jobs.map((job) => job.id), runtime, deps);
+        // 批量执行先拿跨进程租约：同步段失败（409）在 202 响应前冒出，避免先答应再异步失败。
+        await startAudiobookBatch(realm, runtime, created.jobs.map((job) => ({ jobId: job.id, chapter: job.chapter })), {
+          run: deps.runJob ?? ((targetRealm: WorkspaceRealm, id: string, targetRuntime: AudiobookRuntime) => runChapterJob(targetRealm, id, targetRuntime)),
+          onError: (message, error) => { context.logger("oh-story").error(message, error); },
+        });
         send(response, 202, { jobs: created.jobs, skipped: created.skipped });
         return true;
       }

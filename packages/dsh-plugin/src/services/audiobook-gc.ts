@@ -1,12 +1,16 @@
 import type { FsTarget } from "@deepseek-ai/dsh-fs";
 import { mapFsError, WorkspaceHttpError, type WorkspaceRealm } from "../workspace-route.js";
 import type { BinaryFileStore } from "./audiobook-binary.js";
+import { segmentAudioPath } from "./audiobook-cache.js";
+import { AUDIOBOOK_DURATION_ROOT } from "./audiobook-duration.js";
 import {
   AUDIOBOOK_CACHE_ROOT,
   AUDIOBOOK_JOB_ROOT,
   AUDIOBOOK_TEMP_ROOT,
+  AUDIOBOOK_WAVEFORM_ROOT,
   type AudiobookGcCandidate,
   type AudiobookGcFailure,
+  type AudiobookGcKind,
   type AudiobookGcResult,
   type AudiobookGcSkipped,
 } from "./audiobook-contract.js";
@@ -18,16 +22,19 @@ import { listAudiobookJobs, loadAudiobookJob } from "./audiobook-jobs.js";
  * 只碰 `.oh-story/audiobook/` 下的派生文件：
  * - `cache/<key>/` 缺少 `meta.json` 且目录超过最小年龄（写入中断）→ 整目录候选；
  * - 缓存目录里 0 字节的 `audio.mp3`/`audio.wav` → 单文件候选；
+ * - `waveforms/<key>.json`、`durations/<key>.json` 对应的 `cache/<key>/` 下已没有
+ *   任何非空音频（音频被清或丢失）→ 单文件候选；两者都是按音频缓存键内容寻址
+ *   的派生缓存，删除后随音频重建可再生，键形状不符的陌生文件不认识、不收；
  * - `tmp/<uuid>/` 超过阈值未修改的导出暂存残留 → 整目录候选；
  * - 显式 `includeJobs: true` 时，终态且超龄的任务文件 → 单文件候选。
  *
  * 绝不碰 `有声剧/` 用户音频、`素材/授权.json` 与未超龄的 job。默认只预览、零
  * 删除；`confirm: true` 必须同时给出预览时的候选路径（`paths`），服务端用同一
  * `includeJobs` 重新扫描后只删“请求路径 ∩ 当前候选”，并在删除前逐条复核条件
- * （目录 mtime、0 字节、meta 缺失、任务终态/超龄）仍成立，条件变化只进 `skipped`
- * 不盲删。所有候选先用 `realm.fs.resolve` + `contains` 确认仍在对应根目录内，
- * 再用 `lstat` 拒绝符号链接（不跟随、不穿越）；删目录前再扫一遍树内符号链接，
- * 找不到 mtime 的目录保守跳过。
+ * （目录 mtime、0 字节、meta 缺失、音频是否回来了、任务终态/超龄）仍成立，条件
+ * 变化只进 `skipped` 不盲删。所有候选先用 `realm.fs.resolve` + `contains` 确认
+ * 仍在对应根目录内，再用 `lstat` 拒绝符号链接（不跟随、不穿越）；删目录前再扫
+ * 一遍树内符号链接，找不到 mtime 的目录保守跳过。
  */
 
 const DEFAULT_TMP_MAX_AGE_MS = 24 * 60 * 60 * 1_000;
@@ -38,6 +45,21 @@ const MAX_CANDIDATES = 500;
 const MAX_TREE_DEPTH = 8;
 const AUDIO_FILE_PATTERN = /^audio\.(?:mp3|wav)$/u;
 const JOB_FILE_SUFFIX = ".json";
+/** 波形/时长缓存按音频缓存键内容寻址：文件名必须是 `<64 位十六进制>.json`。 */
+const DERIVED_CACHE_FILE_PATTERN = /^([0-9a-f]{64})\.json$/u;
+
+/** 各候选种类所属的派生根目录：删除与复核都据此把路径夹回对应根内。 */
+const CANDIDATE_ROOTS: Readonly<Record<AudiobookGcKind, string>> = {
+  "cache-without-meta": AUDIOBOOK_CACHE_ROOT,
+  "empty-audio": AUDIOBOOK_CACHE_ROOT,
+  "stale-tmp": AUDIOBOOK_TEMP_ROOT,
+  "stale-job": AUDIOBOOK_JOB_ROOT,
+  "orphan-waveform": AUDIOBOOK_WAVEFORM_ROOT,
+  "orphan-duration": AUDIOBOOK_DURATION_ROOT,
+};
+
+const ORPHAN_WAVEFORM_REASON = "波形缓存对应的片段音频已不存在，缓存无法再被读取，属于可随音频重建的派生残留。";
+const ORPHAN_DURATION_REASON = "时长缓存对应的片段音频已不存在，缓存无法再被读取，属于可随音频重建的派生残留。";
 
 export interface AudiobookGcRuntime {
   readonly binary: BinaryFileStore;
@@ -201,6 +223,72 @@ async function cacheCandidates(
   return candidates;
 }
 
+/** 缓存键下是否仍有可用的片段音频：`cache/<key>/audio.mp3|wav` 存在且非空。 */
+async function cachedAudioUsable(
+  realm: WorkspaceRealm,
+  binary: BinaryFileStore,
+  audioRoot: FsTarget,
+  key: string,
+): Promise<boolean> {
+  for (const ext of ["mp3", "wav"] as const) {
+    const path = segmentAudioPath(key, ext);
+    const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+    if (!realm.fs.contains(audioRoot, target)) continue;
+    if (await lstatType(realm, path) !== "file") continue;
+    if (await bytesOf(realm, binary, target) > 0) return true;
+  }
+  return false;
+}
+
+/** 从固定路径 `<root>/<64hex>.json` 里取缓存键；形状不符返回 undefined（保守跳过）。 */
+function derivedCacheKeyOf(path: string, rootPath: string): string | undefined {
+  const match = DERIVED_CACHE_FILE_PATTERN.exec(path.slice(rootPath.length + 1));
+  return match?.[1];
+}
+
+/**
+ * 波形/时长缓存孤儿：文件按音频缓存键内容寻址，对应的 `cache/<key>/` 下已没有
+ * 任何非空音频时永远无法再被读取，只剩随音频重建的成本，因此可收为候选。刚写入
+ * 或拿不到 mtime 的沿用无 meta 缓存的 10 分钟门槛，避开音频重建进行中的并发窗口；
+ * 键形状不符、目录条目与符号链接一律跳过（宁可漏报不误报）。
+ */
+async function derivedCacheCandidates(
+  realm: WorkspaceRealm,
+  binary: BinaryFileStore,
+  now: number,
+  rootPath: string,
+  kind: "orphan-waveform" | "orphan-duration",
+  reason: string,
+): Promise<CandidateInternal[]> {
+  const root = await realm.fs.resolve(rootPath, { cwd: realm.cwd });
+  if (!realm.fs.contains(realm.root, root)) return [];
+  const info = await realm.fs.stat(root).catch(() => undefined);
+  if (info?.type !== "directory") return [];
+  const entries = await realm.fs.listDir(root).catch(() => []);
+  const audioRoot = await realm.fs.resolve(AUDIOBOOK_CACHE_ROOT, { cwd: realm.cwd });
+  const candidates: CandidateInternal[] = [];
+  for (const entry of entries) {
+    if (entry.type !== "file") continue;
+    const key = DERIVED_CACHE_FILE_PATTERN.exec(entry.name)?.[1];
+    if (key === undefined) continue;
+    const path = `${rootPath}/${entry.name}`;
+    if (await lstatType(realm, path) !== "file") continue;
+    const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+    if (!realm.fs.contains(root, target)) continue;
+    if (await cachedAudioUsable(realm, binary, audioRoot, key)) continue;
+    const mtime = await binary.mtimeMs?.(target);
+    if (mtime === undefined || now - mtime < AUDIOBOOK_GC_CACHE_MIN_AGE_MS) continue;
+    candidates.push({
+      path,
+      kind,
+      bytes: await bytesOf(realm, binary, target, entry.size),
+      reason,
+      directory: false,
+    });
+  }
+  return candidates;
+}
+
 async function tmpCandidates(
   realm: WorkspaceRealm,
   binary: BinaryFileStore,
@@ -274,6 +362,8 @@ async function scan(
   const { now, tmpMaxAgeMs, jobMaxAgeMs } = limits;
   const candidates = [
     ...await cacheCandidates(realm, runtime.binary, now),
+    ...await derivedCacheCandidates(realm, runtime.binary, now, AUDIOBOOK_WAVEFORM_ROOT, "orphan-waveform", ORPHAN_WAVEFORM_REASON),
+    ...await derivedCacheCandidates(realm, runtime.binary, now, AUDIOBOOK_DURATION_ROOT, "orphan-duration", ORPHAN_DURATION_REASON),
     ...await tmpCandidates(realm, runtime.binary, now, tmpMaxAgeMs),
     ...(options.includeJobs === true ? await jobCandidates(realm, runtime.binary, now, jobMaxAgeMs) : []),
   ];
@@ -302,7 +392,7 @@ async function deleteCandidate(
   binary: BinaryFileStore,
   candidate: CandidateInternal,
 ): Promise<void> {
-  const rootPath = candidate.kind === "stale-job" ? AUDIOBOOK_JOB_ROOT : candidate.kind === "stale-tmp" ? AUDIOBOOK_TEMP_ROOT : AUDIOBOOK_CACHE_ROOT;
+  const rootPath = CANDIDATE_ROOTS[candidate.kind];
   const target = await resolveUnder(realm, rootPath, candidate.path);
   if (await lstatType(realm, candidate.path) === "symlink") {
     throw new WorkspaceHttpError(403, "候选路径是符号链接，拒绝删除。");
@@ -356,6 +446,18 @@ async function candidateChanged(
       const target = await resolveUnder(realm, AUDIOBOOK_TEMP_ROOT, candidate.path);
       const mtime = await binary.mtimeMs?.(target);
       return mtime === undefined || limits.now - mtime <= limits.tmpMaxAgeMs;
+    }
+    case "orphan-waveform":
+    case "orphan-duration": {
+      if (await lstatType(realm, candidate.path) !== "file") return true;
+      const key = derivedCacheKeyOf(candidate.path, CANDIDATE_ROOTS[candidate.kind]);
+      if (key === undefined) return true;
+      const audioRoot = await realm.fs.resolve(AUDIOBOOK_CACHE_ROOT, { cwd: realm.cwd });
+      // 音频回来了：缓存不再孤儿，删掉会白白损失一次有效命中。
+      if (await cachedAudioUsable(realm, binary, audioRoot, key)) return true;
+      const target = await resolveUnder(realm, CANDIDATE_ROOTS[candidate.kind], candidate.path);
+      const mtime = await binary.mtimeMs?.(target);
+      return mtime === undefined || limits.now - mtime < AUDIOBOOK_GC_CACHE_MIN_AGE_MS;
     }
     case "stale-job": {
       if (await lstatType(realm, candidate.path) !== "file") return true;
