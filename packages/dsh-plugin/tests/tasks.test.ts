@@ -539,6 +539,33 @@ describe("tasks: candidate staging", () => {
   });
 });
 
+describe("tasks: 持久化格式钉子", () => {
+  // 现状钉子（2026-11-12 调查）：写端永远落顶层数组、元素不带 schemaVersion，
+  // 这是 adopt-v1 迁移跳过 tasks 文件的前提。若要改成包装对象格式，必须同时
+  // 改全部读端（tasks/fleet-scanner/continuity）并在 state-migrations 登记专用迁移。
+  it("runs/candidates 落盘为顶层数组且元素不带 schemaVersion", async () => {
+    const { fs, files, cwd } = isolatedFs();
+    const run = await callTasksIsolated(fs, cwd, "POST", "/oh-story/tasks/run", { kind: "novel-chapter" });
+    expect(run.status).toBe(200);
+    const staged = await callTasksIsolated(fs, cwd, "POST", "/oh-story/tasks/candidates", {
+      kind: "file",
+      title: "候选",
+      payload: { target: "正文/一.md", content: "x" },
+    });
+    expect(staged.status).toBe(200);
+    const root = cwd.replace(/^\/+/, "");
+    for (const name of [".oh-story/tasks/runs.json", ".oh-story/tasks/candidates.json"]) {
+      const raw = files.get(`${root}/${name}`)?.content;
+      expect(raw).toBeDefined();
+      const parsed = JSON.parse(raw!) as unknown;
+      expect(Array.isArray(parsed)).toBe(true);
+      for (const item of parsed as Record<string, unknown>[]) {
+        expect(Object.prototype.hasOwnProperty.call(item, "schemaVersion")).toBe(false);
+      }
+    }
+  });
+});
+
 describe("tasks: shared-cwd smoke via default realm helper", () => {
   it("serves the run route on the default test realm", async () => {
     const { fs } = memoryFs({ "ws/正文/a.md": "x" });

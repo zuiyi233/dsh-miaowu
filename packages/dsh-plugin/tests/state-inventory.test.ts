@@ -234,6 +234,22 @@ describe("buildStateInventory", () => {
     expect(snooze.note).toContain("顶层不是对象");
   });
 
+  it("任务顶层数组文档判为 legacy：无版本字段可加，属不迁移的稳定终态", async () => {
+    const state = memoryFs({
+      "ws/.oh-story/tasks/runs.json": JSON.stringify([
+        { id: "run-1", kind: "novel-chapter", status: "paused", updatedAt: 1760000000000 },
+        { id: "run-2", kind: "drama-batch", status: "failed", updatedAt: 1760000000001 },
+      ]),
+    });
+    const runs = entry(await buildStateInventory(realmFor(state)), "tasks-runs");
+    expect(runs.status).toBe("legacy");
+    expect(runs.schemaVersion).toBe(0);
+    expect(runs.entries).toBe(2);
+    // tasks 的时间戳是 epoch 毫秒数，盘点只认文档内 ISO 字符串时间戳，因此 lastWrite 不可用。
+    expect(runs.lastWriteAt).toBeNull();
+    expect(runs.lastWriteSource).toBe("unavailable");
+  });
+
   it("缺失文件判为 missing，且不给假时间", async () => {
     const state = memoryFs({});
     const runs = entry(await buildStateInventory(realmFor(state)), "tasks-runs");

@@ -202,6 +202,41 @@ describe("planStateMigrations", () => {
     expect(plan.files.some((file) => file.path.includes("/history/"))).toBe(false);
   });
 
+  it("带数据的顶层数组任务文档不进计划，迁移其它文档后字节不动且不进备份", async () => {
+    // 现状钉子（2026-11-12 调查）：tasks 读写两端均为顶层数组且自洽，没有包装对象读端；
+    // 若未来引入目标格式，须同时改 tasks.ts 全部读端并在此登记专用迁移，而非复用 adopt-v1。
+    const runs = JSON.stringify([
+      {
+        id: "run-1",
+        kind: "novel-chapter",
+        status: "paused",
+        meta: {},
+        steps: [],
+        events: [],
+        createdAt: 1,
+        updatedAt: 2,
+        resumeCount: 0,
+      },
+    ]);
+    const candidates = JSON.stringify([
+      { id: "c-1", kind: "file", title: "候选", status: "proposed", payload: {}, createdAt: 1 },
+    ]);
+    const state = memoryFs({
+      "ws/.oh-story/shelf.json": SHELF,
+      "ws/.oh-story/tasks/runs.json": runs,
+      "ws/.oh-story/tasks/candidates.json": candidates,
+    });
+    const plans = planStateMigrations(await buildStateInventory(realmFor(state)));
+    expect(plans).toHaveLength(1);
+    expect(plans[0]!.files).toEqual([{ path: ".oh-story/shelf.json", format: "json", fromVersion: 0 }]);
+
+    await applyStateMigration(realmFor(state), plans[0]!, { confirm: true });
+    expect(state.files.get("ws/.oh-story/tasks/runs.json")?.content).toBe(runs);
+    expect(state.files.get("ws/.oh-story/tasks/candidates.json")?.content).toBe(candidates);
+    expect(state.files.has(backupKey(plans[0]!.backupDir, ".oh-story/tasks/runs.json"))).toBe(false);
+    expect(state.files.has(backupKey(plans[0]!.backupDir, ".oh-story/tasks/candidates.json"))).toBe(false);
+  });
+
   it("没有 legacy 文档时不产出计划", async () => {
     const state = memoryFs({
       "ws/.oh-story/shelf.json": JSON.stringify({ schemaVersion: 1, entries: [] }),

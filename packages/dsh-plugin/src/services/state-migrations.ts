@@ -223,6 +223,7 @@ export function planStateMigrations(inventory: StateInventory): readonly StateMi
         if (record.version !== 0 || record.topLevel !== "object") continue;
       } else if (descriptor.count === "array" && descriptor.entriesKey === undefined) {
         // 契约上这是顶层数组文档（tasks 的 runs/candidates），无法加顶层版本字段。
+        // 现状（2026-11-12 调查）：tasks 读写两端均为顶层数组且自洽、全库无包装对象读端，此跳过是稳定终态，无需 v2 迁移。
         continue;
       }
       if (seen.has(descriptor.path)) continue;
