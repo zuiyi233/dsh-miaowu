@@ -123,6 +123,57 @@ const longReplyContent = [
   longReplyTail
 ].join("\n");
 const existingPlaytestNotes = "# 试玩笔记\n\n第一次结算后，按钮反馈太弱。\n";
+// 拆书面板冒烟语料:文档形状照搬 packages/dsh-plugin/tests/analysis.test.ts 已验证的
+// CHARACTERS/PLOT/WORLD——规则解析器对文档结构敏感,自造语料容易踩「宁可漏报」边界;
+// 只换书名,内容保持原样,所以解析产出确定(实体 5/关系 2/时间线 2/伏笔 3/场景 1)。
+const analysisBookName = "冒烟拆书";
+const analysisFixtureDocs: readonly { readonly path: string; readonly content: string }[] = [
+  {
+    path: `拆文库/${analysisBookName}/角色档案与关系.md`,
+    content: [
+      "# 角色档案与关系",
+      "",
+      "## 角色档案",
+      "",
+      "## 萧炎",
+      "",
+      "别名：炎帝、萧三少",
+      "",
+      "- **药尘**：师父，灵魂体",
+      "",
+      "## 关系",
+      "",
+      "- 萧炎 — 药尘（师徒）",
+      "- 萧炎 与 纳兰嫣然 是 退婚对手"
+    ].join("\n")
+  },
+  {
+    path: `拆文库/${analysisBookName}/剧情与伏笔.md`,
+    content: [
+      "# 剧情与伏笔",
+      "",
+      "## 时间线",
+      "",
+      "- 萧炎三岁练气（时间：幼年）",
+      "- 纳兰嫣然上门退婚",
+      "",
+      "## 伏笔地图",
+      "",
+      "- 戒指里的老爷爷（埋设）",
+      "- 退婚之耻已回收",
+      "",
+      "### 神秘戒指",
+      "",
+      "## 第一幕·乌坦城",
+      "",
+      "正文段落。"
+    ].join("\n")
+  },
+  {
+    path: `拆文库/${analysisBookName}/世界观.md`,
+    content: "# 世界观\n\n## 势力\n\n## 云岚宗\n\n- **纳兰嫣然**：少宗主\n\n## 地理\n\n### 加玛圣城"
+  }
+];
 const roleReference = "story-setup/references/agent-references/writing-craft.md";
 const roleReferenceExcerpt = "贯穿道具：随情节改变意义";
 const roleSmokePrompt = "ROLE_RUNTIME_SMOKE：必须调用 oh_story_role 的 narrative-writer，并返回子角色结果。";
@@ -1661,7 +1712,7 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
       readonly report?: {
         readonly scanned?: unknown;
         readonly paused?: unknown;
-        readonly resumed?: unknown;
+        readonly queued?: unknown;
         readonly skipped?: unknown;
         readonly errors?: unknown;
       };
@@ -1670,7 +1721,7 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
     if (!audiobookRecoverResponse.ok || audiobookRecovery === undefined
       || audiobookRecovery.scanned !== 0
       || !Array.isArray(audiobookRecovery.paused) || audiobookRecovery.paused.length !== 0
-      || !Array.isArray(audiobookRecovery.resumed) || audiobookRecovery.resumed.length !== 0
+      || !Array.isArray(audiobookRecovery.queued) || audiobookRecovery.queued.length !== 0
       || !Array.isArray(audiobookRecovery.skipped)
       || !Array.isArray(audiobookRecovery.errors) || audiobookRecovery.errors.length !== 0
       || payloadContains(audiobookRecoverPayload, [storyRoot, homedir()])) {
@@ -2537,6 +2588,109 @@ const preloadPath = [...index.matchAll(/\/?plugins\/\?\?[^"'\s]+/gu)]
         }
         await audiobookButton.click();
         await audiobookDrawer.waitFor({ state: "detached", timeout: 10_000 });
+        // 拆书面板走两阶段:先在未摆「拆文库」的工程里验证空态引导,再把冒烟语料写进
+        // 本脚本临时目录下的 story 工程(与上方其余 fixture 同一摆放机制,不触碰用户
+        // 工作区),重开面板验证计数/命中渲染。面板挂载即自动跑一次增量解析,所以
+        // 「打开面板→出现计数」本身就是解析管线的真实渲染路径。
+        const analysisButton = page.getByRole("button", { name: "拆书结构化", exact: true });
+        await analysisButton.waitFor({ state: "visible", timeout: 10_000 });
+        const analysisErrorsBefore = pageErrors.length;
+        await analysisButton.click();
+        const analysisDrawer = page.getByRole("complementary", { name: "拆书结构化", exact: true });
+        await analysisDrawer.waitFor({ state: "visible", timeout: 10_000 });
+        const analysisParseButton = analysisDrawer.getByRole("button", { name: "解析（增量）", exact: true });
+        const analysisForceButton = analysisDrawer.getByRole("button", { name: "强制全量", exact: true });
+        const analysisExportButton = analysisDrawer.getByRole("button", { name: "导出 JSON", exact: true });
+        for (const button of [analysisParseButton, analysisForceButton, analysisExportButton]) {
+          await button.waitFor({ state: "visible", timeout: 10_000 });
+        }
+        const analysisSelect = analysisDrawer.getByRole("combobox", { name: "选择书", exact: true });
+        // 空库:服务端对缺失「拆文库」返回空 books(lib/types.d.ts 的 stat 契约),面板
+        // 挂载解析收敛为空态引导;「导出 JSON」因没有可导出的书保持禁用。
+        const analysisEmptyState = analysisDrawer.locator(".oh-analysis-empty").filter({ hasText: "拆文库为空" });
+        await analysisEmptyState.waitFor({ state: "visible", timeout: 15_000 });
+        const analysisEmptyText = await analysisEmptyState.textContent();
+        if (analysisEmptyText !== "拆文库为空——先用拆书技能生成 拆文库/<书名>/ 再解析") {
+          throw new Error(`Analysis panel empty-library guidance drifted: ${JSON.stringify(analysisEmptyText)}`);
+        }
+        const analysisEmptyOptions = await analysisSelect.locator("option").allTextContents();
+        if (analysisEmptyOptions.length !== 1 || analysisEmptyOptions[0] !== "（尚无解析结果）") {
+          throw new Error(`Analysis panel book select is not empty before any parse: ${JSON.stringify(analysisEmptyOptions)}`);
+        }
+        if (await analysisExportButton.isDisabled() !== true) {
+          throw new Error("Analysis panel enabled 导出 JSON without a parsed book.");
+        }
+        const analysisEmptyPanelText = await analysisDrawer.innerText();
+        if (analysisEmptyPanelText.includes(storyRoot) || analysisEmptyPanelText.includes(homedir())) {
+          throw new Error("Analysis panel leaked an absolute workspace or home path.");
+        }
+        if (pageErrors.length !== analysisErrorsBefore) {
+          throw new Error(`Analysis panel raised browser errors: ${pageErrors.slice(analysisErrorsBefore).join("; ")}`);
+        }
+        await analysisButton.click();
+        await analysisDrawer.waitFor({ state: "detached", timeout: 10_000 });
+        // 有书阶段:语料落盘后重开面板,挂载自动解析拾取书目录;断言只锁「五类都有
+        // 产出」与总/当前行渲染,不锁具体数字,避免解析器增强时冒烟跟着误报。
+        await mkdir(join(storyRoot, "拆文库", analysisBookName), { recursive: true });
+        await Promise.all(analysisFixtureDocs.map((doc) => writeFile(join(storyRoot, doc.path), doc.content)));
+        const analysisFixtureErrorsBefore = pageErrors.length;
+        await analysisButton.click();
+        await analysisDrawer.waitFor({ state: "visible", timeout: 10_000 });
+        const analysisCounts = analysisDrawer.locator(".oh-analysis-counts").filter({ hasText: "实体" });
+        await analysisCounts.waitFor({ state: "visible", timeout: 15_000 });
+        const analysisCountsMatch = /实体 (\d+) · 关系 (\d+) · 时间线 (\d+) · 伏笔 (\d+) · 场景 (\d+)/u.exec(await analysisCounts.first().innerText());
+        if (analysisCountsMatch === null || analysisCountsMatch.slice(1).some((value) => Number(value) === 0)) {
+          throw new Error(`Analysis panel did not render per-kind counts: ${JSON.stringify(await analysisCounts.first().innerText())}`);
+        }
+        await analysisSelect.locator("option").filter({ hasText: analysisBookName }).waitFor({ state: "attached", timeout: 15_000 });
+        const analysisTotalLine = analysisDrawer.locator(".oh-analysis-counts").filter({ hasText: "共 " });
+        await analysisTotalLine.waitFor({ state: "visible", timeout: 15_000 });
+        if (!/共 \d+ 条，当前 \d+ 条/u.test(await analysisTotalLine.innerText())) {
+          throw new Error(`Analysis panel did not render the hit total line: ${JSON.stringify(await analysisTotalLine.innerText())}`);
+        }
+        const analysisHitItems = analysisDrawer.locator(".oh-analysis-hits li");
+        await analysisHitItems.first().waitFor({ state: "visible", timeout: 15_000 });
+        if (await analysisHitItems.count() === 0) throw new Error("Analysis panel rendered no hits for the smoke book.");
+        // 两个解析按钮各真实点击一次:POST 请求与响应落定 + busy 态收敛回空闲文案,
+        // 挂载自动解析与按钮点击共享同一条 parse 管线。
+        const analysisForceResponse = page.waitForResponse(
+          (response) => response.url().includes("/oh-story/analysis/parse")
+            && response.request().method() === "POST"
+            && response.request().postData() === "{\"mode\":\"force\"}",
+          { timeout: 15_000 }
+        );
+        await analysisForceButton.click();
+        const forceParseResult = await analysisForceResponse;
+        if (!forceParseResult.ok()) throw new Error(`Analysis panel force parse returned HTTP ${String(forceParseResult.status())}.`);
+        await analysisParseButton.waitFor({ state: "visible", timeout: 15_000 });
+        await analysisCounts.first().waitFor({ state: "visible", timeout: 15_000 });
+        const analysisAutoResponse = page.waitForResponse(
+          (response) => response.url().includes("/oh-story/analysis/parse")
+            && response.request().method() === "POST"
+            && response.request().postData() === null,
+          { timeout: 15_000 }
+        );
+        await analysisParseButton.click();
+        const autoParseResult = await analysisAutoResponse;
+        if (!autoParseResult.ok()) throw new Error(`Analysis panel incremental parse returned HTTP ${String(autoParseResult.status())}.`);
+        await analysisParseButton.waitFor({ state: "visible", timeout: 15_000 });
+        await analysisCounts.first().waitFor({ state: "visible", timeout: 15_000 });
+        // 健康语料的终态:无失败徽标、无孤儿/过期/失败告警。
+        if (await analysisDrawer.locator(".oh-analysis-failures").count() !== 0) {
+          throw new Error("Analysis panel rendered a failure badge for a healthy fixture book.");
+        }
+        if (await analysisDrawer.locator(".oh-analysis-notice").count() !== 0) {
+          throw new Error(`Analysis panel rendered a notice for a healthy fixture book: ${JSON.stringify(await analysisDrawer.locator(".oh-analysis-notice").first().innerText())}`);
+        }
+        const analysisFixturePanelText = await analysisDrawer.innerText();
+        if (analysisFixturePanelText.includes(storyRoot) || analysisFixturePanelText.includes(homedir())) {
+          throw new Error("Analysis panel leaked an absolute workspace or home path.");
+        }
+        if (pageErrors.length !== analysisFixtureErrorsBefore) {
+          throw new Error(`Analysis panel raised browser errors: ${pageErrors.slice(analysisFixtureErrorsBefore).join("; ")}`);
+        }
+        await analysisButton.click();
+        await analysisDrawer.waitFor({ state: "detached", timeout: 10_000 });
       }
       await prepareDemoSurface(page);
       const previewTab = page.getByRole("tab", { name: "预览" });
