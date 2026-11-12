@@ -1,9 +1,19 @@
 # dsh-miaowu 待开发清单
 
 > 来源：参考项目（DSH-better-sidebar / NarraLume / Scriverse / oh-story-dsh 上游）借鉴分析 + `docs/小说全流程覆盖评估.md` 差距核查
-> 基线：dsh-miaowu v0.1.6（oh-story-dsh fork + rebrand，2026-09-04）· 更新日期：2026-10-25 · 复核日期：2026-10-25
+> 基线：dsh-miaowu v0.1.6（oh-story-dsh fork + rebrand，2026-09-04）· 更新日期：2026-11-12 · 复核日期：2026-10-25
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
+
+## 2026-11-12 拆文库全量增强 + TODO 清零
+
+- **拆文库批次 A/B/C/D 与库纵深已交付**：`analysis.ts`（原 808 行）拆出无 IO 的 `analysis-extract.ts`（纯文本抽取，规则与行为不变）与 `analysis-report.ts`（报告/diff/覆盖率纯函数），路由与 IO 留在 analysis.ts 并 re-export，回到 900 行软上限内（865 行）。批次 A：解析失败清单（sidecar `failures`，reason 为 too-large/not-utf8/read-error，失败文件不进解析集）、增量/单书解析（parse 接受 `{ book?, mode?: auto|force }`，auto 按文件路径集合与 bytes+version 判等，响应 `changed`/`skipped`/`orphans`，orphans 只报告不删——DSH fs 无删除 API）、sidecar schema 过期以 `staleBooks` 报告（升版走重解析 drop-and-rebuild，不自动升版）、编辑器保存拆文库文件后 per-book 防抖后台重解析（agent 工具直写不触发）。批次 B：query 分页（limit 默认 200/上限 1000，响应 `{ hits, total, staleBooks }`）、拼音双通道（`via: "pinyin"` 徽标）、导出 JSON、时间线「第N章」序数排序。批次 C：别名等价归并（`mergedFrom`，迭代到不动点）与 `suspicions` 疑似清单（同 type、名长 ≥3、编辑距离 ≤1，只提示不自动合并）。批次 D：证据多锚点（>3 条折叠 + 展开）、空库引导文案、关系按 from 分组。纵深：覆盖率 `coverage`（未产出记录的分节清单按需读取）、重解析 diff `lastDiff`（面板提示「本次新增 X 实体 / 移除 Y 实体 / 伏笔状态变化 Z」）、Markdown 报告（`GET /oh-story/analysis/report?book=` 四节 text/markdown）、伏笔显式导入（`POST /oh-story/foreshadows/import-sidecar` 需 `confirm: true`，旧 `/import` 兼容）。
+- **有声剧 gc/audit/jobs 清零已交付**：跨进程 CAS 租约 `.oh-story/audiobook/lease.json`（`audiobook-lease.ts`，TTL 30 分钟逐章续期、409 带持有方与剩余时间、释放写 `holder: null` 空标记），批量创建与显式恢复在同步段竞争租约（409 先于 202 冒出，不做「先答应再异步失败」）；恢复与批量逐章执行后台化（`setImmediate` 批次，恢复报告 `resumed` 更名 `queued`，恢复请求只改判 + 预检，单章失败落 `failed` 并写审计、不中断批次，续租失败立即中止剩余章节）；GC 新增 `orphan-waveform`/`orphan-duration` 候选（波形/时长缓存按音频缓存键内容寻址，对应缓存无音频才收，音频回来了不删、10 分钟最小年龄避开重建窗口）；审计追加失败进程内计数 `appendFailures` 随 `GET /audit` 汇总返回。
+- **一致性清零已交付**：规则集 v2 把本书同名拆书 sidecar 接为第三证据源（新增 `consistency-sidecar.ts`：只读文件名匹配本书的 `.oh-story/analysis/<书名>.json`、`schemaVersion` 匹配才启用、aliases 只扩展别名歧义索引、location 实体不进地点索引、证据标 `source: "sidecar"`，缺失/损坏/schema 过期记 `skipped` 静默降级，不阻塞设定/追踪既有数据源）；`正文/<书名>/` 嵌套章节目录与一级书目录同名归一，根章节与嵌套布局混排不再误报多书 409。
+- **state-migrations v2 清零已交付（登记为终态）**：现状调查确认顶层任务数组（runs/candidates）读写两端自洽、全库无包装对象读端，「无版本字段可加、不参与 v1 迁移」是稳定终态而非待办；补落盘形状/盘点 `legacy`/迁移计划字节不动三组测试钉子（`tasks.test.ts`、`state-inventory.test.ts`、`state-migrations.test.ts`），并写明未来引入包装对象格式必须同时改全部读端并登记专用迁移，不得复用 adopt-v1。
+- **perf 拆书基准与冒烟接线已交付**：`pnpm perf:scale` 新增 `analysis-parse-10x100`（固定 10 书 × 100 文档，真实 `parseBookTree` 经 tsx 子进程测量，预算 2 秒；语料 `scripts/perf-analysis-corpus.mjs`、测量 `scripts/perf-analysis-helper.ts`）；打包冒烟（`native-dsh-smoke.ts`）新增拆书面板探测（空态引导文案逐字断言、增量/强制双解析按钮、导出按钮禁用态、语料解析后的计数断言）。
+- **验证**：本会话定向复跑 11 个测试文件 255 项全绿（analysis 32、consistency 41、audiobook-route 73、audiobook-n4d 19、audiobook-gc 17、state-migrations 17、audiobook-lease 12、foreshadows 14、tasks 12、state-inventory 16、audiobook-audit 2）；`node --test scripts/perf-scale.test.mjs` 8/8（含拆书语料与拆书解析基准两项新工装测试）。完整 `pnpm verify` 与真宿主双冒烟由工作流门禁统一执行，本会话未单独运行。
+- **未完成**：creative-workbench.tsx 拆分未做（上游合并 #104 后现为 1566 行，仍超 900 行软上限，维持单独立项）；#104 四工作台窄/宽布局系统性走查未执行；真实付费 TTS、真实 ComfyUI 与真实模型评测仍未运行；G2「100 个项目日用 2 周实盘」未执行。
 
 ## 2026-10-25 四方向并行交付（N4-D / 书库总览 / 一致性 / 真实评测骨架）
 
