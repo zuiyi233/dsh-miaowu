@@ -65,7 +65,7 @@ export interface RestorePlan {
   readonly entries: ReadonlyArray<{ readonly from: string; readonly to: string }>;
 }
 
-type BackupRealm = Pick<WorkspaceRealm, "fs" | "cwd" | "root">;
+type BackupRealm = Pick<WorkspaceRealm, "fs" | "cwd" | "root" | "sandboxPolicy" | "agent">;
 
 const BACKUP_DIR = ".oh-story/backup";
 const BACKUP_TEXT_EXTENSIONS = new Set([".md", ".txt", ".json", ".jsonl"]);
@@ -445,7 +445,7 @@ export async function createBackup(
   const stamp = formatBackupTimestamp(new Date(now));
   const slug = slugifyBackupRoot(kind === "full" ? undefined : root, kind);
   const { target, relPath } = await uniqueBackupTarget(realm, `${kind}-${stamp}-${slug}.json`);
-  await realm.fs.writeText(target, JSON.stringify(bundle), undefined, undefined, undefined);
+  await realm.fs.writeText(target, JSON.stringify(bundle), undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
   return { path: relPath, counts: bundle.counts };
 }
 
@@ -580,7 +580,7 @@ export async function restoreBackup(
     if ((await realm.fs.stat(target))?.type === "file") {
       throw new WorkspaceHttpError(409, "恢复目标已存在，拒绝覆盖。");
     }
-    await realm.fs.writeText(target, content, undefined, undefined, undefined);
+    await realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     written += 1;
   }
   if (written !== bundle.files.length) throw new WorkspaceHttpError(500, "恢复写入数量与备份不一致。");

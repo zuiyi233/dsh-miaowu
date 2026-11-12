@@ -136,7 +136,7 @@ function fakeContext(harness: Harness, options: HostOptions = {}): Context {
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return harness.fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },

@@ -120,7 +120,7 @@ function fakeAgent(fs: MemoryFs): { session: { header: { cwd?: string } }; ctx: 
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       }
     }

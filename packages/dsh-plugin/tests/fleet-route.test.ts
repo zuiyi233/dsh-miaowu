@@ -55,7 +55,7 @@ function fakeContext(registry: unknown, session: "ok" | "missing" = "ok"): Conte
         if (key === "fs") {
           return { resolve: async (path: string): Promise<unknown> => ({ targetKey: path, displayPath: path }) };
         }
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },

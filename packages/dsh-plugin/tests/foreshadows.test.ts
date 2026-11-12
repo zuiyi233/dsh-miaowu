@@ -138,7 +138,7 @@ function fakeContext(fs: MemoryFs, cwd: string): Context {
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },
@@ -151,9 +151,8 @@ function fakeContext(fs: MemoryFs, cwd: string): Context {
 
 function realmForCase(fs: MemoryFs, cwd: string): WorkspaceRealm {
   return {
-    agent: {},
+    agent: {}, sandboxPolicy: { resolve: () => undefined },
     fs: fs as unknown as FileSystem,
-    sandboxPolicy: {},
     cwd,
     root: targetOf(cwd.replace(/^\/+/, "")),
   } as unknown as WorkspaceRealm;

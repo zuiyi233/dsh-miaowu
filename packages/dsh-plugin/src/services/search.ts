@@ -258,7 +258,7 @@ async function saveMeta(realm: WorkspaceRealm, meta: Record<string, string>): Pr
   if (target === undefined) return;
   // 前置条件: `.oh-story/index` 目录由宿主工作区初始化时创建(与 `.oh-story/` 本身一样);
   // 缺失时 writeText 抛错并显式暴露, 不静默重建目录.
-  await realm.fs.writeText(target, JSON.stringify(meta), undefined, undefined, undefined);
+  await realm.fs.writeText(target, JSON.stringify(meta), undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
 }
 
 async function loadFileIndex(realm: WorkspaceRealm, path: string): Promise<SearchFileIndex | undefined> {
@@ -275,7 +275,7 @@ async function saveFileIndex(realm: WorkspaceRealm, index: SearchFileIndex): Pro
     JSON.stringify({ path: index.path, version: index.version, lines: index.lines }),
     undefined,
     undefined,
-    undefined
+    realm.sandboxPolicy.resolve({ session: realm.agent.session })
   );
 }
 

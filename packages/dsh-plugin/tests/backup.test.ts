@@ -125,7 +125,7 @@ function setup(initial: Record<string, string> = {}): {
       }));
     }),
   } as unknown as FileSystem;
-  const realm = { fs, cwd: CWD, root: target(CWD) } as unknown as WorkspaceRealm;
+  const realm = { fs, cwd: CWD, root: target(CWD), sandboxPolicy: { resolve: () => undefined }, agent: {} as never, } as unknown as WorkspaceRealm;
   return { realm, read: (path: string): string | undefined => store.get(keyOf(path))?.content };
 }
 

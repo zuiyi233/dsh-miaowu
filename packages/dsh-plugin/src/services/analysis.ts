@@ -106,6 +106,8 @@ export { renderBookReport } from "./analysis-report.js";
 export type { ForeshadowStatusChange, SidecarDiff } from "./analysis-report.js";
 
 export const ANALYSIS_EXTENSION_NAME = "oh-story-analysis";
+/** 路由层 resolve 出的会话沙箱策略;writeText 第 5 参要它,真机缺省会 403。 */
+type AnalysisWritePolicy = ReturnType<WorkspaceRealm["sandboxPolicy"]["resolve"]>;
 const LIBRARY_ROOT = "拆文库";
 const ANALYSIS_ROOT = ".oh-story/analysis";
 const PROGRESS_FILE = "_progress.md";
@@ -462,11 +464,15 @@ export async function writeSidecar(
   fs: AnalysisFs,
   cwd: string,
   root: RealmRoot,
-  sidecar: BookSidecar
+  sidecar: BookSidecar,
+  writePolicy?: AnalysisWritePolicy
 ): Promise<string> {
   const path = `${ANALYSIS_ROOT}/${sidecar.book}.json`;
   const target = await resolveInside(fs, cwd, root, path);
-  await fs.writeText(target, `${JSON.stringify({ ...sidecar, schemaVersion: STATE_SCHEMA_VERSION }, null, 2)}\n`);
+  // 沙箱策略必须随写透传(与 workspace-route/audiobook 同模式):真机宿主对缺
+  // 省策略的插件写入按默认拒绝(403「当前 DSH 权限不允许修改该文件」),隔离
+  // 冒烟宿主的后端宽松才掩盖了这一点(真机走查实测)。
+  await fs.writeText(target, `${JSON.stringify({ ...sidecar, schemaVersion: STATE_SCHEMA_VERSION }, null, 2)}\n`, undefined, undefined, writePolicy);
   return path;
 }
 
@@ -583,7 +589,8 @@ async function parseSingleBook(
   root: RealmRoot,
   book: string,
   maxBytes: number,
-  mode: ParseMode
+  mode: ParseMode,
+  writePolicy?: AnalysisWritePolicy
 ): Promise<ParseBookReport> {
   const { files, failures } = await collectBookFiles(fs, cwd, root, book, maxBytes);
   // 旧 sidecar 一次读入:auto 跳过判定与重算 diff 都要用(force 也读,只为 diff 基线)。
@@ -605,7 +612,7 @@ async function parseSingleBook(
   // 纵深:重算(auto 命中变化或 force)与旧版对比产出 lastDiff;首次解析或零变化时不落字段。
   const diff = existing === undefined ? undefined : diffSidecars(existing, sidecar);
   const withDiff = diff === undefined || isEmptyDiff(diff) ? sidecar : { ...sidecar, lastDiff: diff };
-  await writeSidecar(fs, cwd, root, withDiff);
+  await writeSidecar(fs, cwd, root, withDiff, writePolicy);
   return {
     ...summarizeBook(withDiff),
     changed: true,
@@ -621,7 +628,8 @@ export async function parseAllBooks(
   cwd: string,
   root: RealmRoot,
   maxBytes: number,
-  options: ParseOptions = {}
+  options: ParseOptions = {},
+  writePolicy?: AnalysisWritePolicy
 ): Promise<ParseAllResult> {
   const mode = options.mode ?? "auto";
   const libraryBooks = await listAnalysisBooks(fs, cwd, root);
@@ -632,7 +640,7 @@ export async function parseAllBooks(
   const targets = options.book === undefined ? libraryBooks : [options.book];
   const books: ParseBookReport[] = [];
   for (const book of targets) {
-    books.push(await parseSingleBook(fs, cwd, root, book, maxBytes, mode));
+    books.push(await parseSingleBook(fs, cwd, root, book, maxBytes, mode, writePolicy));
   }
   // orphans:sidecar 存在而「拆文库/<书>/」已消失的书。只报告不删除(DSH fs 无删除 API)。
   const orphans = (await listSidecarBooks(fs, cwd, root)).filter((name) => !libraryBooks.includes(name));
@@ -726,7 +734,7 @@ async function handleAnalysis(
       if (body.mode !== "auto" && body.mode !== "force") throw new WorkspaceHttpError(400, "mode 必须是 auto 或 force。");
       mode = body.mode;
     }
-    const result = await parseAllBooks(realm.fs, realm.cwd, realm.root, options.maxBytes, { book, mode });
+    const result = await parseAllBooks(realm.fs, realm.cwd, realm.root, options.maxBytes, { book, mode }, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     send(response, 200, { books: result.books, orphans: result.orphans });
     return true;
   }
@@ -828,7 +836,7 @@ async function runBookReparse(book: string, realm: WorkspaceRealm): Promise<void
   for (;;) {
     state.running = true;
     try {
-      await parseAllBooks(realm.fs, realm.cwd, realm.root, WRITE_HOOK_MAX_BYTES, { book, mode: "auto" });
+      await parseAllBooks(realm.fs, realm.cwd, realm.root, WRITE_HOOK_MAX_BYTES, { book, mode: "auto" }, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     } catch (error) {
       // 失败只留痕,绝不影响保存;面板下一次手动解析仍可重建。
       console.error(`[oh-story-analysis] 拆文库「${book}」后台增量重解析失败:`, error);

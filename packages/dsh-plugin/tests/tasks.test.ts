@@ -133,7 +133,7 @@ const CWD = "/ws";
 const WS = "ws";
 
 function realmFor(fs: MemoryFs): WorkspaceRealm {
-  return { agent: {}, fs: fs as unknown as FileSystem, sandboxPolicy: {}, cwd: CWD, root: targetOf(WS) } as unknown as WorkspaceRealm;
+  return { agent: {}, fs: fs as unknown as FileSystem, sandboxPolicy: { resolve: () => undefined }, cwd: CWD, root: targetOf(WS) } as unknown as WorkspaceRealm;
 }
 
 function fakeContext(fs: MemoryFs): Context {
@@ -142,7 +142,7 @@ function fakeContext(fs: MemoryFs): Context {
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },
@@ -207,7 +207,7 @@ function realmForCase(fs: MemoryFs, cwd: string): { realm: WorkspaceRealm; conte
   const realm = {
     agent: {},
     fs: fs as unknown as FileSystem,
-    sandboxPolicy: {},
+    sandboxPolicy: { resolve: () => undefined },
     cwd,
     root: targetOf(root),
   } as unknown as WorkspaceRealm;
@@ -216,7 +216,7 @@ function realmForCase(fs: MemoryFs, cwd: string): { realm: WorkspaceRealm; conte
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },

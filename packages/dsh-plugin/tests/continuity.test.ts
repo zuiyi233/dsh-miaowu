@@ -135,7 +135,7 @@ function memoryFs(seed: Readonly<Record<string, string>> = {}): MemoryWorkspace 
     },
   };
 
-  const realm = { fs, cwd: CWD, root: targetOf(WS) } as unknown as WorkspaceRealm;
+  const realm = { fs, cwd: CWD, root: targetOf(WS), sandboxPolicy: { resolve: () => undefined }, agent: {} } as unknown as WorkspaceRealm;
   return {
     realm,
     writes,

@@ -122,7 +122,7 @@ function fakeContext(harness: Harness): Context {
     ctx: {
       get: (key: string): unknown => {
         if (key === "fs") return harness.fs;
-        if (key === "sandboxPolicy") return {};
+        if (key === "sandboxPolicy") return { resolve: () => undefined };
         return undefined;
       },
     },
@@ -311,6 +311,8 @@ describe("高风险写前快照守卫", () => {
       fs: harness.fs as unknown as FileSystem,
       cwd: CWD,
       root: targetOf(CWD),
+      sandboxPolicy: { resolve: () => undefined },
+      agent: {},
     } as unknown as WorkspaceRealm;
     const dispose = registerContinuityPreWriteGuard(2 * 1024 * 1024);
     expect(registerContinuityPreWriteGuard(2 * 1024 * 1024)).toBe(dispose);

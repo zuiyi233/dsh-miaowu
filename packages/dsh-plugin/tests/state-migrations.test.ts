@@ -137,7 +137,13 @@ function memoryFs(
 }
 
 function realmFor(state: MemoryWorkspace): StateInventoryRealm {
-  return { fs: state.fs as unknown as FileSystem, cwd: CWD, root: targetOf(WS) };
+  return {
+    fs: state.fs as unknown as FileSystem,
+    cwd: CWD,
+    root: targetOf(WS),
+    sandboxPolicy: { resolve: () => undefined } as unknown as StateInventoryRealm["sandboxPolicy"],
+    agent: { session: undefined } as unknown as StateInventoryRealm["agent"],
+  };
 }
 
 const SHELF = [

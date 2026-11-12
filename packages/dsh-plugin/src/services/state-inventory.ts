@@ -5,7 +5,9 @@
  * 主密钥只报存在性与字节数，密文信封只取版本字段。文件系统没有 mtime，
  * `lastWriteAt` 只能来自文档内登记的时间戳；拿不到就明确报 `unavailable`。
  */
+import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { FileSystem, FsTarget, FsVersion } from "@deepseek-ai/dsh-fs";
+import type { SandboxPolicyService } from "@deepseek-ai/dsh-sandbox-policy";
 import { readVersionedFile, WorkspaceHttpError } from "../workspace-route.js";
 import {
   STATE_DESCRIPTORS,
@@ -20,6 +22,9 @@ export interface StateInventoryRealm {
   readonly fs: FileSystem;
   readonly cwd: string;
   readonly root: FsTarget;
+  /** 迁移/盘点写入需要会话沙箱策略(真机宿主对缺省策略的插件写入按默认拒绝)。 */
+  readonly sandboxPolicy: SandboxPolicyService;
+  readonly agent: Agent;
 }
 
 /**

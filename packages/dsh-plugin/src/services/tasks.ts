@@ -403,14 +403,14 @@ async function saveRuns(realm: WorkspaceRealm, runs: readonly TaskRun[]): Promis
   runsMemory.set(realm.cwd, runs.map((run) => ({ ...run })));
   const target = await resolveTasksTarget(realm, RUNS_NAME);
   if (target === undefined) return;
-  await realm.fs.writeText(target, JSON.stringify(runs), undefined, undefined, undefined).catch(() => undefined);
+  await realm.fs.writeText(target, JSON.stringify(runs), undefined, undefined, sandboxFor(realm) as never).catch((error: unknown) => console.error("[oh-story-tasks] runs 持久化失败(内存态保留):", error));
 }
 
 async function saveCandidates(realm: WorkspaceRealm, items: readonly Candidate[]): Promise<void> {
   candidatesMemory.set(realm.cwd, items.map((item) => ({ ...item })));
   const target = await resolveTasksTarget(realm, CANDIDATES_NAME);
   if (target === undefined) return;
-  await realm.fs.writeText(target, JSON.stringify(items), undefined, undefined, undefined).catch(() => undefined);
+  await realm.fs.writeText(target, JSON.stringify(items), undefined, undefined, sandboxFor(realm) as never).catch((error: unknown) => console.error("[oh-story-tasks] candidates 持久化失败(内存态保留):", error));
 }
 
 function replaceRun(runs: readonly TaskRun[], next: TaskRun): TaskRun[] {

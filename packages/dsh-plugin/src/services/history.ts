@@ -228,7 +228,7 @@ async function writeSnapshots(realm: WorkspaceRealm, path: string, snapshots: re
   const target = await resolveHistoryTarget(realm, path);
   if (target === undefined) return;
   const text = snapshots.map((snapshot) => JSON.stringify(snapshot)).join("\n");
-  await realm.fs.writeText(target, text === "" ? "" : `${text}\n`, undefined, undefined, undefined);
+  await realm.fs.writeText(target, text === "" ? "" : `${text}\n`, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
 }
 
 async function appendAudit(realm: WorkspaceRealm, entry: AuditEntry): Promise<void> {
@@ -236,7 +236,7 @@ async function appendAudit(realm: WorkspaceRealm, entry: AuditEntry): Promise<vo
   if (target === undefined) return;
   const previous = (await readTextFile(realm, target)) ?? "";
   const line = JSON.stringify(entry);
-  await realm.fs.writeText(target, `${previous}${line}\n`, undefined, undefined, undefined);
+  await realm.fs.writeText(target, `${previous}${line}\n`, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
 }
 
 /** 核心 PUT 保存钩子:追加快照 + 审计. 同 version 重复触发直接跳过. */
@@ -316,7 +316,7 @@ export async function rollbackToVersion(
       snapshot.content,
       { kind: "replaceIfVersion", version: baseVersion as FsVersion },
       undefined,
-      undefined
+      realm.sandboxPolicy.resolve({ session: realm.agent.session })
     );
   } catch (error) {
     const mapped = mapFsError(error);
@@ -387,7 +387,7 @@ async function loadAnnotationMap(realm: WorkspaceRealm): Promise<Record<string, 
 async function saveAnnotationMap(realm: WorkspaceRealm, map: Record<string, Annotation[]>): Promise<void> {
   const target = await resolveStoreTarget(realm, ANNOTATIONS_NAME);
   if (target === undefined) return;
-  await realm.fs.writeText(target, JSON.stringify({ schemaVersion: STATE_SCHEMA_VERSION, ...map }), undefined, undefined, undefined);
+  await realm.fs.writeText(target, JSON.stringify({ schemaVersion: STATE_SCHEMA_VERSION, ...map }), undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
 }
 
 export async function listAnnotations(realm: WorkspaceRealm, path: string): Promise<Annotation[]> {

@@ -130,6 +130,9 @@ function realmFor(state: MemoryWorkspace): StateInventoryRealm {
     fs: state.fs as unknown as FileSystem,
     cwd: CWD,
     root: targetOf(WS),
+    // 写入按会话沙箱策略透传;内存 fs 忽略第 5 参,桩给空实现即可。
+    sandboxPolicy: { resolve: () => undefined } as unknown as StateInventoryRealm["sandboxPolicy"],
+    agent: { session: undefined } as unknown as StateInventoryRealm["agent"],
   };
 }
 

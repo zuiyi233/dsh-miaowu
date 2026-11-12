@@ -101,7 +101,7 @@ function setup(initial: Record<string, string> = {}): {
       }
     ),
   } as unknown as FileSystem;
-  const realm = { fs, cwd: CWD, root: target(CWD) } as unknown as WorkspaceRealm;
+  const realm = { fs, cwd: CWD, root: target(CWD), sandboxPolicy: { resolve: () => undefined }, agent: {} as never, } as unknown as WorkspaceRealm;
   return {
     realm,
     seed: (path: string, content: string, fileVersion: string): void => {

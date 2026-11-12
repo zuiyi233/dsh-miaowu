@@ -211,7 +211,7 @@ export async function loadShelf(realm: WorkspaceRealm): Promise<ShelfData> {
 export async function saveShelf(realm: WorkspaceRealm, data: ShelfData): Promise<void> {
   const target = await shelfTarget(realm);
   if (target === undefined) return;
-  await realm.fs.writeText(target, JSON.stringify({ schemaVersion: STATE_SCHEMA_VERSION, entries: data.entries }, null, 2), undefined, undefined, undefined);
+  await realm.fs.writeText(target, JSON.stringify({ schemaVersion: STATE_SCHEMA_VERSION, entries: data.entries }, null, 2), undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
 }
 
 async function childDirectories(

@@ -300,10 +300,10 @@ export async function applyStateMigration(
   try {
     for (const original of originals) {
       const target = await workspaceTarget(realm, joinRelative(backupDir, original.file.path));
-      await realm.fs.writeText(target, original.content);
+      await realm.fs.writeText(target, original.content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     }
     const manifestTarget = await workspaceTarget(realm, joinRelative(backupDir, MANIFEST_NAME));
-    await realm.fs.writeText(manifestTarget, `${JSON.stringify(manifest, null, 2)}\n`);
+    await realm.fs.writeText(manifestTarget, `${JSON.stringify(manifest, null, 2)}\n`, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
   } catch {
     throw new WorkspaceHttpError(500, "迁移备份写入失败，未修改任何原文。");
   }
@@ -331,7 +331,7 @@ export async function applyStateMigration(
       const outcome = await realm.fs.writeText(target, JSON.stringify(next), {
         kind: "replaceIfVersion",
         version: original.version,
-      });
+      }, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
       written.push({ file: original.file, content: original.content, version: outcome.version });
     }
   } catch {
@@ -343,7 +343,7 @@ export async function applyStateMigration(
     for (const item of [...written].reverse()) {
       try {
         const target = await workspaceTarget(realm, item.file.path);
-        await realm.fs.writeText(target, item.content, { kind: "replaceIfVersion", version: item.version });
+        await realm.fs.writeText(target, item.content, { kind: "replaceIfVersion", version: item.version }, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
         restored.push(item.file.path);
       } catch {
         failed.push(item.file.path);
@@ -405,7 +405,7 @@ export async function rollbackStateMigration(
 
   for (const file of snapshot) {
     const target = await workspaceTarget(realm, file.path);
-    await realm.fs.writeText(target, file.content);
+    await realm.fs.writeText(target, file.content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
   }
   return { restored: snapshot.length, backupDir: normalized };
 }

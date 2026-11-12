@@ -330,7 +330,11 @@ export async function loadSnoozes(realm: WorkspaceRealm, maxBytes: number): Prom
 
 async function saveJson(realm: WorkspaceRealm, rel: string, payload: unknown): Promise<void> {
   const target = await resolveInside(realm.fs, realm.cwd, realm.root, rel);
-  await realm.fs.writeText(target, JSON.stringify(payload, null, 2), undefined, undefined, undefined).catch(() => undefined);
+  // 沙箱策略随写透传(真机宿主对缺省策略的插件写入按默认拒绝);失败显式留痕,
+  // 不再静默吞掉——真机走查曾因这个吞错把 403 伪装成导入成功。
+  await realm.fs
+    .writeText(target, JSON.stringify(payload, null, 2), undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }))
+    .catch((error: unknown) => console.error(`[oh-story-foreshadows] 状态写入失败(${String(rel)}):`, error));
 }
 
 export async function saveForeshadows(realm: WorkspaceRealm, items: readonly Foreshadow[]): Promise<void> {
