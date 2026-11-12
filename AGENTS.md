@@ -49,6 +49,8 @@
 
 8. **`dsh-better-sidebar` 在本机根本挂不上，且不是我们造成的**：它 `inject: ["webServer","sessions","webRuntime","tools"]`，而 `webRuntime` 这个服务名在 rc.3 与 alpha.5 两套 cohort 里**都是 0 命中**（对照项 `trustedHosts` 两边各 16 命中，证明不是搜索姿势问题）。`dsh web` 启动只会报一行 `1 entry did not activate` 指向它。它的 peer 是 `^0.2.1-alpha.1`，**确实接受 rc.3**，所以是宿主缺服务、不是依赖解析失败——别为了它去降宿主版本。
 
+10. **插件 `writeText` 必须显式传会话沙箱策略（2026-11-13 真机实测）**：`realm.fs.writeText(target, content, expected?, signal?, sandboxPolicy?)` 的第 5 参在真机宿主按「缺省即拒」处理——省略或传 `undefined` 一律 403「当前 DSH 权限不允许修改该文件」（对已存在目录内的文件写也拒）；隔离冒烟宿主（native-dsh-smoke）后端宽松，缺省可写，**完全掩盖此类 bug**。正确写法（与 workspace-route/audiobook 同模式）：`realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }))`。连带教训：写路径上的 `.catch(() => undefined)` 会把 403 伪装成成功（foreshadows 导入曾"假成功"）——吞错必须显式 `console.error` 留痕。2026-11-13 已全插件清扫（f050097）：analysis/foreshadows/backup/search/history/tasks/bookshelf/state-migrations。
+
 9. **`koffi` 在本机是装不出的**：npm 分发的 tarball 不含预编译产物（两个 registry 的 `dist.integrity` 一致，排除镜像被改），其 install 脚本 `cnoke --prebuild` 在本机**静默空跑**（退出 0 但不产出 `build/`，缺 MSVC `cl.exe`）。后果：`dsh-fs-local` 的 `win32()` 里 `await import("koffi")` 才炸，启动不受影响（懒加载），但 Windows ACL 沙箱、原生目录选择器、`dsh-win32-process`、JSONL 会话持久化 worker 被真正用到时可能失败。另外 `npm i -g` 默认会用 `allow-scripts` 拦安装脚本，只需放行 `@deepseek-ai/dsh-subprocess-local,koffi,node-pty`（与冒烟脚本的 allowBuilds 对齐），`@google/genai` 与 `protobufjs` 保持拦截。
 
 ## 4. 验证要求
