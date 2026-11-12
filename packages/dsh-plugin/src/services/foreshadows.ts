@@ -19,7 +19,8 @@ import { STATE_SCHEMA_VERSION } from "./state-contract.js";
  * 参考 Scriverse 域 9(foreshadows + occurrences + listChapterForeshadowReminders +
  * snooze)与 NarraLume 域 3(foreshadows status/importance).
  * 无本地数据库,状态落 `.oh-story/foreshadows.json`,提醒抑制落
- * `.oh-story/foreshadows-snooze.json`.A3 sidecar 只读导入,不回写.
+ * `.oh-story/foreshadows-snooze.json`.A3 sidecar 永不回写;
+ * sidecar→状态机的导入是显式写路径(/import 兼容旧客户端,/import-sidecar 带 confirm 门禁).
  */
 
 export type ForeshadowStatus = "planned" | "planted" | "resolved" | "abandoned";
@@ -461,16 +462,15 @@ async function handleStatusChange(
   return { foreshadow: next, idempotentReplay: false };
 }
 
-async function handleImport(
+/**
+ * sidecar → 伏笔状态机的共享导入核心:同 book+title 已存在则跳过,
+ * 其余逐条 mapImportedForeshadow 创建;只写 .oh-story/foreshadows.json。
+ */
+async function runSidecarImport(
   realm: WorkspaceRealm,
-  request: IncomingMessage,
+  book: string,
   maxBytes: number
-): Promise<{ book: string; imported: number; skipped: number; foreshadows: Foreshadow[] }> {
-  const body = await jsonBody(request, maxBytes);
-  if (typeof body.book !== "string" || body.book.trim() === "" || !safeBookName(body.book.trim())) {
-    throw new WorkspaceHttpError(400, "book 参数非法。");
-  }
-  const book = body.book.trim();
+): Promise<{ imported: number; skipped: number; created: Foreshadow[] }> {
   const sidecar = await readAnalysisForeshadows(realm, book, maxBytes);
   if (sidecar === undefined) throw new WorkspaceHttpError(404, "该书尚未解析或 sidecar 已损坏,请先 POST /oh-story/analysis/parse。");
   const items = await loadForeshadows(realm, maxBytes);
@@ -487,7 +487,45 @@ async function handleImport(
     created.push(mapImportedForeshadow(entry, book));
   }
   if (created.length > 0) await saveForeshadows(realm, [...items, ...created]);
-  return { book, imported: created.length, skipped, foreshadows: created };
+  return { imported: created.length, skipped, created };
+}
+
+async function handleImport(
+  realm: WorkspaceRealm,
+  request: IncomingMessage,
+  maxBytes: number
+): Promise<{ book: string; imported: number; skipped: number; foreshadows: Foreshadow[] }> {
+  const body = await jsonBody(request, maxBytes);
+  if (typeof body.book !== "string" || body.book.trim() === "" || !safeBookName(body.book.trim())) {
+    throw new WorkspaceHttpError(400, "book 参数非法。");
+  }
+  const book = body.book.trim();
+  const outcome = await runSidecarImport(realm, book, maxBytes);
+  return { book, imported: outcome.imported, skipped: outcome.skipped, foreshadows: outcome.created };
+}
+
+/**
+ * 显式导入写路径(body { book, confirm: true }):confirm 门禁对齐 continuity/diagnostics
+ * 的既有写路径确认模式(400 + 文案);created 只回 {title, status} 摘要,不暴露完整实体。
+ */
+async function handleImportSidecar(
+  realm: WorkspaceRealm,
+  request: IncomingMessage,
+  maxBytes: number
+): Promise<{ imported: number; skipped: number; created: readonly { title: string; status: string }[] }> {
+  const body = await jsonBody(request, maxBytes);
+  if (body.confirm !== true) {
+    throw new WorkspaceHttpError(400, "导入拆书伏笔会写入 .oh-story/foreshadows.json，需要显式确认（confirm: true）。");
+  }
+  if (typeof body.book !== "string" || body.book.trim() === "" || !safeBookName(body.book.trim())) {
+    throw new WorkspaceHttpError(400, "book 参数非法。");
+  }
+  const outcome = await runSidecarImport(realm, body.book.trim(), maxBytes);
+  return {
+    imported: outcome.imported,
+    skipped: outcome.skipped,
+    created: outcome.created.map((item) => ({ title: item.title, status: item.status })),
+  };
 }
 
 async function handleSnooze(
@@ -532,6 +570,11 @@ export async function handleForeshadowsRequest(
     const rest = parts.slice(3);
     if (request.method === "POST" && rest.length === 1 && rest[0] === "import") {
       const result = await handleImport(realm, request, maxBytes);
+      send(response, 200, result);
+      return true;
+    }
+    if (request.method === "POST" && rest.length === 1 && rest[0] === "import-sidecar") {
+      const result = await handleImportSidecar(realm, request, maxBytes);
       send(response, 200, result);
       return true;
     }

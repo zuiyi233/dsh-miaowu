@@ -418,6 +418,88 @@ describe("foreshadows: import from A3 sidecar", () => {
   });
 });
 
+describe("foreshadows: import-sidecar confirm gate", () => {
+  const SIDECAR = JSON.stringify({
+    book: "斗破",
+    parsedAt: "2026-09-05T00:00:00.000Z",
+    sourceFiles: [],
+    entities: [],
+    relations: [],
+    timeline: [],
+    foreshadows: [
+      { title: "戒指老爷爷", status: "planted", note: "埋设", evidence: [{ path: "拆文库/斗破/正文.md", line: 3 }], evidenceText: "x" },
+      { title: "退婚之耻", status: "open", note: "待回收", evidenceText: "y" },
+      { title: "旧恩怨", status: "resolved", note: "已了结", evidenceText: "z" },
+    ],
+    scenes: [],
+  });
+  const seed = { ".oh-story/analysis/斗破.json": SIDECAR };
+  const IMPORT = "/oh-story/foreshadows/import-sidecar";
+
+  it("rejects without explicit confirm and writes nothing", async () => {
+    const { fs, files, cwd } = isolatedCase(seed);
+    // confirm 缺失与 false 都拒绝,文案对齐既有写路径确认模式。
+    const missing = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "斗破" });
+    expect(missing.status).toBe(400);
+    expect(bodyOf<{ error: string }>(missing).error).toContain("confirm: true");
+    const refused = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "斗破", confirm: false });
+    expect(refused.status).toBe(400);
+    // 两次拒绝都未落盘(门禁先于任何写路径;files 键无前导斜杠)。
+    expect(files.get(`${cwd.replace(/^\/+/, "")}/.oh-story/foreshadows.json`)).toBeUndefined();
+    // 门禁优先于 book 校验:book 非法但未 confirm 时,报 confirm 而非 book。
+    const missingBook = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "没这书" });
+    expect(missingBook.status).toBe(400);
+    expect(bodyOf<{ error: string }>(missingBook).error).toContain("confirm: true");
+  });
+
+  it("imports with confirm, counts and skips duplicates, returns {title,status} summaries", async () => {
+    const { fs, files, cwd } = isolatedCase(seed);
+    const first = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "斗破", confirm: true });
+    expect(first.status).toBe(200);
+    const firstBody = bodyOf<{ imported: number; skipped: number; created: readonly { title: string; status: string }[] }>(first);
+    expect(firstBody.imported).toBe(3);
+    expect(firstBody.skipped).toBe(0);
+    // created 是 {title, status} 摘要,不是完整实体。
+    expect(firstBody.created).toEqual([
+      { title: "戒指老爷爷", status: "planted" },
+      { title: "退婚之耻", status: "planted" },
+      { title: "旧恩怨", status: "resolved" },
+    ]);
+    // 只写 .oh-story/foreshadows.json,3 条落盘且 source=import。
+    const storeRoot = cwd.replace(/^\/+/, "");
+    const stored = files.get(`${storeRoot}/.oh-story/foreshadows.json`);
+    expect(stored).toBeDefined();
+    const items = JSON.parse(stored?.content ?? "{}") as { items: Foreshadow[] };
+    expect(items.items).toHaveLength(3);
+    for (const item of items.items) expect(item.source).toBe("import");
+    expect(files.has(`${storeRoot}/.oh-story/analysis/斗破.json`)).toBe(true); // sidecar 本身未被改动
+
+    // 重复导入:title 相同全部跳过,落盘不重复。
+    const second = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "斗破", confirm: true });
+    expect(second.status).toBe(200);
+    const secondBody = bodyOf<{ imported: number; skipped: number; created: readonly unknown[] }>(second);
+    expect(secondBody.imported).toBe(0);
+    expect(secondBody.skipped).toBe(3);
+    expect(secondBody.created).toEqual([]);
+    const after = JSON.parse(files.get(`${storeRoot}/.oh-story/foreshadows.json`)?.content ?? "{}") as { items: Foreshadow[] };
+    expect(after.items).toHaveLength(3);
+  });
+
+  it("keeps the legacy /import route contract intact alongside the new gate", async () => {
+    const { fs, cwd } = isolatedCase(seed);
+    // 旧 /import 无 confirm 门禁,响应仍带完整 foreshadows 实体(client 在用)。
+    const legacy = await callForeshadows(fs, cwd, "POST", "/oh-story/foreshadows/import", { book: "斗破" });
+    expect(legacy.status).toBe(200);
+    const legacyBody = bodyOf<{ book: string; imported: number; foreshadows: Foreshadow[] }>(legacy);
+    expect(legacyBody.book).toBe("斗破");
+    expect(legacyBody.imported).toBe(3);
+    expect(legacyBody.foreshadows[0]).toMatchObject({ title: "戒指老爷爷", source: "import" });
+    // 两条路径共享去重:旧路径导入后,新路径再导全跳过。
+    const gated = await callForeshadows(fs, cwd, "POST", IMPORT, { book: "斗破", confirm: true });
+    expect(bodyOf<{ imported: number; skipped: number }>(gated)).toMatchObject({ imported: 0, skipped: 3 });
+  });
+});
+
 describe("foreshadows: reminders and snooze", () => {
   it("returns due items per chapter and hides snoozed until expiry", async () => {
     const { fs, files, cwd } = isolatedCase();
