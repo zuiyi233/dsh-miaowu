@@ -998,6 +998,10 @@
 [data-oh-story-layout="compact"] .oh-story-brand-cluster strong > span { display: none; }
 [data-oh-story-layout="compact"] .oh-story-kind { padding-inline: 4px; font-size: 11px; }
 [data-oh-story-layout="compact"] .oh-story-brand button { width: 24px; height: 24px; }
+/* medium 树列只有 ~138px：品牌簇（✦ Oh Story + 类型徽标）会把 flex:none 的
+   操作按钮组挤成 0 宽并被 overflow:hidden 裁成不可见（走查 probe3 实测），
+   收起按钮还溢出树列右缘。medium 直接不画品牌簇，模式切换 tab 就在下方。 */
+[data-oh-story-layout="medium"] .oh-story-brand-cluster { display: none; }
 [data-oh-story-layout="compact"] .oh-story-mode-tabs { margin-inline: 0; }
 [data-oh-story-layout="compact"] .oh-story-mode-tabs button { padding-inline: 3px; font-size: 11px; }
 [data-oh-story-layout="compact"] .oh-story-file-folder > summary { padding-left: min(calc(5px + var(--oh-story-indent, 0px)), 19px); }
@@ -1030,6 +1034,12 @@
 [data-conversation-scroll][data-oh-story-workbench="game"][data-oh-story-layout="medium"]:has(> [data-slot="conversation.session"] > .oh-story-split-surface[data-open="true"]) {
   grid-template-columns: minmax(0, 1fr) clamp(360px, 42%, 440px);
 }
+/* 下行 grid-template-columns 在 medium 实际不生效：工具栏基础规则（见
+   .oh-game-studio .oh-game-toolbar）声明的 display:flex 是 display 属性的
+   唯一胜出者，grid-template-* 与子项 grid-column/row 在 flex 下整体无效，
+   compact/medium 实渲染为 flex-wrap 流式（走查 probe 实测无溢出）。保留
+   flex 是有意的：fork 的 .oh-game-export{order:-1} 依赖 flex 生效，且
+   game-500 修复已按 flex 验收；这里只留注释防止误以为网格在管布局。 */
 [data-oh-story-workbench="game"][data-oh-story-layout="medium"] .oh-game-toolbar { grid-template-columns: auto minmax(140px, 1fr) auto; }
 
 [data-conversation-scroll][data-oh-story-workbench="game"][data-oh-story-layout="compact"]:has(> [data-slot="conversation.session"] > .oh-story-split-surface[data-open="true"]) {
@@ -1059,6 +1069,10 @@
   box-shadow: 0 4px 14px rgb(0 0 0 / 12%);
 }
 [data-conversation-scroll][data-oh-story-workbench="game"][data-oh-story-layout="compact"] .oh-game-mobile-switcher button { min-width: 52px; min-height: 32px; }
+/* 同 medium：display:flex（基础规则）胜出，下面的 grid-template-columns/rows
+   与子项 grid-column/row 定位在 compact 全部无效，实际布局是 flex-wrap +
+   align-content:center（这两者对 flex 生效）+ min-height:101px 的两行预留。
+   子项网格定位注释保留上游 #104 的原始意图，供未来若改回 display:grid 参考。 */
 [data-conversation-scroll][data-oh-story-workbench="game"][data-oh-story-layout="compact"] .oh-game-toolbar {
   min-height: 101px;
   grid-template-columns: auto minmax(0, 1fr) 112px;
@@ -1319,9 +1333,13 @@
 [data-oh-story-workbench="video"][data-oh-story-layout="medium"] .oh-video-project select { width: 100%; }
 
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"]:has(> [data-slot="conversation.session"] > .oh-story-split-surface[data-open="true"]) { display: grid; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"]
+/* compact 单列宿主下 chat/composer 必须与 studio 同回第 1 列：基础 video 规则
+   （上方带 :has 前缀）以更高特异性把它们钉在 grid-column:2，会在单列模板外
+   造出隐式第 2 轨（走查实测仅 125px 宽，切「对话」后不可用）。这里补上同样
+   的 :has 前缀反超（特异性 +1 个属性选择器）。 */
+[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"]:has(> [data-slot="conversation.session"] > .oh-story-split-surface[data-open="true"])
   > [data-slot="conversation.session"] > :not(.oh-story-split-surface),
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"]
+[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"]:has(> [data-slot="conversation.session"] > .oh-story-split-surface[data-open="true"])
   > [data-composer-seat],
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-studio { grid-column: 1; }
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"][data-oh-studio-pane="studio"]
@@ -1330,11 +1348,14 @@
   > [data-composer-seat],
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"][data-oh-studio-pane="chat"] .oh-video-studio { display: none; }
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-game-mobile-switcher { display: flex; position: absolute; top: 8px; right: 8px; z-index: 20; border-color: var(--dsw-alias-border-l1); box-shadow: 0 4px 14px rgb(0 0 0 / 12%); }
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-toolbar { min-height: 142px; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 44px 44px 38px; align-content: center; gap: 2px 6px; padding: 4px 8px; }
+/* video compact 工具栏的权威配置在 video-studio.css（第三张注入样式表，
+   同特异性后注入胜出）：下面原 plugin.css 的 toolbar/tabs/project/stage 行
+   已被它整体覆盖成死规则（走查实测 toolbar h=100 非 142、tabs start 非 end），
+   留着只会让维护者误判实际布局，已删除；cluster 行仍生效（video-studio 未
+   覆盖）予以保留。⧉ 浮窗入口下移到「制作/对话」切换器（同锚点 40px 高）
+   之下，否则两个控件 28×28 全幅重叠、点击「对话」右侧会误触浮窗。 */
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-toolbar > .oh-workbench-cluster { grid-column: 1 / -1; grid-row: 1; width: fit-content; }
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-tabs { grid-column: 2; grid-row: 2; justify-self: end; }
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-project { grid-column: 1; grid-row: 2; }
-[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-stage { grid-column: 1 / -1; grid-row: 3; justify-self: start; }
+[data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-float-entry { top: 56px; }
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-stagebar { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 42px 38px; gap: 2px 6px; padding: 3px 7px; }
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-preview-shell { grid-template-rows: 86px minmax(0, 1fr); }
 [data-conversation-scroll][data-oh-story-workbench="video"][data-oh-story-layout="compact"] .oh-video-version-tabs { grid-column: 1; grid-row: 1; }
@@ -1394,6 +1415,16 @@
 /* Phase C: split panes span the tree/editor grid columns; floats are fixed
    viewport boxes that never push the columns. */
 .oh-story-split { display: flex; grid-column: 1 / 3; grid-row: 1; min-width: 0; min-height: 0; height: 100%; align-self: start; }
+/* story 宽/中的创作列钉住：行轨道 minmax(0,1fr) 钉死在视口高，长对话的溢出
+   逃逸给 scroller 而不是撑行，split 与被钳 pane 同高 → sticky 零行程（走查
+   probe3 实测滚动后创作列 y=-scrollTop；minmax(100%,auto)/max(100%,min-content)
+   等行模板在 Chrome 里均不随内容生长，已实测排除）。改由桥接层发布的
+   --oh-story-content-height（scroller.scrollHeight，RO 随内容增高重发布）把
+   split 撑到全滚动高：pane（钳视口高 + sticky top:0，含块即 split）获得
+   全程行程，树/编辑器常驻视口；短内容 scrollHeight=clientHeight，几何不变。
+   compact 的树/编辑器纵向堆叠不适用；drama 的 pane 另行吃满所在行（工具栏
+   行分割，见 drama 段），其长对话钉住维持走查基线（随内容滚走）。 */
+[data-oh-story-workbench="story"]:not([data-oh-story-layout="compact"]) .oh-story-split { height: var(--oh-story-content-height, 100%); }
 .oh-split-contents { display: contents; }
 .oh-split-pane { display: flex; min-width: 0; min-height: 0; flex: 1; }
 .oh-split-cell { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
@@ -1494,6 +1525,14 @@
 [data-workbench="drama"][data-drama-files="closed"] .oh-split-cell:has(> .oh-story-tree) + .oh-split-divider { display: none; }
 [data-workbench="drama"][data-drama-files="closed"] .oh-split-cell:has(> .oh-story-editor) { flex-grow: 1 !important; }
 [data-workbench="drama"] > .oh-story-editor { grid-column: 2; grid-row: 2; min-width: 0; border-left: 0; }
+/* drama 的分屏格从工具栏行（row 1）之下才开始：共享规则把 pane 强钳到
+   scroller 视口高（--oh-story-scroll-height），会恒定超出所在行一个工具栏
+   高度（wide 实测 44px 被宿主 overflow:hidden 裁掉编辑器底缘；compact 的
+   「文稿目录」浮层因此底部越界 44px 不可达——其 top/height 相对 sticky pane
+   这个真实包含块解析）。改为吃满所在行（行高 = 视口 - 实际工具栏高），
+   compact 浮层 top:82/height:calc(100%-82px) 恰好收在视口内，且工具栏换行
+   变高时依然自洽。sticky 保持（行未撑高时零行程，行为同走查基线）。 */
+.oh-story-split-surface[data-workbench="drama"][data-open="true"] > [data-oh-split-root] > [data-oh-split-pane] { height: 100%; max-height: 100%; }
 [data-workbench="drama"] > .oh-story-editor[data-drama-canvas] > header { display: none; }
 .oh-drama-workspace-toolbar { position: sticky; z-index: 12; top: 0; display: flex; min-width: 0; min-height: 44px; grid-column: 1 / 3; grid-row: 1; align-items: center; flex-wrap: wrap; gap: 8px 12px; box-sizing: border-box; padding: 7px 12px; border-bottom: 1px solid var(--os-border); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base); font: 12px/1.5 var(--dsw-font-family); }
 .oh-drama-workspace-brand { display: flex; min-width: 0; align-items: center; gap: 12px; }

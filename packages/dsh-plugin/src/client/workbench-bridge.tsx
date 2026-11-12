@@ -256,6 +256,10 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
     };
     const publishLayout = (): void => {
       scroller.style.setProperty("--oh-story-scroll-height", `${String(scroller.clientHeight)}px`);
+      // story 宽/中布局的创作列钉住依赖它：split 撑到全滚动高后，钳在视口高
+      // 的 sticky pane 才有行程（见 plugin.css 的 .oh-story-split 覆盖）。
+      // scroller 自身与 Chat flow 都在 ResizeObserver 上，内容增高会重发布。
+      scroller.style.setProperty("--oh-story-content-height", `${String(scroller.scrollHeight)}px`);
       // DSH 0.1.2 grows the seat with the streaming Todo panel while
       // --dsh-composer-height keeps reporting the bare input height. Publish the
       // measurement beside it rather than over it: the CSS takes the larger, so
@@ -328,6 +332,7 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       observer.disconnect();
       seats.disconnect();
       scroller.style.removeProperty("--oh-story-scroll-height");
+      scroller.style.removeProperty("--oh-story-content-height");
       scroller.style.removeProperty("--oh-story-composer-height");
       delete scroller.dataset.ohStoryLayout;
       delete scroller.dataset.ohStoryWorkbench;
