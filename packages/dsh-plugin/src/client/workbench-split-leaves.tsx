@@ -9,6 +9,7 @@ import { GROUP_ORDER, groupForPath, type WorkspacePayload, type WorkbenchMemory,
 import { endpoint, handleTabKey } from "./workbench-ui.js";
 import type { DramaEpisodeProduction } from "./drama-production.js";
 import { WorkbenchModeTabs } from "./workbench-mode-tabs.js";
+import { adjacentStoryChapters } from "./file-activity.js";
 import { JsonlPreview } from "./jsonl-preview.js";
 import { MarkdownPreview } from "./markdown-preview.js";
 import { FileTreeNodes, FileViewerHost } from "./workbench-file-tree.js";
@@ -18,6 +19,11 @@ import { DRAMA_PRODUCTION_FLOAT_ID, type FileBuffer } from "./workbench-state.js
 import type { FloatGeometry } from "./layout/free-window.js";
 
 export interface WorkbenchTreeLeafProps {
+  readonly workbenchModes: readonly WorkbenchMode[];
+  readonly dirtyPaths: ReadonlySet<string>;
+  readonly missingPaths: ReadonlySet<string>;
+  readonly storyFilesOpen: boolean;
+  readonly onToggleStoryFiles: () => void;
   readonly workbench: WorkbenchMode;
   readonly workspace: WorkspacePayload | undefined;
   readonly workspaceKind: WorkbenchMode | undefined;
@@ -39,6 +45,11 @@ export interface WorkbenchTreeLeafProps {
 
 /** 分栏左叶:品牌栏 + 模式页签 + 分组文件树(上游 #104 的 drama 折叠行为在此保持)。 */
 export function WorkbenchTreeLeaf({
+  workbenchModes,
+  dirtyPaths,
+  missingPaths,
+  storyFilesOpen,
+  onToggleStoryFiles,
   workbench,
   workspace,
   workspaceKind,
@@ -82,6 +93,13 @@ export function WorkbenchTreeLeaf({
       <div className="oh-story-brand">
         <span className="oh-story-brand-cluster"><strong>✦ <span>Oh Story</span></strong>{workspaceKind !== undefined && <span className="oh-story-kind">{workspaceKind === "story" ? "小说" : "短剧"}</span>}</span>
         <span className="oh-story-brand-actions">
+          {workbench === "story" && <button
+            type="button"
+            className="oh-story-files-toggle"
+            aria-label={storyFilesOpen ? "收起小说目录" : "展开小说目录"}
+            aria-expanded={storyFilesOpen}
+            onClick={onToggleStoryFiles}
+          >目录</button>}
           {featureList.map((feature) => <button
             key={feature.id}
             type="button"
@@ -95,7 +113,7 @@ export function WorkbenchTreeLeaf({
           <button hidden={workbench === "drama"} onClick={() => { applyWorkbenchPreference("closed"); }} title="收起创作工作台" aria-label="收起创作工作台">×</button>
         </span>
       </div>
-      {workspace !== undefined && workbench !== "drama" && <WorkbenchModeTabs className="oh-story-mode-tabs" current={workbench} onSelect={selectWorkbench} />}
+      {workspace !== undefined && workbench !== "drama" && <WorkbenchModeTabs className="oh-story-mode-tabs" current={workbench} modes={workbenchModes} onSelect={selectWorkbench} />}
       {error !== undefined && <div className="oh-story-error">{error}</div>}
       {workspace?.metadataErrors.map((message) => <div className="oh-story-warning" key={message}>{message}</div>)}
       <nav ref={navRef} aria-label={workbench === "story" ? "小说项目文件" : "短剧项目文件"}>
@@ -109,6 +127,8 @@ export function WorkbenchTreeLeaf({
               expanded={expanded}
               selected={selected}
               activityPath={activityPath}
+              dirtyPaths={dirtyPaths}
+              missingPaths={missingPaths}
               onToggle={toggleGroup}
               onSelect={openDramaDocument}
             />
@@ -152,6 +172,16 @@ export interface WorkbenchEditorLeafProps {
   readonly rememberEditorPosition: () => void;
   readonly setBuffers: (update: WorkbenchMemory["buffers"] | ((current: WorkbenchMemory["buffers"]) => WorkbenchMemory["buffers"])) => void;
   readonly setSelected: (update: string | undefined | ((current: string | undefined) => string | undefined)) => void;
+  readonly revealPath: (path: string) => void;
+  readonly storySidebarCollapsed: boolean;
+  readonly onToggleStorySidebar: () => void;
+}
+
+/** 正文词数:CJK 按字计,拉丁按词计,和足迹条上的字数口径一致。 */
+function countCreativeWords(text: string): number {
+  const cjk = text.match(/[一-鿿㐀-䶿]/gu)?.length ?? 0;
+  const latin = text.replace(/[一-鿿㐀-䶿]/gu, " ").match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/gu)?.length ?? 0;
+  return cjk + latin;
 }
 
 /** 分栏右叶:编辑器(源码/预览/媒体/生产视图)与冲突、保存等头部操作(原样迁移)。 */
@@ -187,18 +217,41 @@ export function WorkbenchEditorLeaf({
   textareaRef,
   rememberEditorPosition,
   setBuffers,
-  setSelected
+  setSelected,
+  revealPath,
+  storySidebarCollapsed,
+  onToggleStorySidebar
 }: WorkbenchEditorLeafProps) {
   const selectedLabel = selected ?? `在当前 DSH workspace 中选择${workbenchLabel(workbench)}文件`;
   const selectedBasename = selected?.split("/").at(-1) ?? selectedLabel;
   const dirty = buffer?.source === "human" && buffer.content !== buffer.saved;
   const saving = buffer?.saving === true;
   const fileError = buffer?.error;
+  const selectedDirname = selected !== undefined && selected.includes("/") ? selected.slice(0, selected.lastIndexOf("/") + 1) : undefined;
+  const chapterNav = workbench === "story" ? adjacentStoryChapters(workspace?.files ?? [], selected) : {};
+  const hasChapterNav = workbench === "story" && (chapterNav.prev !== undefined || chapterNav.next !== undefined);
+  const storyWordCount = workbench === "story" && markdown && buffer !== undefined ? countCreativeWords(buffer.content) : undefined;
   return (
     <main className="oh-story-editor" data-oh-leaf="editor" data-drama-canvas={dramaCanvasActive || undefined}>
       <header hidden={dramaCanvasActive}>
-        <span className="oh-story-editor-path" title={selected}><span>{selectedLabel}</span><strong>{selectedBasename}</strong></span>
+        {workbench === "story" && <button
+          type="button"
+          className="oh-story-sidebar-toggle"
+          title={storySidebarCollapsed ? "展开文件目录" : "收起文件目录"}
+          aria-label={storySidebarCollapsed ? "展开文件目录" : "收起文件目录"}
+          aria-expanded={!storySidebarCollapsed}
+          onClick={onToggleStorySidebar}
+        >{storySidebarCollapsed ? "☰" : "◧"}</button>}
+        <span className="oh-story-editor-path" title={selected}>
+          <span>{selectedDirname !== undefined && <em className="oh-story-editor-breadcrumb">{selectedDirname}</em>}{selectedBasename}</span>
+          <strong>{selectedBasename}</strong>
+        </span>
         <div className="oh-story-editor-actions">
+          {hasChapterNav && <div className="oh-story-chapter-steps" role="group" aria-label="快捷切换章节">
+            <button type="button" className="oh-story-chapter-step" disabled={chapterNav.prev === undefined} title={chapterNav.prev === undefined ? "已是第一章" : `上一章：${chapterNav.prev}`} onClick={() => { if (chapterNav.prev !== undefined) revealPath(chapterNav.prev); }}>← 上一章</button>
+            <button type="button" className="oh-story-chapter-step" disabled={chapterNav.next === undefined} title={chapterNav.next === undefined ? "已是最新章" : `下一章：${chapterNav.next}`} onClick={() => { if (chapterNav.next !== undefined) revealPath(chapterNav.next); }}>下一章 →</button>
+          </div>}
+          {storyWordCount !== undefined && <span className="oh-story-word-count" aria-label={`正文 ${String(storyWordCount)} 字`}>{storyWordCount.toLocaleString("zh-Hans-CN")} 字</span>}
           {(previewable || productionAvailable || selectedViewer !== undefined) && !selectedMedia && <div className="oh-story-editor-tabs" role="tablist" aria-label={productionAvailable ? "短剧文档查看方式" : markdown ? "Markdown 查看方式" : "JSONL 查看方式"}>
             {visibleEditorModes.map((mode) => <button
               type="button"

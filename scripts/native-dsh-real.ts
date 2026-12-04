@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { isPackedPluginSkillPath } from "./release-identity.mjs";
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dshVersion = process.env.DSH_TEST_VERSION ?? "0.2.2-rc.1";
+const dshVersion = process.env.DSH_TEST_VERSION ?? "0.2.2-rc.5";
 /** Exact WebSocket route carrying every Typert Remote stream. */
 const REMOTE_STREAM_MUX_PATH = "/api/remote.mux";
 

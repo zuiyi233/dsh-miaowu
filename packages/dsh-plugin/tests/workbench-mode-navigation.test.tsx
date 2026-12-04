@@ -33,11 +33,26 @@ describe("WorkbenchModeTabs", () => {
     expect(focus).toHaveBeenCalledTimes(2);
     expect(preventDefault).toHaveBeenCalledTimes(2);
   });
+
+  it("renders and traverses only visible modes", () => {
+    const modes = ["drama", "video"] as const;
+    const onSelect = vi.fn();
+    const markup = renderToStaticMarkup(<WorkbenchModeTabs className="x" modes={modes} current="drama" onSelect={onSelect} />);
+    expect(markup).not.toContain(">小说</button>");
+    expect(markup).not.toContain(">游戏</button>");
+    expect(markup.match(/role="tab"/gu)).toHaveLength(2);
+    const tablist = WorkbenchModeTabs({ className: "x", modes, current: "drama", onSelect });
+    const buttons = tablist.props.children as readonly { readonly props: { readonly onKeyDown: (event: unknown) => void } }[];
+    const focus = vi.fn();
+    buttons[0]?.props.onKeyDown({ key: "ArrowLeft", preventDefault: vi.fn(), currentTarget: { parentElement: { querySelectorAll: () => [{ focus }, { focus }] } } });
+    expect(onSelect).toHaveBeenLastCalledWith("video");
+    expect(focus).toHaveBeenCalledOnce();
+  });
 });
 
 describe("narrow Chat entry", () => {
   it("hides the game and video Chat buttons where 制作/对话 owns the same state", () => {
-    expect(css("plugin.css")).toMatch(/\[data-oh-story-workbench="game"\]\[data-oh-story-layout="compact"\] \.oh-game-toolbar-actions \{ display: none; \}/u);
+    expect(css("plugin.css")).toMatch(/\[data-oh-story-workbench="game"\]\[data-oh-story-layout="compact"\] \.oh-game-chat-toggle \{ display: none; \}/u);
     expect(css("video-studio.css")).toMatch(/\[data-oh-story-workbench="video"\]\[data-oh-story-layout="compact"\] \.oh-video-chat-toggle \{ display:none; \}/u);
   });
 

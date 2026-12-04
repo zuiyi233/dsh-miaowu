@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { bundledKnowledgePath } from "./bundled-paths.js";
 
 export const OH_STORY_ROLE_NAMES = [
   "chapter-extractor",
@@ -21,10 +21,7 @@ function roleBody(source: string): string {
 }
 
 export function defaultBundledRoleRoot(): string {
-  const current = dirname(fileURLToPath(import.meta.url));
-  return basename(current) === "src"
-    ? resolve(current, "../../knowledge/oh-story/roles")
-    : resolve(current, "oh-story/roles");
+  return bundledKnowledgePath(import.meta.url, "oh-story/roles");
 }
 
 export async function loadBundledRole(
@@ -54,4 +51,11 @@ export async function loadBundledRole(
     "",
     body
   ].join("\n");
+}
+
+export async function loadBundledRolePersonas(
+  roleRoot = defaultBundledRoleRoot()
+): Promise<ReadonlyMap<OhStoryRoleName, string>> {
+  return new Map(await Promise.all(OH_STORY_ROLE_NAMES.map(async (role) =>
+    [role, await loadBundledRole(role, roleRoot)] as const)));
 }

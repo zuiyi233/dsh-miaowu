@@ -12,7 +12,7 @@ import {
   OH_STORY_REFERENCE_TOOL_NAME
 } from "./reference-tool.js";
 import { markOhStoryRoleSession, observeOhStoryRoleDescriptor, ohStoryRoleLabel, ohStoryRoleOfSession } from "./role-identity.js";
-import { OH_STORY_ROLE_NAMES, loadBundledRole, type OhStoryRoleName } from "./role-provider.js";
+import { OH_STORY_ROLE_NAMES, loadBundledRolePersonas, type OhStoryRoleName } from "./role-provider.js";
 
 export const OH_STORY_ROLE_TOOL_NAME = "oh_story_role";
 interface RoleStartRequest {
@@ -32,27 +32,42 @@ interface RoleRun {
   dispose(): Promise<void>;
 }
 
-interface ManagedRoleSpec {
+interface ManagedRoleSpec extends Pick<RoleStartRequest, "parent" | "prompt" | "maxDepth"> {
   readonly provider: string;
   readonly label: string;
   readonly childId: SessionId;
-  readonly request: Pick<RoleStartRequest, "parent" | "prompt" | "maxDepth">;
   readonly signal: AbortSignal;
   readonly delivery: "caller";
 }
 
-/** Local seam types also let TypeScript consumers use the older DSH declarations. */
-export type OhStoryRoleSubagents = {
+/** Structural contract for DSH `>=0.2.2-rc.5` managed subagent activation. */
+export interface OhStoryRoleSubagents {
   startActivation(spec: ManagedRoleSpec): Promise<{
     readonly childId: SessionId;
     readonly result: Promise<SubagentResult>;
     dispose(): Promise<void>;
   }>;
-} | {
-  start(provider: string, request: RoleStartRequest): Promise<RoleRun>;
-};
+}
 
 const configuredRoleAgents = new WeakSet<Agent>();
+
+/**
+ * Filter requested role tools to names that are both visible to `agent` AND present
+ * in the global tool layer (never scope-local-only tools), because DSH's
+ * `tools.restrict({ allow })` throws if `allow` contains any non-inherited tool name.
+ */
+function restrictableRoleTools(
+  tools: { get?(name: string, scope?: Agent): unknown } | undefined,
+  agent: Agent | undefined,
+  requested: readonly string[]
+): readonly string[] {
+  if (typeof tools?.get !== "function") return requested;
+  // DSH 0.2.3+ exposes apply_patch alongside edit; grant it to roles that allow edit when present on the host.
+  const expanded = requested.includes("edit") && !requested.includes("apply_patch")
+    ? [...requested, "apply_patch"]
+    : requested;
+  return expanded.filter((name) => tools.get!(name) !== undefined && tools.get!(name, agent) !== undefined);
+}
 
 function configureRoleAgent(agent: Agent, role: OhStoryRoleName, persona: string, allow: readonly string[]): void {
   if (configuredRoleAgents.has(agent)) return;
@@ -64,15 +79,13 @@ function configureRoleAgent(agent: Agent, role: OhStoryRoleName, persona: string
     order: systemPrompt.getSectionOrder("DEPLOYMENT_PERSONA_PREFIX"),
     text: persona
   });
-  tools.restrict({ allow });
+  tools.restrict({ allow: restrictableRoleTools(tools, agent, allow) });
   markOhStoryRoleSession(agent.session, role);
   configuredRoleAgents.add(agent);
 }
 
 async function startRole(runtime: OhStoryRoleSubagents, role: OhStoryRoleName, request: RoleStartRequest): Promise<RoleRun> {
-  if (!("startActivation" in runtime)) return runtime.start("spawn", request);
-  // The new seam accepts no persona/tool filter. Configure this reserved child in
-  // agent/created, which DSH awaits before admitting its first model request.
+  // Configure this reserved child in agent/created, which DSH awaits before admitting its first model request.
   const childId = randomUUID() as SessionId;
   let configured = false;
   const unobserve = request.parent.ctx.on("agent/created", ({ agent }) => {
@@ -85,7 +98,9 @@ async function startRole(runtime: OhStoryRoleSubagents, role: OhStoryRoleName, r
       provider: "spawn",
       label: request.label,
       childId,
-      request: { parent: request.parent, prompt: request.prompt, maxDepth: request.maxDepth },
+      parent: request.parent,
+      prompt: request.prompt,
+      maxDepth: request.maxDepth,
       signal: request.signal,
       delivery: "caller"
     });
@@ -127,11 +142,11 @@ function resultText(output: readonly ContentBlock[]): string {
   return output.map((block) => block.type === "text" ? block.text : JSON.stringify(block)).join("\n");
 }
 
-export async function createOhStoryRoleTool(subagents?: OhStoryRoleSubagents): Promise<ToolDefinition> {
-  const personas = new Map<OhStoryRoleName, string>();
-  await Promise.all(OH_STORY_ROLE_NAMES.map(async (role) => {
-    personas.set(role, await loadBundledRole(role, undefined, "native-tools"));
-  }));
+export async function createOhStoryRoleTool(
+  subagents?: OhStoryRoleSubagents,
+  loadedPersonas?: ReadonlyMap<OhStoryRoleName, string>
+): Promise<ToolDefinition> {
+  const personas = loadedPersonas ?? await loadBundledRolePersonas();
   return defineTool({
     name: OH_STORY_ROLE_TOOL_NAME,
     description: "Run one focused Oh Story specialist as a child of the current DSH Agent. The child inherits DSH model, workspace, permissions, lifecycle, and UI.",
@@ -165,8 +180,7 @@ export async function createOhStoryRoleTool(subagents?: OhStoryRoleSubagents): P
       if (exec.agent === undefined) throw new Error("oh_story_role requires a calling DSH Agent.");
       const persona = personas.get(args.role);
       if (persona === undefined) throw new Error(`Oh Story Role ${args.role} is not bundled.`);
-      const allowed = roleToolFilter(args.role).allow.filter((name) =>
-        exec.agent?.ctx.tools.get(name, exec.agent) !== undefined);
+      const allowed = restrictableRoleTools(exec.agent.ctx.tools, exec.agent, roleToolFilter(args.role).allow);
       const runtime = subagents ?? exec.agent.ctx.get("subagents");
       if (runtime === undefined) throw new Error("oh_story_role requires the DSH subagent runtime.");
       const run = await startRole(runtime, args.role, {
@@ -199,35 +213,27 @@ export async function createOhStoryRoleTool(subagents?: OhStoryRoleSubagents): P
 }
 
 export async function registerOhStoryRoleTool(context: Context): Promise<void> {
-  const [definition, referenceDefinition] = await Promise.all([
-    createOhStoryRoleTool(context.subagents),
+  const [personas, referenceDefinition] = await Promise.all([
+    loadBundledRolePersonas(),
     createOhStoryReferenceTool()
   ]);
+  const definition = await createOhStoryRoleTool(context.subagents, personas);
+  if (context.fiber?.uid === null) return;
   context.tools.register(referenceDefinition);
   context.tools.guard(bundledReferenceGuard(referenceDefinition, context.tools));
-  if ("startActivation" in context.subagents) {
-    // Managed children remain in DSH's durable catalog. Reapply the same Role on
-    // a resumed child, whose descriptor already exists instead of being appended.
-    const personas = new Map(await Promise.all(OH_STORY_ROLE_NAMES.map(async (role) =>
-      [role, await loadBundledRole(role, undefined, "native-tools")] as const)));
-    context.on("agent/created", ({ agent }) => {
-      const events = agent.session.ownEvents();
-      for (const event of events) observeOhStoryRoleDescriptor(agent.session, event);
-      const role = ohStoryRoleOfSession(agent.session);
-      if (role === undefined) return;
-      const descriptor = events.find((event) => event.type === "subagent/descriptor")?.data as {
-        readonly persona?: unknown;
-        readonly toolFilter?: unknown;
-      } | undefined;
-      // DSH already restores these fields from pre-activation Role sessions.
-      if (typeof descriptor?.persona === "string" && descriptor.toolFilter !== undefined) return;
-      const persona = personas.get(role);
-      if (persona === undefined) return;
-      const tools = agent.ctx.get("tools");
-      const allow = roleToolFilter(role).allow.filter((tool) => tools?.get(tool, agent) !== undefined);
-      configureRoleAgent(agent, role, persona, allow);
-    });
-  }
+  // Managed children remain in DSH's durable catalog. Reapply the same Role on
+  // a resumed child, whose descriptor already exists instead of being appended.
+  context.on("agent/created", ({ agent }) => {
+    const events = agent.session.ownEvents();
+    for (const event of events) observeOhStoryRoleDescriptor(agent.session, event);
+    const role = ohStoryRoleOfSession(agent.session);
+    if (role === undefined) return;
+    const persona = personas.get(role);
+    if (persona === undefined) return;
+    const tools = agent.ctx.get("tools");
+    const allow = restrictableRoleTools(tools, agent, roleToolFilter(role).allow);
+    configureRoleAgent(agent, role, persona, allow);
+  });
   let dispose: (() => void) | undefined;
   const mount = (): void => { dispose ??= context.tools.register(definition); };
   const unmount = (): void => { dispose?.(); dispose = undefined; };

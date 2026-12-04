@@ -1,71 +1,56 @@
-# Story And Script Rubric
+# 故事大纲与剧本核查清单
 
-## Story promise, episode shape, and serial memory
+按归属分别路由：大纲、改编对照表与多集导入索引问题退回 `short-drama-develop`；单集《剧本.md》问题退回 `short-drama-write`。
 
-- **Promise & engine (`STY-01`–`STY-06`)**: protagonist, active pursuit, costly opposition, and recurring audience payoff are stated concretely rather than replaced by a genre label; escalation alters power, knowledge, relationship, exposure, cost, or time rather than repeating the same misunderstanding, humiliation, rescue, or reveal; setups/payoffs and episode handoffs resolve to explicit records.
-- **Episode arc & agency (`STY-13`, `SCR-13`, `SCR-15`)**:
-  - Opening pressure, protagonist want, resisting force, directional turn, local dramatic result before the outgoing hook, and exact next-episode entry state are legible from the screenplay alone (an episode that pauses an unfinished action without landing a local result fails `STY-13`).
-  - The protagonist's choice causes the result (or earlier action triggered the external arrival and present response).
-  - When a turn is framed as a consequential choice (`SCR-13`), both directions protect a live value and the chosen action causes a perceptible cost (leave inactive for single-path pursuit; fail if one direction was already valueless/impossible or if a cost/deadline was invented at decision time).
-  - Payoffs preserve established residue rather than replacing meaning with a slogan (`SCR-15`), and post-result beats do not contradict consequences declared irreversible.
-  - Capacity estimates (`STY-16`) are informational only; rhythm checks use only an accepted profile ([below](#rhythm-profile-rev-12)).
-- **Foreknowledge & authorized ability (`STY-17`)**: separate the **contract layer** (scope, failure conditions, cost, reliability accepted in the story engine before first use) from the **disclosure layer** (current episode knowledge). Partial disclosure is normal suspense, not a defect. Fail when:
-  - A later ability or exemption traces to no contract clause (retroactive widening), or a disclosed rule is violated without an unreliable-device contract;
-  - Stripping the device leaves no protagonist choice, or the author invents ad-hoc timeline limits/costs to weaken the protagonist or dilute genre payoff;
-  - An on-screen readable device carrier conflicts with a global `no-text` policy.
-- **Entry, character arc, and contested evidence (`STY-12`, `STY-15`, `SCR-14`)**:
-  - First episode enters on an active window rather than dumping the backstory reservoir; world truth, character beliefs, and audience knowledge stay distinct; serial memory preserves relationship state, information permissions, setup debt, and physical handoff.
-  - Every claimed character change shows a pressure test, choice/retreat, local result, cost, and changed visible strategy (`STY-12`).
-  - Each evidence carrier separates what it directly proves from unresolved inference (`STY-15`). When a belief change hinges on contested evidence (`SCR-14`), response stays within what was proved (or intentionally preserves uncertainty), at least one visible state change narrows live explanations or alters the next action (mere photographing/bagging/logging is not a turn), and any continuity-dependent proof (sealing, position, lack of contact) is preserved by preceding action rather than asserted by a label.
+## 1. 开发与改编阻断级核查（路由 → `short-drama-develop`）
 
-## Adaptation fidelity (`STY-07`, `STY-30`, `REV-03`)
+- **推进与因果底线**：冲突升级须带来真实处境变化，不原地换大嗓门车轱辘重演（`STY-03 · reviewed_invariant`）；上下集承接与伏笔埋收引用均指向已知记录、未定项明标（`STY-05 · reviewed_invariant`）；揭秘与反转须从前文事实顺理成章推出并真正改写局势、认知或关系（`STY-09 · reviewed_invariant`）。
+- **原著改编保真与重排衔接**：守住原著核心人物立场、处事路数、核心关系与主线脉络，合并人物/场景保住戏剧作用与信息差（`STY-07 · reviewed_invariant`，违背时按 `REV-03` 成对列原著与改动原文）；立项简报必保事实在本轮落地或标明延后集号（`STY-23 · reviewed_invariant`）；`move_earlier` / `cold_open` 重排须补足前置铺垫或时间线依据并调整原位（`STY-29 · reviewed_invariant`）。
+- **多集剧本导入索引（`STY-18 · structural_invariant`）**：核查是否经精确字节索引读取并通过 `verify` 校验总长、区间、集号递增序与行号对应，原稿变动已重建索引且 `merge` 未写入索引声明外的未知集号。
 
-Active only when adapting a source (`项目开发/adaptation-map.jsonl`):
+## 2. 剧本阻断级核查（路由 → `short-drama-write`）
 
-- **Core character stance & main line (`STY-07`)**: core characters keep their source stance toward the protagonist, mode of action, and relationships unless the creator accepted the change (turning a supporter into an oppressor or reversing a relationship without acceptance is a finding citing source fact + screenplay line per `REV-03`).
-- **Explicit `add` mappings (`STY-30`)**: every character, scene, or opponent absent from the source must be registered as its own `add` mapping with its function, why existing source material cannot carry it, checked source facts, and a brief line for the creator (hiding additions inside `change_carrier`/`merge`/`move_earlier` is a `craft_default` finding; manufacturing an opponent solely to hit `opposed_reversals_per_episode_min` is reported as a profile deviation instead).
+- **可演外化（`SCR-03 · reviewed_invariant`）**：关键剧情转折的心理变化须外化为可拍摄动作、物证状态变化或明确标注的 `[VO]`/`[OS]`，不拿大段纯心理说明替代戏剧行动。
+- **制作标记语法与 `[连续性]` 边界**：`[画面文字]`、`[VO]`/`[OS]`、`[SFX]`、`[连续性]`、`[转场]` 使用规定固定语法且指代清晰（`SCR-05 · structural_invariant`）；`[连续性]` 只记录前文动作已演出的状态变化，不得靠一行备注空口断言镜头外“从未发生某事或从未接触某物”（`SCR-25 · reviewed_invariant`）。正文不混入镜头景别或生图咒语。
+- **前文硬代价与上游原意守真**：后文动作公然推翻前文已写死的硬代价、伤病或物证前提时，按 `CON-02 · reviewed_invariant` 报错；创作者未提限制而执笔人擅自删改、磨平上游已拍板核心冲突原意时，按 `REV-03 · reviewed_invariant` 成对列上下游原文打回。
 
-## Scene, action, and dialogue (`SCR-01`–`SCR-24`)
+## 3. 多元题材防误杀护栏（`craft_default` / `taste_option`，不触发 `REVISE`）
 
-- **Scene test**: conflict/pursuit scenes must establish agenda, opposing force, traceable leverage/cost/choice that breaks the prior strategy (an opponent merely falling silent or leaving without lost leverage fails), and an exit state pressuring the next scene. Quiet, atmospheric, ritual, montage, or consequence-processing scenes pass when they deliver a legible change in knowledge, relationship, pressure, rhythm, or state.
-- **Action & production meaning (`SCR-16`, `SCR-17`)**:
-  - Internal states use playable behavior, evidence, or tagged `[VO]`/`[OS]`; on-screen text (`[画面文字]`), prop text, `[音效]`, and `[转场]` are explicitly tagged; prose avoids camera/prompt boilerplate; redundant `[连续性]` tags repeating an already explicit exit action are flagged.
-  - Central participants supplying leverage or cost remain strategically active through the turn rather than turning into passive props, and obstacles are not erased by newly invented resources/permissions or ungrounded outside rescue.
-  - Foregrounded literal deadlines (`SCR-16`) must have a feasible action chain or legible compression/method change/failure (never upgrade qualitative urgency into invented timestamps).
-  - Bounded attempt/turn/breath counts (`SCR-17`) must complete their required visible state inside each unit boundary.
-- **Dialogue (`SCR-08`, `SCR-09`)**:
-  - Lines respond to the prior move and alter the next with distinct character voices, without restating a just-performed action or explaining an already visible mechanism a second time.
-  - Parentheticals contain only simultaneous delivery/tactic cues, leaving physical actions and prop changes to action lines (`SCR-08`).
-  - Splitting a long speech requires an inserted action that changes tactic and provides a sourced cut point; speeches with no internal turn are shortened rather than split with a filler glance/pause (`SCR-09`).
+以下各项属于创作工艺与题材调性取舍，确有损戏之处最多记 `minor` / `note` 建议，**绝不据此打回**：
 
-## Rhythm profile (`REV-12`)
+- **不把“每场必有正面对手翻转”当跨题材死门槛**：悬疑线索勘验、规则怪谈异常铺垫、情感/生活流暗流拉扯与过场呼吸戏，只要推进了信息增量、悬念压迫感、关系分寸或连戏状态即合格。
+- **高潮与阶段结算随题材而定**：不拿“高潮三要素缺一不可”作扣分门槛；悬疑揭拼图、怪谈留白寒意、生活流克制日常落点均成立（仅在公然推翻前文硬代价时按 `CON-02` 报错）。
+- **金手指/系统设定**：分清底表规则与剧中揭晓进度，层层揭秘属正常悬念；仅拦截违背前文已亮明规则的吃书，或直出屏幕真字与全局禁字设定正面冲突的穿帮。
+- **两难抉择、争议物证、精确倒计时、限定回合、原著新增项说明与备选拍法**：仅在剧本明确将其作为核心戏眼或创作者主动要求预留备选拍法时按工艺建议核对；日常决定、常规道具或保守替代拍法最高记 `minor` / `note`。
 
-Active only when `short-drama.json#/creator_authority/rhythm_profile` has `status: "accepted"` (inactive when missing, `unset`, or `proposed`). Measure arithmetic against the current screenplay (using declared pacing or a labelled real-time read estimate) and report deviations as non-blocking `craft_default` findings citing field, accepted value, measured value, and location:
+## 4. 节奏设定核对
 
-| Field | What the reviewer measures |
+仅当 `short-drama.json#/creator_authority/rhythm_profile` 为 `status: "accepted"` 时启用（缺失、`unset` 或 `proposed` 一律跳过）。对照已确认目标值做算术核对，超出区间处记为不阻断交付的 `craft_default` 提醒项（写明指标名、目标值、实测值与位置，创作者说明理由即可保留）：
+
+| 指标字段 | 核对标准 |
 |---|---|
-| `first_hook_seconds` | Seconds from episode start to the first crisis, conflict, anomaly, or spectacle already happening on screen. |
-| `beat_interval_seconds_max` | Longest gap between consecutive emotional touchpoints (conflict line, situation-changing action, or new information). |
-| `opposed_reversals_per_episode_min` | Reversals driven or suffered by a human opponent with an agenda (system/number/environment-only changes do not count). |
-| `end_on_peak` | Whether the last beat sits on or just before the peak, with no afterglow, summary, or quiet coda after it. |
-| `reprise_previous_last_beat` | Whether the opening replays the previous episode's last beat (not applicable to EP001). |
-| `vo_share_max` | `[VO]` characters divided by all dialogue characters (whitespace and parentheticals removed, punctuation kept; `[OS]` in denominator only). |
-| `first_major_payoff_by_episode` | Series review only: episode in which the first major payoff lands. |
+| `first_hook_seconds` | 开集起算到首个危机、反常现象、冲突交锋或核心悬念落地的秒数。 |
+| `beat_interval_seconds_max` | 相邻两处有效戏剧触点（冲突推进、关键动作或新信息揭晓）之间的最大间隔秒数。 |
+| `opposed_reversals_per_episode_min` | 本集由带自身诉求的对手推动或受挫的反转次数。 |
+| `end_on_peak` | 全集末拍是否收在高潮点或悬念引爆瞬间，未拖沓平缓总结。 |
+| `reprise_previous_last_beat` | 开场是否重演衔接上一集末拍（`EP001` 不适用）。 |
+| `vo_share_max` | `[VO]` 字数占总台词字数比例（去空白与括注、留标点；`[OS]` 仅计入分母）。 |
+| `first_major_payoff_by_episode` | 全剧联审时核对首次重大看点兑现落在第几集。 |
 
-Storyboard rhythm fields (`target_avg_shot_seconds`, `close_shot_share_min`) are checked in the [visual rubric](rubric-visual-motion.md#rhythm-profile-shots).
+分镜层面的 `target_avg_shot_seconds` 与 `close_shot_share_min` 见 [分镜、首尾帧与视频动态核查清单](rubric-visual-motion.md#2-镜头节奏指标核对)。
 
-## Local passes (`REV-13`)
+## 5. 三轮局部专项抽查
 
-After the whole-episode read, run three isolated passes (with or without a rhythm profile):
+通读全集后，结合题材调性做三轮局部抽查（仅作 `craft_default` 诊断提醒，缺漏记 `minor` / `note`；仅在撞上立项必保事实 `STY-23` 或漏掉上游定稿原意 `REV-03` 等阻断级不变量时升级处理）：
 
-1. **Opening hook**: read only the first segment (up to `first_hook_seconds` or the first scene) to verify whether the hook is already happening rather than being set up; then read the opening beat alone (`SCR-22`, and `STY-25` for EP001) to check whether the first still frame raises a question by itself without needing text read, character recognition, or the next line heard first.
-2. **Ending suspense**: read only the closing beats of the final scene to verify the accepted ending function (`end_on_peak` or open/line/image hook growing out of this episode's landed result).
-3. **Mid-episode reversal density**: read only the middle segment, listing each human-driven reversal and flagging dead stretches or end-bunched reversals.
+1. **开场钩子与首集前提抽查**：单读开场前几拍，看是否迅速切入情境而未堆砌冗长背景；**全面放行契合题材的文字钩子与声音钩子**（规则怪谈告示字卡、悬疑黑屏求救声/电话录音、生活流冷开台词），只要当场立住悬念或戏剧张力即予认可，绝不因首拍依赖文字或声音一刀切判不过。审首集（`EP001`）时顺带核对四项全剧前提是否在集内交代齐（完整前提项见 `short-drama-develop` 技能的改编取舍），缺漏记 `minor` 提醒，写明缺哪项及建议补入的载体。
+2. **集尾收束抽查**：单读末场最后几拍，核查集尾钩子、反转余震或情绪落点是否干脆利落。
+3. **中段推进与换场衔接抽查**：对抗爽剧查交锋反转是否头轻脚重；悬疑/怪谈/生活流查线索递进、规则试探或关系拉扯是否原地踏步水戏。顺带核查新人物首次出场是否交代身份与关系、压缩跳切处前后因果是否接上（写法见 `short-drama-write` 技能），跳空处记 `minor` 提醒，写明缺哪一拍及建议的衔接载体。
 
-## Replaceable realization (`SCR-10`)
+### 改编语感与包袱完整性抽查（`craft_default`，不误升阻断）
 
-Active **only** on beats explicitly marked by the creator (never flag unmarked beats or predict platform censorship):
+改编项目或轻喜/高爽题材在通读时顺手核对以下三项（确有明显折损时记 `minor` / `note` 提醒并附原著或前文对照；仅在公然违背立项必保事实 `STY-23` 或篡改上游原意 `REV-03` 时才升级处理）：
 
-- Dramatic function must state *who is proven or changed* (never a vague label like “高潮”);
-- The fallback must deliver the same affected person, cost, downstream payoffs (`payoff_refs`), and next-episode entry state without requiring unestablished setups, concrete enough to film (never “酌情处理” or bare scene deletion without naming which existing beat absorbs the function);
-- Flag any depiction weakened preemptively without a stated creator requirement.
+- **前后呼应包袱被压缩剪断**：是否为了塞进更多事件而删掉喜剧或反差包袱的前置铺垫，导致后文回收只剩无源结果的干瘪桥段；
+- **多轮短回合被合并成长句播报**：原本靠短句抢白、打断或斗嘴出彩的多轮互动，是否被硬并成一段冗长的信息说明或单口演讲；
+- **暗梗与视觉包袱被文字直接说破**：原本靠前后两镜剪辑并置、道具细节或人物嘴硬就能让观众会心一笑的暗梗，是否被塞进台词、短信正文或 `[画面文字]` 里直白点破解释。

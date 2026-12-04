@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { Context } from "@deepseek-ai/cordis";
@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   decideChapterExtractorWrite,
   decideStoryMutation,
+  detectProseHardDefects,
   detectStoryMutation,
   IMPORT_MARKER,
   postWriteReminderText,
@@ -22,6 +23,8 @@ const roots: string[] = [];
 type StoryFileSystem = Pick<FileSystem, "resolve" | "contains" | "stat" | "listDir" | "readBytes">;
 // Upstream (Oh Story 0.8.1) blocks prose under a 细纲 with fewer than 30 characters besides # and whitespace.
 const OUTLINE = "# 第一章\n\n江晨接下账号任务，决定当晚就发出第一条混剪，赌上自己在团里的去留。\n";
+const VALID_TRACKING_STATE = `${JSON.stringify({ schema_version: 4, state_revision: 1, last_committed_chapter: 1 })}\n`;
+const CLEAN_CHAPTER = `# 第一章\n\n${"林深推开铁门，夜风卷着细雨扑在脸上，巷口路灯忽明忽暗，他收紧衣领继续往前走。".repeat(4)}\n`;
 
 function localDshFs(): StoryFileSystem {
   const resolveTarget = async (path: string, options?: { readonly cwd?: string }): Promise<FsTarget> => {
@@ -154,7 +157,7 @@ describe("native DSH prose guards", () => {
     await mkdir(join(root, "拆文库", basename(root)), { recursive: true });
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toBeUndefined();
     await mkdir(join(root, "追踪"));
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toContain("细纲_第002章");
   });
 
@@ -170,7 +173,7 @@ describe("native DSH prose guards", () => {
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toBe(outlineDenial(7, "大纲"));
     await importMarker(root);
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toBeUndefined();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await expect(validateStoryMutation(localDshFs(), mutation)).resolves.toBe(outlineDenial(7, "大纲"));
   });
 
@@ -186,14 +189,14 @@ describe("native DSH prose guards", () => {
 
   it("requires the matching chapter outline", async () => {
     const root = await project();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 }))
       .resolves.toContain("细纲");
   });
 
   it("allows a mutation when Tracking and the matching outline exist", async () => {
     const root = await project();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await writeFile(join(root, "大纲", "细纲_第002章_回声.md"), OUTLINE);
     await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 }))
       .resolves.toBeUndefined();
@@ -201,7 +204,7 @@ describe("native DSH prose guards", () => {
 
   it("blocks a chapter whose every outline is empty, like upstream's outlineIsEmpty", async () => {
     const root = await project();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     const mutation = { root, path: "正文/第002章.md", chapter: 2 };
     // BOM, heading marks and whitespace (full-width space included) do not count toward the 30 characters.
     await writeFile(join(root, "大纲", "细纲_第002章.md"), "\uFEFF# 第二章\n\n##　情节点\n- 待定\n");
@@ -213,14 +216,14 @@ describe("native DSH prose guards", () => {
 
   it("treats an outline that is not UTF-8 as written, as upstream does", async () => {
     const root = await project();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await writeFile(join(root, "大纲", "细纲_第002章.md"), Buffer.from([0xff, 0xfe, 0x00]));
     await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 })).resolves.toBeUndefined();
   });
 
   it("does not gate rewriting an existing chapter on its outline", async () => {
     const root = await project();
-    await writeFile(join(root, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await mkdir(join(root, "正文"));
     await writeFile(join(root, "正文", "第002章.md"), "# 第二章\n");
     await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第002章.md", chapter: 2 }))
@@ -287,7 +290,7 @@ describe("native DSH prose guards", () => {
       }]),
       readBytes: vi.fn(async (target: FsTarget): Promise<Uint8Array> => {
         calls.push(target.displayPath);
-        return new TextEncoder().encode(OUTLINE);
+        return new TextEncoder().encode(target.displayPath.endsWith("_tracking-state.json") ? VALID_TRACKING_STATE : OUTLINE);
       })
     } as StoryFileSystem;
     const agent = agentOn("/virtual-story", fs);
@@ -296,6 +299,31 @@ describe("native DSH prose guards", () => {
       .resolves.toEqual({ kind: "allow" });
     expect(agent?.ctx.get).toHaveBeenCalledWith("fs");
     expect(calls).toEqual(expect.arrayContaining(["/virtual-story/大纲", "/virtual-story/正文/第002章.md", "/virtual-story/大纲/细纲_第002章_虚拟.md"]));
+  });
+
+  it("enforces the outline gate when the workspace cwd is a symlink and the tool writes the canonical path", async () => {
+    const actualRoot = await project();
+    const linkParent = await workspace("oh-story-hook-link-");
+    const symlinkRoot = join(linkParent, "book-link");
+    await symlink(actualRoot, symlinkRoot);
+    const canonicalRoot = await realpath(actualRoot);
+    const baseFs = localDshFs();
+    const canonicalFs: StoryFileSystem = {
+      ...baseFs,
+      resolve: vi.fn(async (path: string, options?: { readonly cwd?: string }): Promise<FsTarget> => {
+        const raw = isAbsolute(path) ? resolve(path) : resolve(options?.cwd ?? ".", path);
+        const parentReal = await realpath(resolve(raw, "..")).catch(() => resolve(raw, ".."));
+        const displayPath = await realpath(raw).catch(() => join(parentReal, basename(raw)));
+        return { targetKey: displayPath as FsTarget["targetKey"], displayPath };
+      })
+    };
+    const agent = agentOn(symlinkRoot, canonicalFs);
+    const canonicalChapter = join(canonicalRoot, "正文", "第002章.md");
+    await expect(decideStoryMutation(execution("write", { file_path: canonicalChapter }, agent), allow))
+      .resolves.toEqual({ kind: "deny", reason: outlineDenial(2, "大纲") });
+    await writeFile(join(actualRoot, "大纲", "细纲_第002章.md"), OUTLINE);
+    await expect(decideStoryMutation(execution("write", { file_path: canonicalChapter }, agent), allow))
+      .resolves.toEqual({ kind: "allow" });
   });
 });
 
@@ -345,6 +373,11 @@ describe("chapter-extractor write fence", () => {
       expect(reason).toContain("只允许写调用方给的 {拆文目录}/_analysis_cache/输入-{批次ID}.md");
       for (const expected of reasons) expect(reason).toContain(expected);
     }
+
+    const statSpy = vi.fn((...args: Parameters<StoryFileSystem["stat"]>) => fs.stat(...args));
+    const trackedFs: StoryFileSystem = { ...fs, stat: statSpy };
+    await validateAnalysisInputWrite(trackedFs, root, join(outside, "_analysis_cache", "输入-RAW-1-3.md"));
+    expect(statSpy).not.toHaveBeenCalled();
   });
 
   it("identifies the extractor from its DSH subagent descriptor and fences only its file mutations", async () => {
@@ -508,16 +541,16 @@ describe("registered native hooks", () => {
     const accept = async (): Promise<PostToolDecision> => ({ kind: "accept" } as PostToolDecision);
 
     const book = await project();
-    await writeFile(join(book, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(book, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     await mkdir(join(book, "正文"));
-    await writeFile(join(book, "正文", "第001章.md"), "# 第一章\n");
+    await writeFile(join(book, "正文", "第001章.md"), CLEAN_CHAPTER);
     const bookWrite = execution("write", { file_path: "正文/第001章.md", content: "x" }, agentOn(book, localDshFs()));
     const decision = await postExecute(bookWrite, { isError: false }, accept) as PostToolDecision & { readonly additionalContexts?: readonly unknown[] };
     expect(decision.additionalContexts).toHaveLength(1);
     const reminder = JSON.stringify(decision.additionalContexts);
     expect(reminder).toContain("oh-story-post-write");
     expect(reminder).toContain(postWriteReminderText("正文/第001章.md").replaceAll("\"", "\\\""));
-    expect(reminder).not.toContain("tracking-initialization.md");
+    expect(reminder).not.toContain("tracking-protocol.md");
 
     const plain = await workspace("oh-story-hook-plain-");
     await mkdir(join(plain, "正文"));
@@ -541,15 +574,14 @@ describe("registered native hooks", () => {
     await mkdir(join(book, "大纲"));
     await writeFile(join(book, "大纲", "细纲_第001章.md"), OUTLINE);
     await mkdir(join(book, "正文"));
-    await writeFile(join(book, "正文", "第001章.md"), "# 第一章\n");
+    await writeFile(join(book, "正文", "第001章.md"), CLEAN_CHAPTER);
     const fresh = await reminderFor(book);
     expect(fresh).toContain(escaped(postWriteReminderText("正文/第001章.md", { trackingUninitialized: true })));
     for (const step of [
       "本书还没有 追踪/_tracking-state.json",
-      "draft 之前先按 story-long-write workflow-chapter 开头的初始化步骤",
-      "references/tracking-initialization.md",
+      "draft 之前先按 story-long-write references/flow-drafting.md 与 references/tracking-protocol.md 的初始化步骤",
       "last_chapter=0 的初始化事务存书目录 .story/work/init.json",
-      "运行 scripts/tracking_commit.py init，再运行 tracking_commit.py check，通过后删掉 init.json",
+      "运行 scripts/tracking_commit.js init，再运行 tracking_commit.js check，通过后删掉 init.json",
       "story-import 的「旧追踪项目迁移」"
     ]) expect(fresh).toContain(step);
 
@@ -558,10 +590,10 @@ describe("registered native hooks", () => {
     expect(await reminderFor(book)).toContain(escaped(postWriteReminderText("正文/第001章.md")));
     await rm(join(book, ".story"), { recursive: true });
     await mkdir(join(book, "追踪"));
-    await writeFile(join(book, "追踪", "_tracking-state.json"), "{}\n");
+    await writeFile(join(book, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
     const committed = await reminderFor(book);
     expect(committed).toContain(escaped(postWriteReminderText("正文/第001章.md")));
-    expect(committed).not.toContain("tracking-initialization.md");
+    expect(committed).not.toContain("tracking-protocol.md");
   });
 
   it("keeps the reminder out of oh_story_role children", async () => {
@@ -569,7 +601,7 @@ describe("registered native hooks", () => {
     const postExecute = handlers.get("tools/post-execute")![0]!;
     const book = await project();
     await mkdir(join(book, "正文"));
-    await writeFile(join(book, "正文", "第001章.md"), "# 第一章\n");
+    await writeFile(join(book, "正文", "第001章.md"), CLEAN_CHAPTER);
     const write = { file_path: "正文/第001章.md", content: "x" };
     for (const label of ["oh-story:narrative-writer", "oh-story:story-architect"]) {
       const child = agentOn(book, localDshFs(), roleSession(book, label));
@@ -588,12 +620,203 @@ describe("registered native hooks", () => {
       "每次写入正文都会出现这条提醒，一章写到一半时也会",
       "不是作者的新写作要求",
       "等本章写完收尾时再提交追踪",
-      "scripts/tracking_commit.py draft",
-      "scripts/storyctl.py chapter commit",
+      "scripts/tracking_commit.js draft",
+      "scripts/storyctl.js chapter commit",
       "chapter accept-current-length",
+      "review_required",
+      "--ack <rule-id>:<理由>",
       "mode=revision",
       "追踪/_tracking-state.json",
       "派生 Tracking 视图只由这些脚本写入，绝不手改"
     ]) expect(text).toContain(rule);
+  });
+
+  it("surfaces deterministic prose hard-defect notices via additionalContexts without blocking writes", async () => {
+    expect(detectProseHardDefects("他推门走进雨里，「作为AI，我不会放弃。」")).toEqual([]);
+    expect(detectProseHardDefects("这里先略过（此处省略三百字），按细纲推进。")).toEqual(expect.arrayContaining([
+      "出现括号省略占位符",
+      "叙述中泄漏写作工程词"
+    ]));
+
+    const book = await project();
+    await mkdir(join(book, "正文"));
+    await writeFile(join(book, "正文", "第002章.md"), "# 第二章\n\n这里未完待续，按细纲补完。\n");
+
+    let postExecute!: (exec: ToolExecution, result: { readonly isError: boolean }, next: () => Promise<PostToolDecision>) => Promise<PostToolDecision>;
+    const mockContext = {
+      on: vi.fn((event: string, listener: unknown) => {
+        if (event === "tools/post-execute") postExecute = listener as typeof postExecute;
+      })
+    } as unknown as Context;
+    registerOhStoryHooks(mockContext);
+
+    const decision = await postExecute(
+      execution("write", { file_path: "正文/第002章.md", content: "..." }, agentOn(book, localDshFs())),
+      { isError: false },
+      async () => ({ kind: "accept" })
+    );
+    expect(decision.kind).toBe("accept");
+    const contexts = (decision as { readonly additionalContexts?: readonly { readonly content: readonly { readonly text?: string }[] }[] }).additionalContexts;
+    expect(contexts).toHaveLength(1);
+    expect(contexts?.[0]?.content[0]?.text).toContain("检测到疑似硬伤");
+    expect(contexts?.[0]?.content[0]?.text).toContain("叙述中泄漏写作工程词");
+  });
+
+  it("enforces v0.11.0 short-story 正文.md gate, _tracking-state.json v4 validation, per-line quote masking, and full hard-defect checks", async () => {
+    // 1. Short-story pre-write gate (root and multi-book)
+    const shortRoot = await workspace("oh-story-short-gate-");
+    await writeFile(join(shortRoot, "设定.md"), "# 设定\n");
+    await expect(validateStoryMutation(localDshFs(), { root: shortRoot, path: "正文.md" }))
+      .resolves.toContain("缺少同目录 小节大纲.md");
+    await writeFile(join(shortRoot, "小节大纲.md"), "# 小节大纲\n");
+    await expect(validateStoryMutation(localDshFs(), { root: shortRoot, path: "正文.md" }))
+      .resolves.toBeUndefined();
+
+    await mkdir(join(shortRoot, "短篇二"));
+    await writeFile(join(shortRoot, "短篇二", "设定.md"), "# 设定\n");
+    await expect(validateStoryMutation(localDshFs(), { root: shortRoot, path: "短篇二/正文.md" }))
+      .resolves.toContain("短篇二/小节大纲.md");
+
+    // 2. _tracking-state.json corruption / schema v4 / missing integer fields gate (root and multi-book)
+    const trackRoot = await workspace("oh-story-track-gate-");
+    await mkdir(join(trackRoot, "书甲", "大纲"), { recursive: true });
+    await mkdir(join(trackRoot, "书甲", "追踪"), { recursive: true });
+    await writeFile(join(trackRoot, "书甲", "大纲", "细纲_第002章.md"), OUTLINE);
+    const trackMutation = { root: trackRoot, path: "书甲/正文/第002章.md", chapter: 2 };
+
+    await writeFile(join(trackRoot, "书甲", "追踪", "_tracking-state.json"), "{corrupt");
+    await expect(validateStoryMutation(localDshFs(), trackMutation)).resolves.toContain("无法解析");
+
+    await writeFile(join(trackRoot, "书甲", "追踪", "_tracking-state.json"), JSON.stringify({ schema_version: 3, state_revision: 1, last_committed_chapter: 1 }));
+    await expect(validateStoryMutation(localDshFs(), trackMutation)).resolves.toContain("schema_version=4");
+
+    await writeFile(join(trackRoot, "书甲", "追踪", "_tracking-state.json"), JSON.stringify({ schema_version: 4, last_committed_chapter: 1 }));
+    await expect(validateStoryMutation(localDshFs(), trackMutation)).resolves.toContain("state_revision");
+
+    await writeFile(join(trackRoot, "书甲", "追踪", "_tracking-state.json"), JSON.stringify({ schema_version: 4, state_revision: 1 }));
+    await expect(validateStoryMutation(localDshFs(), trackMutation)).resolves.toContain("last_committed_chapter");
+
+    await writeFile(join(trackRoot, "书甲", "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
+    await expect(validateStoryMutation(localDshFs(), trackMutation)).resolves.toBeUndefined();
+
+    // 3. Per-line quote masking: unclosed quote on line 1 must NOT hide defects on line 2!
+    const multiLine = [
+      "「他说到一半停了下来。",
+      "作为AI助手，我无法继续创作这段节尾停在哪，此处待填。",
+      "夜风把铁门吹得吱呀作响，街灯忽明忽暗。",
+      "夜风把铁门吹得吱呀作响，街灯忽明忽暗。",
+      "最后一句在这里突然断掉"
+    ].join("\n");
+    expect(detectProseHardDefects(multiLine)).toEqual(expect.arrayContaining([
+      "叙述中出现 AI 自指元信息",
+      "叙述中出现生成拒绝语",
+      "叙述中泄漏写作工程词",
+      "出现未完成占位词",
+      "出现紧邻行重复",
+      "结尾疑似截断（未以标点收束）"
+    ]));
+    // Oh Story 0.13.0: 任务描述 moved to tier-2 advisory, and 】/》/） are valid terminal punctuation.
+    expect(detectProseHardDefects("【任务描述：三日内守住城门】")).toEqual([]);
+
+    // 4. Post-write checks cover short stories (`正文.md`), books with only `设定/`, <200B short write, and duplicate chapter titles
+    const handlers = registered();
+    const postExecute = handlers.get("tools/post-execute")![0]!;
+    const accept = async (): Promise<PostToolDecision> => ({ kind: "accept" } as PostToolDecision);
+
+    await writeFile(join(shortRoot, "正文.md"), "# 短篇\n\n太短且待补充");
+    const shortDecision = await postExecute(
+      execution("write", { file_path: "正文.md", content: "..." }, agentOn(shortRoot, localDshFs())),
+      { isError: false },
+      accept
+    ) as PostToolDecision & { readonly additionalContexts?: readonly { readonly content: readonly { readonly text?: string }[] }[] };
+    expect(shortDecision.additionalContexts).toHaveLength(1);
+    const shortText = shortDecision.additionalContexts?.[0]?.content[0]?.text ?? "";
+    expect(shortText).toContain("疑似未写完或落盘不完整");
+    expect(shortText).toContain("出现未完成占位词");
+    expect(shortText).not.toContain("tracking_commit.js");
+
+    const settingOnlyBook = await workspace("oh-story-setting-only-");
+    await mkdir(join(settingOnlyBook, "设定"));
+    await mkdir(join(settingOnlyBook, "正文"));
+    await writeFile(join(settingOnlyBook, "正文", "第001章_雪夜.md"), CLEAN_CHAPTER);
+    await writeFile(join(settingOnlyBook, "正文", "第002章_雪夜.md"), CLEAN_CHAPTER);
+    const dupDecision = await postExecute(
+      execution("write", { file_path: "正文/第002章_雪夜.md", content: "..." }, agentOn(settingOnlyBook, localDshFs())),
+      { isError: false },
+      accept
+    ) as PostToolDecision & { readonly additionalContexts?: readonly { readonly content: readonly { readonly text?: string }[] }[] };
+    expect(dupDecision.additionalContexts).toHaveLength(1);
+    expect(dupDecision.additionalContexts?.[0]?.content[0]?.text).toContain("章节标题重复「雪夜」");
+  });
+
+  it("avoids false positives on 略微/忽略/攻略, non-.md files under 正文/, cross-quote token gluing, and formats \\uFFFD label", async () => {
+    // 1. Bare `略` inside normal parenthetical prose is not a placeholder; real omission placeholders still trigger.
+    expect(detectProseHardDefects("他（略微迟疑了一下）才开口，把（忽略细节的）计划与（攻略路线）收进袖中。")).toEqual([]);
+    expect(detectProseHardDefects("这一段（以下略去五百字）。")).toEqual(["出现括号省略占位符"]);
+
+    // 2. Dialogue masking preserves token/sentence boundary so removing quotes never glues words into false hits.
+    expect(detectProseHardDefects("我「从没说过」无法继续，作为「普通人」AI不会那样做。")).toEqual([]);
+    expect(detectProseHardDefects("「开场」Here's what he muttered.")).toEqual([]);
+    expect(detectProseHardDefects("他作为AI「说了句话」。")).toEqual(["叙述中出现 AI 自指元信息"]);
+
+    // 3. Replacement character label includes U+FFFD explicitly.
+    expect(detectProseHardDefects("门缝透进一道\uFFFD微光。")).toEqual(["出现乱码替换字符（\uFFFD）"]);
+
+    // 4. Non-.md and dotfile notes under 正文/ are ignored, while valid .md chapter files remain detected.
+    expect(detectStoryMutation("write", { file_path: "正文/notes.json" }, "/books/demo")).toBeUndefined();
+    expect(detectStoryMutation("write", { file_path: "正文/notes.txt" }, "/books/demo")).toBeUndefined();
+    expect(detectStoryMutation("write", { file_path: "正文/.draft.md" }, "/books/demo")).toBeUndefined();
+    expect(detectStoryMutation("write", { file_path: "正文/001.md" }, "/books/demo"))
+      .toEqual({ root: "/books/demo", path: "正文/001.md" });
+    expect(detectStoryMutation("write", { file_path: "正文/第001章_雨夜.md" }, "/books/demo"))
+      .toMatchObject({ path: "正文/第001章_雨夜.md", chapter: 1 });
+
+    // Writing 正文/notes.json in a tracked book must not trigger truncation notices or Tracking reminders.
+    const book = await project();
+    await mkdir(join(book, "正文"));
+    await writeFile(join(book, "正文", "notes.json"), "{\"idea\": \"draft\"}");
+    const handlers = registered();
+    const postExecute = handlers.get("tools/post-execute")![0]!;
+    const accept = async (): Promise<PostToolDecision> => ({ kind: "accept" } as PostToolDecision);
+    await expect(postExecute(
+      execution("write", { file_path: "正文/notes.json", content: "{\"idea\": \"draft\"}" }, agentOn(book, localDshFs())),
+      { isError: false },
+      accept
+    )).resolves.toEqual({ kind: "accept" });
+  });
+
+  it("supports Oh Story 0.13.0 interval outlines and DSH 0.2.3+ apply_patch guards and reminders", async () => {
+    const root = await project();
+    await writeFile(join(root, "追踪", "_tracking-state.json"), VALID_TRACKING_STATE);
+    await writeFile(join(root, "大纲", "细纲_第001-010章_开篇卷.md"), OUTLINE);
+    await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第005章.md", chapter: 5 })).resolves.toBeUndefined();
+    await expect(validateStoryMutation(localDshFs(), { root, path: "正文/第011章.md", chapter: 11 })).resolves.toContain("细纲_第011章");
+
+    const handlers = registered();
+    const main = agentOn(root, localDshFs());
+    const missingPatch = "*** Begin Patch\n*** Add File: 正文/第011章.md\n+# 第十一章\n*** End Patch\n";
+    await expect(preExecute(handlers, execution("apply_patch", { patch: missingPatch }, main)))
+      .resolves.toEqual({ kind: "deny", reason: outlineDenial(11, "大纲") });
+
+    const validPatch = "*** Begin Patch\n*** Add File: 正文/第005章.md\n+# 第五章\n*** End Patch\n";
+    await expect(preExecute(handlers, execution("apply_patch", { patch: validPatch }, main)))
+      .resolves.toEqual({ kind: "allow" });
+
+    // chapter-extractor must also be fenced when using apply_patch.
+    const extractor = agentOn(root, localDshFs(), roleSession(root, "oh-story:chapter-extractor"));
+    await expect(preExecute(handlers, execution("apply_patch", { patch: validPatch }, extractor)))
+      .resolves.toMatchObject({ kind: "deny", reason: expect.stringContaining("chapter-extractor") });
+
+    // post-execute reminder fires on apply_patch prose mutations too.
+    await mkdir(join(root, "正文"));
+    await writeFile(join(root, "正文", "第005章.md"), CLEAN_CHAPTER);
+    const postExecute = handlers.get("tools/post-execute")![0]!;
+    const decision = await postExecute(
+      execution("apply_patch", { patch: validPatch }, main),
+      { isError: false },
+      async () => ({ kind: "accept" } as PostToolDecision)
+    ) as PostToolDecision & { readonly additionalContexts?: readonly unknown[] };
+    expect(decision.additionalContexts).toHaveLength(1);
+    expect(JSON.stringify(decision.additionalContexts)).toContain("正文/第005章.md");
   });
 });

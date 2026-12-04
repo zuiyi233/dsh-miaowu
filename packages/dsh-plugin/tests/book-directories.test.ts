@@ -188,13 +188,14 @@ describe("书架发现书名目录小说", () => {
 describe("前端两段识别", () => {
   const books = ["齐天道君", "另一本书"];
 
-  it("名单命中时认两段,缺失名单时不认(不自行猜测)", () => {
+  it("名单命中时认两段;上游 0.11+ 的 isMultiBookStoryPath 让两段路径按形状也可识别", () => {
     expect(creativeRelativePath("齐天道君/正文/第001章.md", CWD, books)).toBe("齐天道君/正文/第001章.md");
     expect(creativeRelativePath(`${CWD}/另一本书/追踪/状态.md`, CWD, books)).toBe("另一本书/追踪/状态.md");
-    expect(creativeRelativePath("齐天道君/正文/第001章.md", CWD)).toBeUndefined();
+    // 上游把多书路径移进 creative-paths:形状判定不再依赖 payload 名单,客户端照常放行。
+    expect(creativeRelativePath("齐天道君/正文/第001章.md", CWD)).toBe("齐天道君/正文/第001章.md");
     expect(creativeRelativePath("随便/非法/路径.md", CWD, books)).toBeUndefined();
     expect(workbenchModeForPath("齐天道君/正文/第001章.md", books)).toBe("story");
-    expect(workbenchModeForPath("齐天道君/正文/第001章.md")).toBeUndefined();
+    expect(workbenchModeForPath("齐天道君/正文/第001章.md")).toBe("story");
   });
 
   it("根白名单行为不变,旧的两参数调用照常工作", () => {

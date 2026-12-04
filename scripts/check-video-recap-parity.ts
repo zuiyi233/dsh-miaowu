@@ -17,52 +17,44 @@ if (JSON.stringify(actualFiles) !== JSON.stringify(manifest.files)) {
   throw new Error("Bundled video-recap-skills files differ from manifest; run pnpm assets:sync:video.");
 }
 
-const coreSkills = [
-  "video-assemble",
-  "video-cut",
-  "video-recap",
-  "video-script",
-  "video-understanding",
-  "video-voiceover"
-];
-const optionalSkills = ["video-reference"];
+// 0.7.0 merges the six production Skills into one self-contained video-recap; video-reference stays
+// a separate on-demand Skill ("1 + 1").
+const expectedSkills = ["video-recap", "video-reference"];
 const skills = (await readdir(join(videoRecapRoot, "skills"), { withFileTypes: true }))
   .filter((entry) => entry.isDirectory())
   .map((entry) => entry.name)
   .sort();
-const missingCoreSkills = coreSkills.filter((skill) => !skills.includes(skill));
-const unexpectedSkills = skills.filter((skill) => !coreSkills.includes(skill) && !optionalSkills.includes(skill));
-if (missingCoreSkills.length > 0 || unexpectedSkills.length > 0 || JSON.stringify(skills) !== JSON.stringify(manifest.skills)) {
-  throw new Error(`Expected the complete six-Skill video-recap pipeline plus optional video-reference; missing ${missingCoreSkills.join(", ") || "none"}, unexpected ${unexpectedSkills.join(", ") || "none"}.`);
+if (JSON.stringify(skills) !== JSON.stringify(expectedSkills) || JSON.stringify(skills) !== JSON.stringify(manifest.skills)) {
+  throw new Error(`Expected video-recap plus video-reference, found ${skills.join(", ") || "none"}.`);
 }
 for (const required of [
-  "skills/video-recap/scripts/recap.py",
-  "skills/video-recap/scripts/recap_inspect.py",
-  "skills/video-understanding/scripts/understand.py",
-  "skills/video-cut/scripts/cut.py",
-  "skills/video-voiceover/scripts/voiceover.py",
-  "skills/video-assemble/scripts/assemble.py",
-  "skills/video-recap/scripts/final_qc.py",
-  "skills/video-script/scripts/validate.py"
+  "skills/video-recap/SKILL.md",
+  "skills/video-recap/references/timeline-schema.md",
+  "skills/video-recap/references/editorial-craft.md",
+  "skills/video-recap/references/long-form.md",
+  "skills/video-recap/references/remote-services.md",
+  "skills/video-recap/scripts/probe.py",
+  "skills/video-recap/scripts/frames.py",
+  "skills/video-recap/scripts/transcribe.py",
+  "skills/video-recap/scripts/tts.py",
+  "skills/video-recap/scripts/render.py",
+  "skills/video-recap/scripts/check.py",
+  "skills/video-recap/scripts/plan.py",
+  "skills/video-recap/scripts/packaging.py",
+  "skills/video-recap/scripts/export_jianying.py",
+  "skills/video-recap/scripts/library.py",
+  "skills/video-reference/SKILL.md",
+  "skills/video-reference/scripts/analyze_reference.py"
 ]) {
   if (!manifest.files.some((entry) => entry.path === required)) throw new Error(`Bundled video-recap asset is missing ${required}.`);
 }
-if (skills.includes("video-reference")) {
-  for (const required of [
-    "skills/video-reference/SKILL.md",
-    "skills/video-reference/references/reference-schema.md",
-    "skills/video-reference/scripts/reference.py"
-  ]) {
-    if (!manifest.files.some((entry) => entry.path === required)) throw new Error(`Bundled optional video-reference asset is missing ${required}.`);
-  }
+const timelineSchema = await readFile(join(videoRecapRoot, "skills/video-recap/references/timeline-schema.md"), "utf8");
+if (!timelineSchema.includes('"schema_version": 3') || !timelineSchema.includes("review_hints")) {
+  throw new Error("Bundled timeline-schema.md no longer carries the v0.8.0 timeline v3 / check.json review_hints contract.");
 }
-const finalQc = await readFile(join(videoRecapRoot, "skills/video-recap/scripts/final_qc.py"), "utf8");
-if (!/^SCHEMA_VERSION = 2$/mu.test(finalQc)) {
-  throw new Error("Bundled final_qc.py no longer emits the v0.6.1 schema_version 2 contract.");
-}
-const narrationValidator = await readFile(join(videoRecapRoot, "skills/video-script/scripts/validate.py"), "utf8");
-if (!narrationValidator.includes("Validation never rewrites the agent's text, timing, order or metadata.")) {
-  throw new Error("Bundled narration validator no longer carries the v0.6.1 lint-only contract.");
+const checkScript = await readFile(join(videoRecapRoot, "skills/video-recap/scripts/check.py"), "utf8");
+if (!checkScript.includes("review_hints")) {
+  throw new Error("Bundled check.py no longer emits v0.8.0 review_hints.");
 }
 for (const glue of videoRecapPlatformGlue) {
   const forbidden = `skills/${glue}`;
@@ -83,5 +75,5 @@ if (process.env.VIDEO_RECAP_UPSTREAM_DIR !== undefined && (await stat(source).ca
 }
 
 process.stdout.write(
-  `video-recap parity OK: ${manifest.upstream.releaseVersion}, ${String(coreSkills.length)} core Skills${skills.includes("video-reference") ? " + optional video-reference" : ""} at ${manifest.upstream.commit.slice(0, 12)}.\n`
+  `video-recap parity OK: ${manifest.upstream.releaseVersion}, video-recap + video-reference at ${manifest.upstream.commit.slice(0, 12)}.\n`
 );

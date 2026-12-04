@@ -1,111 +1,101 @@
 ---
 name: short-drama
-description: 基于文件系统初始化和继续短剧或漫剧项目，提供 creator-first 五文档路由、本地 Dashboard、制作形态与 Look Development 决策。用户提出“创建/继续短剧项目”“看进度/下一步”“做 Look Development”“打开 dashboard/短剧创作台”“导出制作资料”，或任务跨多个创作阶段时使用；明确的写作、资产、提示词、分镜、剪辑或审查请求由对应子 skill 直接处理。
+description: 创建或继续短剧、漫剧项目，处理全局配置、制作形态选型、视觉定调（Lookdev）统筹、跨环节路由、本地创作台（Dashboard）与交付打包。用于立项、改配置、看进度、启动创作台或导出打包；单一环节的写作、设定、提示词、分镜、剪辑与审查交由对应子技能。
 license: MIT
 ---
 
 # 短剧创作路由
 
-本技能负责项目初始化、跨阶段路由、制作形态与 Dashboard。各阶段正文由对应技能完成。
+本技能负责项目初始化与全局配置、跨环节路由、制作形态选型、视觉风格定调（Lookdev）统筹、交付打包与本地短剧创作台（Dashboard）。
 
-## Quick Start
+## 快速开始
 
-创作统一使用 [creator-first 工作流](references/creator-workflow.md)：每集按需维护 `剧本.md`、`视觉设定.md`、`分镜.md`、`图片提示词.md`、`视频提示词.md`，不建立并行的结构化创作真相。各文档格式见 [五份创作文档](references/creator-documents.md)。
+每集按需直接维护五份核心 Markdown 文档（`剧本.md`、`视觉设定.md`、`分镜.md`、`图片提示词.md`、`视频提示词.md`），不另存重复的结构化副本；具体格式、阶段归属与输出语言规则见 [五份创作文档](references/creator-documents.md)。
 
-## 路由
+> 下文命令中 `<SKILL_DIR>` 指本 `SKILL.md` 所在目录，`<PYTHON>` 指 Python 3.9+ 解释器（Unix/macOS 用 `python3`，Windows 用 `py -3` 或 `python`）。
 
-| 用户要做什么 | owner / 行为 |
+## 环节分工与路由
+
+| 用户要做什么 | 负责技能与产出 |
 |---|---|
-| 开发点子、系列承诺、改编和分集地图 | `$short-drama-develop`，仅在用户需要时 |
-| 已有多集完整剧本/散稿识别分集 | `$short-drama-develop` 按实际边界建立临时索引 |
-| 分析长篇原著 | `$short-drama-novel-analyze`，仅在用户需要时 |
-| 拆解对标剧、和标杆比差距、用自家成片对照 | `$short-drama-breakdown` → `项目开发/对标拆解.md` |
-| 写或改单集剧本 | `$short-drama-write` → `剧本.md` |
-| 拆人物、造型、地点、道具 | `$short-drama-assets` → `视觉设定.md` |
-| 写资产图片提示词 | `$short-drama-image-prompts` → `图片提示词.md` |
-| 做镜头和冻结关键帧 | `$short-drama-storyboard` → `分镜.md` |
-| 写视频/时间线音乐提示词 | `$short-drama-video-prompts` → `视频提示词.md` |
-| 实际生成媒体 | `$short-drama-produce`，先预览，再显式确认，最后运行 |
-| 把已生产的素材剪成成片 | `$short-drama-edit` → `剪辑单.md` 与 `制作成果/成片/` |
-| 审稿或校验 | `$short-drama-review`，仅在用户点名时 |
-| 初始化、Dashboard、归档点名文档 | 本技能 |
+| 开发创意、核心看点、改编方案与分集大纲 | `short-drama-develop` |
+| 拆解长篇原著、抽样快评与分集候选 | `short-drama-novel-analyze` → `项目开发/source-analysis/` |
+| 拆解对标剧、同尺比对差距、视频反推剧本与成片还原 | `short-drama-breakdown` → `项目开发/对标拆解.md` 或 `输入/对标/<REF-ID>/还原/` |
+| 写或改单集剧本 | `short-drama-write` → `剧集/<EP>/剧本.md` |
+| 整理人物、造型、地点、道具与声线设定 | `short-drama-assets` → `剧集/<EP>/视觉设定.md` |
+| 写静态设定图、视觉定调图或单出首尾帧提示词 | `short-drama-image-prompts` → `剧集/<EP>/图片提示词.md` |
+| 做分镜与首尾帧提示词 | `short-drama-storyboard` → `剧集/<EP>/分镜.md` |
+| 写视频动态提示词或配乐提示词 | `short-drama-video-prompts` → `剧集/<EP>/视频提示词.md` |
+| 调用外部模型生成图、视频、配音或配乐 | `short-drama-produce`（先看预览，确认后执行） |
+| 编排剪辑单并渲染成片 | `short-drama-edit` → `剧集/<EP>/剪辑单.md` 与 `制作成果/成片/` |
+| 独立审稿、连戏核查或出片问题归因 | `short-drama-review`（按需启用） |
+| 初始化与修改全局配置、制作形态与 Lookdev 统筹、打开创作台、导出或打包 | 本技能 |
 
-可从任一已有材料直接进入下游阶段，不为补齐名义流水线伪造上游。修改故事、镜头职责或上游时长声明时，回到负责该内容的文档。
+## 执行与写入约定
 
-## 执行请求
+1. **按需切入与连续推进**：优先使用用户指定的目录，只读取当前任务直接用到的输入文件，不预建空白前序文档。用户交代做到哪一步就完整做到哪一步；分批处理只用于控制单次篇幅，跑通一批直接继续。
+2. **合并补问（最多一次）**：立项或配置缺省时先用合理默认值建项推进；仅在缺少关键信息且不同选法会明显改变剧情走向或画面风格时，在单轮内合并提出不超过 1 次精简补问。下一步要调用外部模型生成素材时，必须先展示预览并等创作者明确确认。
+3. **安全写入与软门禁校验**：直接读写 Markdown 时，写入前确认目标文件未被外部编辑器或创作台修改，如有冲突先重读合并再写入；`.short-drama/`、`输入/` 中的内部记录与密钥绝不写入创作正文。正式成稿阶段每完成一份文档可运行 `<PYTHON> "<SKILL_DIR>/scripts/creator_markdown_check.py" <剧集目录> --partial`（五份齐备后跑全量检查）；**探索性草稿、创意构思或单场试写阶段无需强制跑脚本校验**。
+   - **硬门禁 vs 软门禁**：脚本只对 100% 确定性的机械与安全错误（跨文档 ID 悬空、文件路径缺失/软链越界、时长算术不符、槽位语法错误、外发/付费确认令牌）输出硬阻断 `ERROR`（非零退出码）；非 100% 确定性的启发式项与算术风险（如跨语种 `提示词名称` 缺项提醒、按项目已声明语速核算的单镜对白超载提醒）一律作为**软门禁**输出 `WARNING`（退出码保持 `0`）提醒 Agent 重点复核，语义保真与正文连戏锁核查交由 `short-drama-review` 技能结合上下文审定。
+4. **参考图挂接分流**：项目内已有匹配图片时挂 `REF-...`；尚无现成图片且创作者未要求暂停等图时，默认按 `PLAN-...` 写出外部挂图计划，或按创作者意图直接写 `- 输入参考图：无` 走文生视频；仅在创作者明确要求等图进项目时写 `无（待补参考图：……）` 并暂停。
 
-1. 定位用户给出的项目或资料，只读当前任务的直接输入。
-2. 把用户点名的完整范围交给相应技能；批次只控制上下文，自动续跑。
-3. 只有真实创作分叉才询问；不要拿 schema、目录、事务或检查器询问创作者。
-4. 范围完成后一次回报完成内容、关键决定、真实未决项和可选下一步；不自动开始用户没点名的审查、归档或生产。
-5. 请求横跨视觉设定、图片提示词、分镜或视频提示词时，结束前核对已有文档的视觉依赖；图片提示词和分镜并行完成时同步两支引用。每写完一份文档带 `--partial` 运行跨文档检查，五份齐备后运行完整检查，不为检查补造文件。
-6. 视频提示词请求遇到「输入参考图：无」或仍带「待补参考图」时，先路由分镜 owner 检查项目已有图片并刷新绑定。有匹配图就同请求续跑；仍有必要图缺失且创作者未另作选择时，让分镜 owner 把缺图写成 `PLAN-...` 挂图计划，照常产出视频提示词并附逐镜挂图清单，同时说明另外两条路：把真实图片放进项目绑成 `REF-...`（内置投产只认这种），或明确改走文生视频。仅当创作者明确要求先等图进项目时才列表停下；不把“未手工指定”当成选择文生视频。若该镜还缺「视觉依据」，同时按已成稿的冻结关键帧回填。
-7. 用户在会话里点名目标视频模型（如“按 MiniMax H3 写”“用 Seedance 2.5”）而 `short-drama.json` 的 `production_profile` 仍为 `unset` 时，先把该选择及其原生时长、参考方式和正文语言写进档案，再继续下游阶段。
+## 项目初始化、全局配置与分集骨架
 
-## 初始化与项目级档案写入
-
-需要项目配置时运行：
+创建项目时将已知参数一次传入，未定项直接留默认（不反复追问）：
 
 ```bash
-python3 {技能目录}/scripts/project_tool.py init ./my-drama --title "示例短剧"
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" init ./my-drama --title "示例短剧" --aspect-ratio 9:16
 ```
 
-首次 `init` 把输入中已确认的事实直接带上（`--language`、`--prompt-language`、`--aspect-ratio`、`--episode-count`、`--target-seconds`），只省略未确认项。`init` 只建配置和空目录，不预建空文件。项目定位与安全写入见 [运行预检](references/runtime-preflight.md)。
-
-生产档案、语速、集数、画幅与节奏档案均通过“发布决策 → 接受 → `set-authority`”三步写入（状态只用 `accepted` 或 `unset`）：
-
-```jsonl
-{"decision_id":"CD-H3","status":"accepted","target_locators":[{"src":"short-drama","field":"/creator_authority/production_profile/choices"}],"accepted_value":{"target_video_model":"minimax-h3","video_prompt_dialect":"minimax-h3","video_prompt_language":"en","native_duration_seconds":{"min":4,"max":15},"supported_generation_modes":["text","first_frame","first_last_frame","reference"],"audio_generation":"same_pass"}}
-```
+后续在对话中确定或修改画幅、集数、单集时长、语言、语速、视觉方向、目标视频模型配置（`production_profile`）或节奏目标（`rhythm_profile`）时，直接用 `configure` 增量写入 `short-drama.json` 并标记为已确认（无需手写中间台账文件）。为兼容 Windows PowerShell / CMD 与 Unix 终端，推荐将复杂 JSON 写入临时文件后通过 `--json-file <path>`（或在单个参数中传 `@<path>`）导入，也支持单行传入简单参数：
 
 ```bash
-python3 {技能目录}/scripts/project_tool.py publish <project> --owner short-drama \
-  --artifact-id AR-PROFILE --output "创作者决策/production-profile.jsonl=输入/profile.jsonl"
-python3 {技能目录}/scripts/project_tool.py accept <project> --artifact-id AR-PROFILE --decision accepted
-python3 {技能目录}/scripts/project_tool.py set-authority <project> \
-  --field /creator_authority/production_profile/choices \
-  --decision-ref "创作者决策/production-profile.jsonl#CD-H3"
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" configure <project> --aspect-ratio 16:9 --episode-count 24 --target-seconds 90 --prompt-language zh-CN
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" configure <project> --json-file config-patch.json
 ```
 
-各字段路径与取值约定：
+`config-patch.json` 可按需包含 `prompt_language`、`pacing`、`production_profile`、`rhythm_profile` 等配置块（中文项目若剧本可能含少量英文借词，建议同时填写 `spoken_characters_per_second` 与 `spoken_words_per_second`，例如 `{"prompt_language":"zh-CN","pacing":{"spoken_characters_per_second":4.2,"spoken_words_per_second":3.0,"seconds_per_action_paragraph":2.5},"rhythm_profile":{"form":"国漫二次元","first_hook_seconds":5}}`）；单个 JSON 参数亦支持 `@<文件路径>`（如 `--production-profile-json @profile.json`）。
 
-- **生产档案**（`--field /creator_authority/production_profile/choices`）：取值按 `$short-drama-video-prompts` 对应模型方言文件的推荐档案填写，写完用 `status` 复核 `video_model_profile`。
-  - 镜长与模型原生最短时长冲突且创作者选择多镜容器时，在 `choices` 加 `"multi_shot_containers": true`。
-  - 本集有续接链时，内置生产路径不支持绑定上一段实际视频，由创作者选择后在 `choices` 记下 `"continuation_route": "independent_starts"`（每段从起始帧独立生成）或 `"relay_external"`（外部工具接力提交）。
-- **语速与集数**：`--field /format/pacing` 的 `accepted_value` 必填 `{"spoken_characters_per_second": <每秒字数>, "seconds_per_action_paragraph": <每段动作秒数>}`（英文台词用 `"spoken_words_per_second"`，中英混排则两项都给；画面文字按读字计时时可加 `"on_screen_text_characters_per_second"`；无实测值时动作段可从 2.5 秒起提，首集分镜后回校）。`--field /format/episode_count` 填正整数。`status` 的 `profile_notes` 若提示设定冲突或缺语速，立即交创作者决定。
-- **画幅与制作形态**：画幅随播放面与创作者决定（`--field /format/aspect_ratio`，如 `"16:9"` 或 `"9:16"`），不因短剧默认竖屏；`init` 的默认值只是占位，未确认时连同播放面问一次。做过同播放面对标拆解时，把对标最常见的形态（如横屏三维国漫）列为候选，不只在二维画风间挑选。Look Development 是可选分支，不是进入图片提示词或分镜的固定门槛。
-- **节奏档案**（`--field /creator_authority/rhythm_profile`）：字段与默认值由 `$short-drama-develop` 按制作形态提出，创作者确认后写入不含 `status` 的完整对象（已接受后单改某值时 `--field` 指向该子字段）。下游只核对 `status: "accepted"` 的档案；手改不合法时问题列在 `status` 的 `rhythm_profile_problems`。
-
-## Dashboard
-
-用户明确要求打开创作台时运行：
+- **模型配置（`production_profile`）**：用户在对话中点名具体目标视频模型时，先用 `configure` 写入模型标识、提示词语言、时长范围（按对应模型卡原生区间填写，如 Seedance 2.5、MAGI-2 为 `4–30` 秒，Kling 4.0 为 `3–30` 秒，Seedance 2.0 / MiniMax H3 为 `4–15` 秒）、是否启用多镜合生（`multi_shot_containers`）及接力路线（`continuation_route`），再开展下游提示词编写；项目模板默认 `prompt_language: "en"`，若全链路提示词均用中文写作，记得同步传入 `--prompt-language zh-CN` 与 `video_prompt_language: "zh-CN"` 对齐，避免图片/首帧与视频提示词意外分属不同语种。
+- **节奏目标（`rhythm_profile`）**：支持实拍、二维动态漫、风格化三维、水墨笔触、Q 版表达、国漫二次元等全部制作形态名称，按需填写已敲定的部分指标即可，不必凑齐全部字段。可用 `status` 查看当前生效配置。
+- **确定性分集骨架与缺口清单（`scaffold-episode`）**：从已有单集草稿升级为正式项目结构，或快速检查某集缺少哪些标准文档与结构编号时运行：
 
 ```bash
-python3 {技能目录}/scripts/dashboard_server.py --workspace <workspace> --port 0 --detach --open
-python3 {技能目录}/scripts/dashboard_server.py --workspace <workspace> --status   # 打印当前链接
-python3 {技能目录}/scripts/dashboard_server.py --workspace <workspace> --stop     # 停止
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" scaffold-episode <project> EP001
 ```
 
-`--detach` 使进程后台独立运行，地址、端口和 pid 记在 `<workspace>/.short-drama/dashboard.json`，日志在 `dashboard.log`；已有运行实例时再次启动复用同一链接，换端口或令牌加 `--restart`。Dashboard 结构视图只读，改动在「编辑原文」保存 Markdown；缩略图、素材与成片只认文档显式绑定（`用途：起始帧` 的 `REF-...`、剪辑单「来源」与剪辑输出），不按文件名猜图，也不直接执行工作流编排或媒体生成。
+该命令按需补齐最小项目/分集目录与缺失的五文档骨架，并输出确定性 JSON 缺口清单（缺失文档、待补标题/编号），交由 Agent 结合创作者内容补全，不做启发式正文猜测。
 
-## 按问题按需读取
+## 短剧创作台（Dashboard）
 
-- 规则分级与 owner 路由：[规则与路由索引](references/knowhow-index.md)
-- 输出语言、稳定 ID、所有权与安全边界：[契约与所有权](references/contract-and-ownership.md)
-- 实拍、二维、三维、水墨、Q 版、国漫的形态差异：[制作形态](references/production-form-profiles.md)
-- 需要比较代表帧时：[Look Development](references/look-development.md)
-- 参考图能控制什么：[参考角色](references/reference-roles.md)
-- 遮挡、延迟揭示和观众知情时机：[观众揭示](references/audience-reveal.md)
-- 母版、补拍和替代版的职责：[补拍与替代](references/pickup-and-alternate.md)
-
-## 生产、导出与维护
-
-外部生产永远保留 `preview -> explicit confirm -> run`。用户要求导出当前资料时运行：
+用户要求打开创作台时运行（`--open` 仅在本地桌面环境自动唤起浏览器）：
 
 ```bash
-python3 {技能目录}/scripts/project_tool.py export <project> --out <项目外目录>
+<PYTHON> "<SKILL_DIR>/scripts/dashboard_server.py" --workspace <workspace> --port 0 --detach --open
+<PYTHON> "<SKILL_DIR>/scripts/dashboard_server.py" --workspace <workspace> --status
+<PYTHON> "<SKILL_DIR>/scripts/dashboard_server.py" --workspace <workspace> --stop
 ```
 
-`export` 将每集现有五份创作文档、`剪辑单.md` 和 `剧集/<EP>/制作成果/` 复制到项目外的 `--out`（排除 `输入/`、`交付/` 和 `.short-drama/`；可选 `--episode EP001`、`--no-media`、`--overwrite`），生成 `manifest.json`（`asserts_approval` 恒为 `false`，代表当前状态快照而非审批结论）与 `checksums.sha256`。需要带审批证据的正式交付包走 `package` / `verify`。
+`--detach` 在后台运行并把会话信息记入 `<workspace>/.short-drama/dashboard.json`（更换端口或令牌加 `--restart`）。创作台以只读卡片展示五份文档、素材与成片，可在「编辑原文」中直接保存 Markdown。
 
-仅在安装、升级或排障时运行 `python3 scripts/selftest.py`。
+- **无图形界面 / SSH / 容器环境兜底**：去掉 `--open` 启动后台服务，按 `--status` 输出的回环地址做端口转发访问（如 `ssh -L <本地端口>:127.0.0.1:<服务端口> ...`）；若当前环境不便开端口或无需预览界面，直接跳过创作台，编辑项目内的 Markdown 文档即可。
+
+## 导出与交付校验
+
+```bash
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" export <project> --out <项目外目录> --manifest
+<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" verify <项目外目录>
+```
+
+- `export`：将各集现有创作文档、`剪辑单.md` 与 `制作成果/` 导出到项目外目录（可选 `--episode EP001`、`--no-media`、`--overwrite`）；加上 `--manifest` 时同时生成 `manifest.json` 与 `checksums.sha256`（不含 `输入/` 与 `.short-drama/`，自动拦截符号链接与越界路径）。
+- `verify`：直接校验带清单的导出目录（`<PYTHON> "<SKILL_DIR>/scripts/project_tool.py" verify <项目外目录>`），核对文件完整性、哈希校验与路径/符号链接安全；也兼容校验旧版 `交付/<EP>/` 交付包（`verify <project> --episode EP001`）。
+- 旧版 `package <project> --episode EP001` 命令在 v1.x 阶段保持兼容但**已标记弃用**，新交付统一推荐使用 `export --manifest` 搭配 `verify <目录>`。
+
+## 按问题查阅参考文档
+
+- 阶段问题路由与四级规则说明：[规则与路由索引](references/knowhow-index.md)
+- 五份文档格式、文档归属与输出语言：[五份创作文档](references/creator-documents.md)
+- 六种制作形态差异与视觉风格定调（Look Development）试片：[制作形态](references/production-form-profiles.md)
+- 参考图十种用途（含原生多模态 `主体` 参考）与控制边界：[参考图用途](references/reference-roles.md)
+- 按悬念类型交代遮挡与揭晓动作：[信息揭晓时机](references/audience-reveal.md)
+- 母版、局部补拍与替代版的返工归属：[母版、补拍与替代版](references/pickup-and-alternate.md)

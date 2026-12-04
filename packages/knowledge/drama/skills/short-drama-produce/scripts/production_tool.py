@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
@@ -122,19 +122,215 @@ CREATOR_SOURCE_NAMES = {
 }
 # Which H2 IDs a creator source may select, and where that entry keeps its
 # copyable body.
-CREATOR_SOURCE_ENTRIES = {
-    "图片提示词.md": ("IMG-", r"可复制(?:通用)?提示词", "参考"),
-    "视频提示词.md": ("MOTION-", r"可复制(?:通用)?提示词", "输入参考图"),
-    "分镜.md": ("SHOT-", r"冻结关键帧提示词", "输入参考图"),
+CREATOR_SOURCE_ENTRIES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
+    "图片提示词.md": ("IMG-", "可复制提示词", "参考"),
+    "视频提示词.md": (("MOTION-", "GROUP-"), "可复制提示词", "输入参考图"),
+    "分镜.md": ("SHOT-", "首帧提示词", "输入参考图"),
 }
+
+# BEGIN SHARED: ref_slots
+# A creator types slot punctuation in either width and with loose spacing:
+# `REF-A(顺序:1)·a.png 《名》(用途:外貌; 控制:脸; 不得控制:衣服)`. Every reader of
+# 输入参考图 / 参考 / 参考音频 rewrites the fixed punctuation to its canonical
+# form first, so the cross-document checker and the production stage accept
+# exactly the same declarations. Paths, names and scope text are left as written.
+_SLOT_HEAD_PUNCTUATION_RE = re.compile(
+    r"((?:REF|PLAN)-[A-Za-z0-9][A-Za-z0-9-]*)[ \t]*[（(][ \t]*顺序[ \t]*[：:][ \t]*"
+    r"([1-9][0-9]*)[ \t]*[）)][ \t]*[·・][ \t]*",
+    re.IGNORECASE,
+)
+# A scope key is recognised only where a field starts: at the opening of the
+# bracket or right after a top-level ；/; separator. A key word inside a value
+# -- `控制：角色：林晚的脸型` -- and anything inside a value's own brackets --
+# `控制：脸型(不含妆容; 发型)` -- is value text and is never rewritten.
+_SLOT_SCOPE_KEY_RE = re.compile(r"[ \t]*(用途|角色|不得控制|控制)[ \t]*[：:][ \t]*")
+_SLOT_NAME_GAP_RE = re.compile(r"[ \t]+《")
+_SLOT_JOIN_RE = re.compile(r"[ \t]*[；;][ \t]*(?=(?:REF|PLAN)-[A-Za-z0-9])", re.IGNORECASE)
+_OPENERS = {"（": "）", "(": ")"}
+# One scope value: plain text, or a bracketed note of either width inside it.
+# The scope's own closing bracket is the one that balances its opening one.
+SCOPE_VALUE = r"(?:[^；（）()\n]|（[^（）()\n]*）|\([^（）()\n]*\))+"
+
+
+def _closing_bracket(text: str, start: int) -> int | None:
+    """Index of the bracket that balances the one at ``start``, on the same line."""
+    depth = 0
+    for index in range(start, len(text)):
+        ch = text[index]
+        if ch == "\n":
+            return None
+        if ch in _OPENERS:
+            depth += 1
+        elif ch in {"）", ")"}:
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _canonical_scope(inner: str) -> str | None:
+    """`用途:外貌; 控制:脸型(不含妆容)` -> `用途：外貌；控制：脸型(不含妆容)`, or None."""
+    chunks: list[str] = []
+    depth = 0
+    begin = 0
+    for index, ch in enumerate(inner):
+        if ch in _OPENERS:
+            depth += 1
+        elif ch in {"）", ")"}:
+            depth -= 1
+        elif ch in {"；", ";"} and depth == 0:
+            chunks.append(inner[begin:index])
+            begin = index + 1
+    chunks.append(inner[begin:])
+    fields: list[list[str]] = []
+    for chunk in chunks:
+        key = _SLOT_SCOPE_KEY_RE.match(chunk)
+        if key is not None:
+            fields.append([key.group(1), chunk[key.end():]])
+        elif fields:
+            fields[-1][1] += ";" + chunk
+        else:
+            return None
+    return "；".join(name + "：" + text.strip(" \t") for name, text in fields)
+
+
+def canonical_slot_punctuation(value: str) -> str:
+    """`REF-A(顺序:1)・ a.png 《名》(控制:脸; 不得控制:衣服)` -> the fullwidth form."""
+
+    def head(match: re.Match[str]) -> str:
+        return f"{match.group(1)}（顺序：{match.group(2)}）· "
+
+    value = _SLOT_NAME_GAP_RE.sub("《", _SLOT_HEAD_PUNCTUATION_RE.sub(head, value))
+    out: list[str] = []
+    cursor = 0
+    while True:
+        name_end = value.find("》", cursor)
+        if name_end == -1:
+            out.append(value[cursor:])
+            break
+        opening = name_end + 1
+        while opening < len(value) and value[opening] in " \t":
+            opening += 1
+        closing = (
+            _closing_bracket(value, opening)
+            if opening < len(value) and value[opening] in _OPENERS
+            else None
+        )
+        scope = None if closing is None else _canonical_scope(value[opening + 1 : closing])
+        if closing is None or scope is None:
+            out.append(value[cursor : name_end + 1])
+            cursor = name_end + 1
+            continue
+        out.append(value[cursor : name_end + 1] + "（" + scope + "）")
+        cursor = closing + 1
+    return _SLOT_JOIN_RE.sub("；", "".join(out))
+
+# The empty and pending forms of 输入参考图 / 参考. Every reader asks these
+# same questions, so `无(文生视频)` or `无(待补参考图：…)` cannot be text-to-video
+# for one stage and a broken declaration for the next.
+_NONE_BRACKETS = {"（": "）", "(": ")"}
+_PENDING_SUFFIX_RE = re.compile(r"[ \t]*[；;][ \t]*待补参考图[：:][^；;。\n]+。?$")
+
+
+def _mentions_slot(value: str) -> bool:
+    folded = value.casefold()
+    return "ref-" in folded or "plan-" in folded
+
+
+def _balanced(text: str) -> bool:
+    stack: list[str] = []
+    for ch in text:
+        if ch in _NONE_BRACKETS:
+            stack.append(_NONE_BRACKETS[ch])
+        elif ch in {"）", ")"} and (not stack or stack.pop() != ch):
+            return False
+    return not stack
+
+
+def none_note(value: str) -> str | None:
+    """`无` -> "", `无（备注）` / `无(备注)` -> 备注, anything else -> None.
+
+    One bracket pair of either width wraps the whole note; brackets inside
+    the note must balance (「许棠人物图（IMG-...）」), and a note that names a
+    slot is a declaration, not an empty value.
+    """
+    plain = value.strip()
+    if plain.endswith("。"):
+        plain = plain[:-1].rstrip()
+    if _mentions_slot(plain):
+        return None
+    if plain == "无":
+        return ""
+    if len(plain) < 4 or plain[0] != "无" or _NONE_BRACKETS.get(plain[1]) != plain[-1]:
+        return None
+    note = plain[2:-1]
+    return note if note.strip() and _balanced(note) else None
+
+
+def is_text_to_video(value: str) -> bool:
+    """`无` or `无（文生视频）` in either bracket width."""
+    return none_note(value) in {"", "文生视频"}
+
+
+def has_pending_references(value: str) -> bool:
+    """`无（待补参考图…）`, or real slots followed by `；待补参考图：…`."""
+    stripped = value.strip()
+    if stripped.startswith(("无（待补参考图", "无(待补参考图")):
+        return True
+    return bool(_PENDING_SUFFIX_RE.search(stripped))
+
+
+def strip_pending_suffix(value: str) -> str:
+    """The declaration without its trailing `；待补参考图：…` gap list."""
+    return _PENDING_SUFFIX_RE.sub("", value.strip()).rstrip()
+
+
+def is_no_external_reference(value: str) -> bool:
+    """An image prompt's 参考 that sends no picture: `无`, `无外部参考`, a note, a remark."""
+    stripped = value.strip()
+    if _mentions_slot(stripped) or "待补参考图" in stripped:
+        return False
+    if stripped.endswith("。"):
+        stripped = stripped[:-1].rstrip()
+    # The head ends at the first `；` outside brackets; a remark may follow it.
+    depth = 0
+    head = stripped
+    for index, ch in enumerate(stripped):
+        if ch in _NONE_BRACKETS:
+            depth += 1
+        elif ch in {"）", ")"} and depth > 0:
+            depth -= 1
+        elif ch in {"；", ";"} and depth == 0:
+            head = stripped[:index].rstrip()
+            break
+    for prefix in ("无外部参考", "无"):
+        if head.startswith(prefix):
+            rest = head[len(prefix):]
+            # The note follows the same rule as `none_note`: one bracket pair of
+            # either width, brackets inside it balanced.
+            return rest == "" or none_note("无" + rest) not in (None, "")
+    return False
+# END SHARED: ref_slots
+
 
 REF_SLOT_RE = re.compile(r"REF-[A-Z0-9][A-Z0-9-]{0,79}")
 # A slot head, not a bare substring: a real reference file may legitimately be
 # named `plan-sheet.png`, and that is not a creator-supplied declaration.
-PLAN_SLOT_HEAD_RE = re.compile(r"PLAN-[A-Za-z0-9][A-Za-z0-9-]{0,79}（顺序：")
+# Slot punctuation is read in either width, with any spacing around the
+# separator dot: `（顺序：1）· `, `(顺序:1)·`, `（顺序：1）・ ` are one slot head.
+_SLOT_ORDER = r"[（(]顺序[：:][ \t]*([1-9]\d*)[ \t]*[）)][ \t]*[·・][ \t]*"
+PLAN_SLOT_HEAD_RE = re.compile(r"PLAN-[A-Za-z0-9][A-Za-z0-9-]{0,79}[（(]顺序[：:]")
+# Slot ids are uppercase in every reader; the head above stays case-blind only
+# so a lowercase PLAN slot is still recognised as one and refused.
+# Scopes are read on canonical punctuation (`canonical_slot_punctuation` runs
+# first) with the checker's SCOPE_VALUE, so a value may carry its own note --
+# `控制：脸型(不含妆容)` -- and both readers accept the same declarations.
+_SLOT_SCOPE = (
+    rf"（(?:用途：({SCOPE_VALUE})；)?控制：({SCOPE_VALUE})；不得控制：({SCOPE_VALUE})）"
+)
 PLAN_SLOT_RE = re.compile(
-    r"PLAN-[A-Za-z0-9][A-Za-z0-9-]{0,79}（顺序：[1-9]\d*）· "
-    r"(?:IMG|SHOT)-[A-Za-z0-9-]+《[^》\n]+》（[^）\n]*）"
+    r"PLAN-[A-Z0-9][A-Z0-9-]{0,79}" + _SLOT_ORDER
+    + r"(?:IMG|SHOT)-[A-Z0-9-]+《[^》\n]+》" + _SLOT_SCOPE
 )
 SOURCE_ENTRY_RE = re.compile(r"[A-Z][A-Z0-9-]{1,99}")
 REFERENCE_SUFFIX_RE = r"(?:png|jpe?g|webp)"
@@ -142,11 +338,20 @@ REFERENCE_SUFFIX_RE = r"(?:png|jpe?g|webp)"
 # job's own `role` is its production translation. The segment is optional so a
 # declaration written before that field existed still prepares, and so the
 # creator-side diagnostic stays with creator_markdown_check.py.
-REFERENCE_LINE_RE = re.compile(
-    rf"(REF-[A-Z0-9][A-Z0-9-]{{0,79}})（顺序：([1-9]\d*)）· "
-    rf"([^；\n]+?\.{REFERENCE_SUFFIX_RE})《([^》\n]+)》"
-    r"（(?:用途：[^；）\n]+；)?控制：([^；）\n]+)；不得控制：([^）\n]+)）",
+REFERENCE_LINE_WITH_PURPOSE_RE = re.compile(
+    r"((?-i:REF-[A-Z0-9][A-Z0-9-]{0,79}))" + _SLOT_ORDER
+    + rf"([^；\n]+?\.{REFERENCE_SUFFIX_RE})《([^》\n]+)》" + _SLOT_SCOPE,
     re.IGNORECASE,
+)
+BUILTIN_AUDIO_CAPABLE_PROVIDERS = frozenset({"seedance", "minimax-h3"})
+BUILTIN_DEFAULT_VIDEO_ROLES = frozenset(
+    {
+        "first_frame",
+        "last_frame",
+        "reference_image",
+        "reference_video",
+        "reference_audio",
+    }
 )
 
 # A MOTION's `- 参考音频：` line: the speaking character's accepted voice. It
@@ -154,11 +359,53 @@ REFERENCE_LINE_RE = re.compile(
 # 顺序 stays the provider's own audio numbering (`@音频N`, `<Audio N>`).
 AUDIO_REFERENCE_ROLE = "reference_audio"
 AUDIO_REFERENCE_LINE_RE = re.compile(
-    r"(REF-[A-Z0-9][A-Z0-9-]{0,79})（顺序：([1-9]\d*)）· "
-    r"([^；\n]+?\.(?:wav|mp3|m4a|aac|flac))《([^》\n]+)》"
-    r"（用途：[^；）\n]+；角色：([^；）\n]+)；控制：([^；）\n]+)；不得控制：([^）\n]+)）",
+    r"((?-i:REF-[A-Z0-9][A-Z0-9-]{0,79}))" + _SLOT_ORDER
+    + r"([^；\n]+?\.(?:wav|mp3|m4a|aac|flac|opus))《([^》\n]+)》"
+    + rf"（用途：音色；角色：({SCOPE_VALUE})；控制：({SCOPE_VALUE})；不得控制：({SCOPE_VALUE})）",
     re.IGNORECASE,
 )
+
+
+def _slot_problem(clause: str) -> str:
+    """Name the first part of a reference slot that does not read, for the error."""
+
+    text = clause.strip()
+    if not re.match(r"(?:REF|PLAN)-[A-Za-z0-9]", text):
+        return "slot must start with REF-... or PLAN-..."
+    if not re.search(r"[（(]顺序[：:][ \t]*[1-9]\d*[ \t]*[）)]", text):
+        return "missing （顺序：N）"
+    if not re.search(r"[）)][ \t]*[·・]", text):
+        return "missing · between （顺序：N） and the file"
+    if text.startswith(("REF-", "ref-")) and not re.search(
+        r"\.(?:png|jpe?g|webp|wav|mp3|m4a|aac|flac|opus)[ \t]*《", text, re.IGNORECASE
+    ):
+        return "file path must end in a supported image or audio extension before 《名称》"
+    if not re.search(r"《[^》\n]+》", text):
+        return "missing 《名称》"
+    if not re.search(r"控制[：:]", text) or not re.search(r"不得控制[：:]", text):
+        return "missing （控制：…；不得控制：…）"
+    return "slot punctuation does not match （用途：…；控制：…；不得控制：…）"
+
+
+def _audio_slot_problem(value: str) -> str:
+    """Name what is wrong with the first 参考音频 slot that does not read.
+
+    Slots are split with the bracket-aware splitter, so a slot's own
+    `；角色：…；控制：…` never cuts it short; 用途 must be 音色, as the checker
+    requires.
+    """
+
+    try:
+        clauses = _split_slot_clauses(value)
+    except ValueError:
+        return _slot_problem(value)
+    for clause in clauses:
+        if AUDIO_REFERENCE_LINE_RE.fullmatch(clause.strip()):
+            continue
+        if re.search(r"用途[：:]", clause) and not re.search(r"用途[：:][ \t]*音色[ \t]*[；;]", clause):
+            return "audio slot 用途 must be 音色"
+        return _slot_problem(clause)
+    return _slot_problem(value)
 
 
 class ConfirmationRequiredError(RuntimeError):
@@ -230,7 +477,7 @@ def _project_file(root: Path, relative: str, *, create_parent: bool = False) -> 
             current.mkdir()
     if target.exists() and (target.is_symlink() or not target.is_file()):
         raise ValueError(f"unsafe project file: {relative}")
-    if not target.parent.resolve().is_relative_to(root):
+    if not target.parent.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"path escapes project root: {relative}")
     return target
 
@@ -291,9 +538,9 @@ def _open_project_input(root: Path, relative: str) -> Iterator[BinaryIO]:
             raise FileNotFoundError(f"job input is missing: {relative}") from exc
         if _is_link_or_reparse(details):
             raise ValueError(f"unsafe job input path: {relative}")
-    if not path.resolve().is_relative_to(root):
+    if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"job input escapes project root: {relative}")
-    before = path.stat(follow_symlinks=False)
+    before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise ValueError(f"job input is not a regular file: {relative}")
     with path.open("rb") as handle:
@@ -303,7 +550,7 @@ def _open_project_input(root: Path, relative: str) -> Iterator[BinaryIO]:
         yield handle
 
 
-def _hash_project_file(root: Path, relative: str) -> str:
+def _hash_project_file_with_size(root: Path, relative: str) -> tuple[str, int]:
     digest = hashlib.sha256()
     size = 0
     with _open_project_input(root, relative) as handle:
@@ -312,7 +559,65 @@ def _hash_project_file(root: Path, relative: str) -> str:
             if size > MAX_INPUT_BYTES:
                 raise ValueError(f"job input exceeds the size limit: {relative}")
             digest.update(chunk)
-    return digest.hexdigest()
+    return digest.hexdigest(), size
+
+
+def _read_project_input_bytes(root: Path, relative: str) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    with _open_project_input(root, relative) as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            size += len(chunk)
+            if size > MAX_INPUT_BYTES:
+                raise ValueError(f"job input exceeds the size limit: {relative}")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _normalize_newlines(text: str) -> str:
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read_project_markdown_text(root: Path, relative: str) -> str:
+    if PurePosixPath(relative).suffix.casefold() != ".md":
+        raise ValueError("source_entry requires a Markdown source")
+    raw = _read_project_input_bytes(root, relative)
+    return _normalize_newlines(raw.decode("utf-8"))
+
+
+def _hash_job_input_with_size(
+    root: Path,
+    relative: str,
+    *,
+    source: str | None,
+    source_entry: str | None,
+) -> tuple[str, int]:
+    if (
+        source is not None
+        and source_entry is not None
+        and relative == source
+        and PurePosixPath(relative).suffix.casefold() == ".md"
+    ):
+        raw = _read_project_input_bytes(root, relative)
+        document = _normalize_newlines(raw.decode("utf-8"))
+        section = _markdown_section(document, source_entry)
+        return sha256_bytes(section.strip().encode("utf-8")), len(raw)
+    return _hash_project_file_with_size(root, relative)
+
+
+def _hash_job_input(
+    root: Path,
+    relative: str,
+    *,
+    source: str | None,
+    source_entry: str | None,
+) -> str:
+    digest, _ = _hash_job_input_with_size(
+        root, relative, source=source, source_entry=source_entry
+    )
+    return digest
 
 
 def _snapshot_inputs(
@@ -321,6 +626,10 @@ def _snapshot_inputs(
     inputs = job.get("inputs")
     if not isinstance(inputs, Mapping):
         raise ConfirmationRequiredError("stored job inputs are invalid")
+    source_raw = job.get("source")
+    source = str(source_raw) if isinstance(source_raw, str) else None
+    entry_raw = job.get("source_entry")
+    source_entry = str(entry_raw) if isinstance(entry_raw, str) else None
     total = 0
     for relative_value, expected_value in inputs.items():
         relative = _relative_path(relative_value)
@@ -331,6 +640,16 @@ def _snapshot_inputs(
         target = snapshot_root.joinpath(*PurePosixPath(relative).parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
+        chunks: list[bytes] | None = (
+            []
+            if (
+                source is not None
+                and source_entry is not None
+                and relative == source
+                and PurePosixPath(relative).suffix.casefold() == ".md"
+            )
+            else None
+        )
         size = 0
         try:
             with _open_project_input(root, relative) as incoming, target.open(
@@ -343,13 +662,25 @@ def _snapshot_inputs(
                         raise ConfirmationRequiredError(
                             "job inputs exceed the production size limit"
                         )
-                    digest.update(chunk)
+                    if chunks is not None:
+                        chunks.append(chunk)
+                    else:
+                        digest.update(chunk)
                     outgoing.write(chunk)
-        except (FileNotFoundError, OSError, ValueError) as exc:
+            if chunks is not None:
+                assert source_entry is not None
+                section = _markdown_section(
+                    _normalize_newlines(b"".join(chunks).decode("utf-8")),
+                    source_entry,
+                )
+                actual_digest = sha256_bytes(section.strip().encode("utf-8"))
+            else:
+                actual_digest = digest.hexdigest()
+        except (FileNotFoundError, OSError, UnicodeError, ValueError) as exc:
             raise ConfirmationRequiredError(
                 "job inputs changed; prepare and confirm again"
             ) from exc
-        if digest.hexdigest() != expected_value:
+        if actual_digest != expected_value:
             raise ConfirmationRequiredError(
                 "job inputs changed; prepare and confirm again"
             )
@@ -395,10 +726,8 @@ def _metadata_directory(
                     except FileNotFoundError:
                         if not create:
                             raise
-                        try:
+                        with contextlib.suppress(FileExistsError):
                             os.mkdir(part, mode=0o700, dir_fd=directory_fd)
-                        except FileExistsError:
-                            pass
                         next_fd = os.open(
                             part, flags | nofollow, dir_fd=directory_fd
                         )
@@ -425,14 +754,12 @@ def _metadata_directory(
         except FileNotFoundError:
             if not create:
                 raise
-            try:
+            with contextlib.suppress(FileExistsError):
                 current.mkdir(mode=0o700)
-            except FileExistsError:
-                pass
             details = current.lstat()
         if _is_link_or_reparse(details) or not stat.S_ISDIR(details.st_mode):
             raise ValueError("production metadata directory is unsafe")
-    if not current.resolve().is_relative_to(root):
+    if not current.resolve().is_relative_to(root.resolve()):
         raise ValueError("production metadata directory escapes the project")
     yield current, None
 
@@ -474,13 +801,11 @@ def _metadata_atomic_json(
             finally:
                 if descriptor >= 0:
                     os.close(descriptor)
-                try:
+                with contextlib.suppress(FileNotFoundError):
                     os.unlink(temporary_name, dir_fd=directory_fd)
-                except FileNotFoundError:
-                    pass
             return
 
-        before = directory.stat(follow_symlinks=False)
+        before = directory.lstat()
         temporary = directory / temporary_name
         try:
             with temporary.open("xb") as handle:
@@ -499,10 +824,8 @@ def _metadata_atomic_json(
                 raise ValueError("production metadata directory changed")
             os.replace(temporary, directory / name)
         finally:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 temporary.unlink()
-            except FileNotFoundError:
-                pass
 
 
 def _metadata_read_json(
@@ -630,9 +953,9 @@ def _project_lock(root: Path) -> Iterator[None]:
                     handle.write(b"0")
                     handle.flush()
                 handle.seek(0)
-                locking = getattr(msvcrt, "locking")
-                lock = getattr(msvcrt, "LK_LOCK")
-                unlock = getattr(msvcrt, "LK_UNLCK")
+                locking = getattr(msvcrt, "locking")  # noqa: B009
+                lock = getattr(msvcrt, "LK_LOCK")  # noqa: B009
+                unlock = getattr(msvcrt, "LK_UNLCK")  # noqa: B009
                 locking(handle.fileno(), lock, 1)
                 try:
                     yield
@@ -659,10 +982,6 @@ def _job_path(root: Path, job_id: str) -> Path:
 
 def _confirmation_path(root: Path, job_id: str) -> Path:
     return root / PRODUCTION_ROOT / "confirmations" / f"{_job_key(job_id)}.json"
-
-
-def _run_directory(root: Path, job_id: str) -> Path:
-    return root / PRODUCTION_ROOT / "runs" / _job_key(job_id)
 
 
 def _contains_secret_key(value: object) -> bool:
@@ -738,9 +1057,8 @@ def _normalize_reference_bindings(value: object) -> list[dict[str, Any]]:
             not isinstance(raw_label, str)
             or not raw_label.strip()
             or len(raw_label) > 200
-            or re.search(r"[\u3400-\u9fff]", raw_label) is None
         ):
-            raise ValueError(f"{label} label must contain Chinese text")
+            raise ValueError(f"{label} label must be non-empty bounded text")
         if not isinstance(role, str) or not role.strip() or len(role) > 80:
             raise ValueError(f"{label} role is invalid")
         character = binding.get("character")
@@ -774,19 +1092,156 @@ def _normalize_reference_bindings(value: object) -> list[dict[str, Any]]:
     normalized.sort(key=lambda item: int(item["order"]))
     slots = [str(item["slot_id"]) for item in normalized]
     orders = [int(item["order"]) for item in normalized]
-    paths = [str(item["path"]) for item in normalized]
+    path_roles = [(str(item["path"]), str(item["role"])) for item in normalized]
     if len(slots) != len(set(slots)):
         raise ValueError("reference binding slot_ids must be unique")
     if orders != list(range(1, len(orders) + 1)):
         raise ValueError("reference binding order must be unique and contiguous from 1")
-    if len(paths) != len(set(paths)):
-        raise ValueError("reference binding paths must be unique")
+    if len(path_roles) != len(set(path_roles)):
+        raise ValueError("reference binding (path, role) pairs must be unique")
     return normalized
 
 
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?$", re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)([^\r\n]*?)(?<!`)\1(?!`)")
+_COPYABLE_BLOCK_RE = re.compile(
+    r"^###[ \t\u3000]+(?:可复制提示词|首帧提示词|尾帧提示词)[ \t\u3000]*\r?$",
+    re.MULTILINE,
+)
+_COPYABLE_END_RE = re.compile(r"^#{1,6}[ \t\u3000]+", re.MULTILINE)
+
+
+def _line_opens_multiline_comment(line: str) -> bool:
+    idx = 0
+    while True:
+        open_at = line.find("<!--", idx)
+        if open_at == -1:
+            return False
+        close_at = line.find("-->", open_at + 4)
+        if close_at == -1:
+            return True
+        idx = close_at + 3
+
+
+def _copyable_protected_end(text: str, heading_end: int) -> int:
+    length = len(text)
+    cursor = heading_end
+    if cursor < length and text[cursor] == "\r":
+        cursor += 1
+    if cursor < length and text[cursor] == "\n":
+        cursor += 1
+    last_quote_end: int | None = None
+    while cursor < length:
+        nl = text.find("\n", cursor)
+        line_end = length if nl == -1 else nl + 1
+        raw_line = text[cursor:line_end].rstrip("\r\n")
+        if _COPYABLE_END_RE.match(raw_line):
+            break
+        if raw_line.lstrip(" \t\u3000").startswith(">"):
+            last_quote_end = line_end
+        elif _line_opens_multiline_comment(raw_line):
+            break
+        cursor = line_end
+    return last_quote_end if last_quote_end is not None else heading_end
+
+
+def _strip_html_comments(text: str, *, preserve_copyable: bool = False) -> str:
+    """Strip HTML comments outside Markdown code spans/fences while keeping line numbers."""
+    if "<!--" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        comment_open = text.find("<!--", pos)
+        if comment_open == -1:
+            out.append(text[pos:])
+            break
+        protected_start: int | None = None
+        protected_end: int | None = None
+
+        fence = _FENCE_OPEN_RE.search(text, pos)
+        while (
+            fence is not None
+            and fence.start() < comment_open
+            and fence.group(1)[0] == "`"
+            and "`" in fence.group(2)
+        ):
+            fence = _FENCE_OPEN_RE.search(text, fence.end())
+        if fence is not None and fence.start() < comment_open:
+            marker = fence.group(1)
+            after_open = text.find("\n", fence.end())
+            if after_open == -1:
+                protected_start, protected_end = fence.start(), length
+            else:
+                close_re = re.compile(
+                    rf"^[ \t]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*\r?$",
+                    re.MULTILINE,
+                )
+                close = close_re.search(text, after_open + 1)
+                protected_start = fence.start()
+                protected_end = length if close is None else close.end()
+
+        if preserve_copyable:
+            copy_block = _COPYABLE_BLOCK_RE.search(text, pos)
+            if (
+                copy_block is not None
+                and copy_block.start() < comment_open
+                and (protected_start is None or copy_block.start() < protected_start)
+            ):
+                protected_start = copy_block.start()
+                protected_end = _copyable_protected_end(text, copy_block.end())
+
+        inline_code = _INLINE_CODE_RE.search(text, pos)
+        if (
+            inline_code is not None
+            and inline_code.start() < comment_open
+            and (protected_start is None or inline_code.start() < protected_start)
+        ):
+            protected_start = inline_code.start()
+            protected_end = inline_code.end()
+
+        if protected_start is not None and protected_end is not None:
+            out.append(text[pos:protected_end])
+            pos = protected_end
+            continue
+
+        out.append(text[pos:comment_open])
+        comment_close = text.find("-->", comment_open + 4)
+        if comment_close == -1:
+            out.append("\n" * text[comment_open:].count("\n"))
+            pos = length
+            break
+        comment_end = comment_close + 3
+        out.append("\n" * text[comment_open:comment_end].count("\n"))
+        pos = comment_end
+    return "".join(out)
+
+
+def _strip_field_emphasis(key: str) -> str:
+    cleaned = key.strip()
+    while True:
+        for marker in ("**", "__", "*", "_"):
+            if (
+                len(cleaned) > 2 * len(marker)
+                and cleaned.startswith(marker)
+                and cleaned.endswith(marker)
+            ):
+                inner = cleaned[len(marker) : -len(marker)].strip()
+                if inner and marker not in inner:
+                    cleaned = inner
+                    break
+        else:
+            return cleaned
+
+
 def _markdown_section(document: str, source_entry: str) -> str:
+    document = _strip_html_comments(
+        _normalize_newlines(document), preserve_copyable=True
+    )
     heading = re.compile(
-        rf"^##\s+`?{re.escape(source_entry)}`?(?:\s+·.*)?\s*$", re.MULTILINE
+        rf"^##[ \t\u3000]+{re.escape(source_entry)}(?:[ \t\u3000]*·.*)?[ \t\u3000]*$",
+        re.MULTILINE,
     )
     matches = list(heading.finditer(document))
     if not matches:
@@ -794,16 +1249,21 @@ def _markdown_section(document: str, source_entry: str) -> str:
     if len(matches) != 1:
         raise ValueError(f"source entry is duplicated in Markdown: {source_entry}")
     match = matches[0]
-    next_heading = re.search(r"^##\s+", document[match.end() :], re.MULTILINE)
+    next_heading = re.search(r"^##[ \t\u3000]+", document[match.end() :], re.MULTILINE)
     end = match.end() + next_heading.start() if next_heading is not None else len(document)
     return document[match.start() : end]
 
 
 def _copyable_prompt(
-    section: str, heading: str = r"可复制(?:通用)?提示词"
+    section: str, heading: str = "可复制提示词"
 ) -> str:
+    section = _normalize_newlines(section)
     markers = list(
-        re.finditer(rf"^###\s+{heading}\s*$", section, re.MULTILINE)
+        re.finditer(
+            rf"^###[ \t\u3000]+{re.escape(heading)}[ \t\u3000]*$",
+            section,
+            re.MULTILINE,
+        )
     )
     if not markers:
         raise ValueError("source entry has no copyable prompt")
@@ -811,7 +1271,7 @@ def _copyable_prompt(
         raise ValueError("source entry has duplicate copyable prompts")
     marker = markers[0]
     body = section[marker.end() :]
-    following = re.search(r"^###\s+|^##\s+", body, re.MULTILINE)
+    following = re.search(r"^#{1,6}[ \t\u3000]+", body, re.MULTILINE)
     if following is not None:
         body = body[: following.start()]
     body_lines = [line for line in body.splitlines() if line.strip()]
@@ -828,107 +1288,250 @@ def _scope_items(value: str) -> list[str]:
 
 
 def _contains_ref_token(value: str) -> bool:
-    return "ref-" in value.casefold()
+    return (
+        re.search(r"(?<![A-Za-z0-9-])ref-[A-Za-z0-9]", value, re.IGNORECASE)
+        is not None
+    )
 
 
 def _contains_plan_token(value: str) -> bool:
     return "plan-" in value.casefold()
 
 
+def _split_slot_clauses(value: str) -> list[str]:
+    trimmed = value[:-1] if value.endswith("。") else value
+    if not trimmed:
+        raise ValueError("source entry input-reference declaration is invalid")
+    clauses: list[str] = []
+    start = 0
+    paren_depth = 0
+    quote_depth = 0
+    for idx, ch in enumerate(trimmed):
+        if ch in "（(":
+            paren_depth += 1
+        elif ch in "）)":
+            paren_depth -= 1
+            if paren_depth < 0:
+                raise ValueError("source entry input-reference declaration is invalid")
+        elif ch == "《":
+            quote_depth += 1
+        elif ch == "》":
+            quote_depth -= 1
+            if quote_depth < 0:
+                raise ValueError("source entry input-reference declaration is invalid")
+        elif ch in "；;" and paren_depth == 0 and quote_depth == 0:
+            clause = trimmed[start:idx]
+            if not clause:
+                raise ValueError("source entry input-reference declaration is invalid")
+            clauses.append(clause)
+            start = idx + 1
+    if paren_depth != 0 or quote_depth != 0:
+        raise ValueError("source entry input-reference declaration is invalid")
+    tail = trimmed[start:]
+    if not tail:
+        raise ValueError("source entry input-reference declaration is invalid")
+    clauses.append(tail)
+    return clauses
+
+
+def _leading_emphasis_markers(text: str) -> tuple[list[str], str]:
+    markers: list[str] = []
+    remaining = text
+    while True:
+        for marker in ("**", "__", "*", "_"):
+            if remaining.startswith(marker):
+                markers.append(marker)
+                remaining = remaining[len(marker) :]
+                break
+        else:
+            return markers, remaining
+
+
+def _unwrap_field_key_value(raw_key: str, raw_value: str) -> tuple[str, str]:
+    """Normalize bullet field keys/values whether emphasis wraps the colon or not.
+
+    Supports `- 字段：值`, `- **字段**：值`, `- **字段：** 值`, `* *字段*: 值`,
+    and nested emphasis without stripping emphasis that belongs to the value.
+    """
+    key = _strip_field_emphasis(raw_key)
+    value = raw_value
+    markers, inner = _leading_emphasis_markers(key)
+    inner = inner.strip()
+    if markers and inner:
+        closing = "".join(reversed(markers))
+        stripped_value = value.lstrip(" \t\u3000")
+        if stripped_value.startswith(closing) and not any(marker in inner for marker in markers):
+            key = inner
+            value = stripped_value[len(closing) :]
+    return _strip_field_emphasis(key), value.strip()
+
+
 def _field_values(section: str, field_name: str) -> list[str]:
     """Every value of one `- 字段：值` field, read the way the creator checker reads it.
 
-    `- **参考音频**：…` is the same field to a human and to
-    creator_markdown_check.py; reading it any other way here would let the
-    checker validate a binding that production then silently omits.
+    `- **参考音频**：…`, `- **参考音频：** …`, and `* *输入参考图*: …` are the same
+    fields to a human and to creator_markdown_check.py; reading them any other way
+    here would let a bold-colon variant silently drop a reference image or voice
+    binding (especially on `GROUP-*` where `输入参考图` is optional).
     """
-    values = []
-    for key, value in re.findall(r"^- ([^：\n]+)：(.+)$", section, re.MULTILINE):
-        key = re.sub(r"^(?:\*\*|__|\*|_)(.+?)(?:\*\*|__|\*|_)$", r"\1", key.strip())
+    values: list[str] = []
+    for raw_key, raw_value in re.findall(
+        r"^[ \t\u3000]*[-*+][ \t\u3000]+([^：:\n]+)[：:](.+)$",
+        section,
+        re.MULTILINE,
+    ):
+        key, value = _unwrap_field_key_value(raw_key, raw_value)
         if key == field_name:
             values.append(value)
     return values
 
 
-def _markdown_reference_bindings(
-    section: str, *, field_name: str, creator_supplied_ok: bool = False
-) -> list[dict[str, Any]]:
+def _is_empty_input_reference(value: str) -> bool:
+    """`无` or `无（备注）` in either bracket width (the shared `none_note`)."""
+    return none_note(value) is not None
+
+
+def _markdown_reference_bindings_with_purpose(
+    section: str,
+    *,
+    field_name: str,
+    creator_supplied_ok: bool = False,
+    allow_missing: bool = False,
+) -> list[tuple[dict[str, Any], str | None]]:
     lines = _field_values(section, field_name)
     if not lines:
+        if allow_missing:
+            return []
         raise ValueError(f"source entry has no {field_name} declaration")
     if len(lines) != 1:
         raise ValueError(f"source entry has duplicate {field_name} declarations")
-    value = lines[0].strip()
-    if (
-        field_name == "输入参考图"
-        and not _contains_ref_token(value)
-        and re.fullmatch(r"无(?:（[^）\n]+）)?。?", value)
-    ):
-        return []
-    if (
-        field_name == "参考"
-        and not _contains_ref_token(value)
-        and re.fullmatch(r"无(?:外部参考)?(?:；[^\n]*)?。?", value)
-    ):
-        return []
+    value = canonical_slot_punctuation(lines[0].strip())
+    if field_name == "输入参考图":
+        if creator_supplied_ok:
+            value = strip_pending_suffix(value)
+            if none_note(value) is not None:
+                return []
+        else:
+            if is_text_to_video(value):
+                return []
+            if has_pending_references(value) or none_note(value) is not None:
+                raise ValueError(
+                    "source entry 输入参考图 has pending or unsubmittable references "
+                    f"({value}); bind real REF-... files or write 无 / 无（文生视频） "
+                    "before producing"
+                )
+    if field_name == "参考":
+        if "待补参考图" in value or has_pending_references(value):
+            raise ValueError(
+                "source entry 参考 has pending or unsubmittable references "
+                f"({value}); bind real REF-... files or write 无 before producing"
+            )
+        if none_note(value) is not None or is_no_external_reference(value):
+            return []
     # A `PLAN-...` slot is a picture the creator attaches in their own tool, so
     # this suite has no file to send. The rendering job that draws a shot's own
     # start frame is unaffected -- it works from the frozen keyframe text, the
     # way it already does for 「待补参考图」 -- so only the job that would have
     # sent these pictures as model inputs refuses. Matched as a slot head rather
     # than a bare substring, or a real file named `plan-sheet.png` would refuse.
-    if PLAN_SLOT_HEAD_RE.search(value):
-        if not creator_supplied_ok:
+    clauses = _split_slot_clauses(value)
+    had_plan_slots = False
+    parsed: list[tuple[dict[str, Any], str | None]] = []
+    for clause in clauses:
+        if PLAN_SLOT_HEAD_RE.search(clause):
+            if not creator_supplied_ok:
+                raise ValueError(
+                    "source entry declares creator-supplied references (PLAN-...); "
+                    "bind the real files as REF-... before producing"
+                )
+            if PLAN_SLOT_RE.fullmatch(clause.strip()) is None:
+                raise ValueError(
+                    "source entry input-reference declaration is invalid: "
+                    + _slot_problem(clause)
+                )
+            had_plan_slots = True
+            continue
+        match = REFERENCE_LINE_WITH_PURPOSE_RE.fullmatch(clause.strip())
+        if match is None:
             raise ValueError(
-                "source entry declares creator-supplied references (PLAN-...); "
-                "bind the real files as REF-... before producing"
+                "source entry input-reference declaration is invalid: "
+                + _slot_problem(clause)
             )
-        value = PLAN_SLOT_RE.sub("", value).strip("；;。 ")
-        if not value:
+        parsed.append(
+            (
+                {
+                    "slot_id": match.group(1),
+                    "order": int(match.group(2)),
+                    "path": _relative_path(match.group(3)),
+                    "label": match.group(4).strip(),
+                    "may_control": _scope_items(match.group(6)),
+                    "must_not_control": _scope_items(match.group(7)),
+                },
+                match.group(5),
+            )
+        )
+    if not parsed:
+        if had_plan_slots:
             return []
-    matches = list(REFERENCE_LINE_RE.finditer(value))
-    if not matches:
         raise ValueError("source entry input-reference declaration is invalid")
-    cursor = 0
-    for index, match in enumerate(matches):
-        separator = value[cursor : match.start()]
-        if separator != ("" if index == 0 else "；"):
-            raise ValueError("source entry input-reference declaration is invalid")
-        cursor = match.end()
-    if value[cursor:] not in {"", "。"}:
-        raise ValueError("source entry input-reference declaration is invalid")
+    if creator_supplied_ok and had_plan_slots:
+        original_orders = [int(binding["order"]) for binding, _ in parsed]
+        if len(original_orders) != len(set(original_orders)):
+            raise ValueError("reference binding order must be unique and contiguous from 1")
+        parsed.sort(key=lambda item: int(item[0]["order"]))
+        parsed = [
+            ({**binding, "order": index}, purpose)
+            for index, (binding, purpose) in enumerate(parsed, start=1)
+        ]
+    return parsed
+
+
+def _markdown_reference_bindings(
+    section: str,
+    *,
+    field_name: str,
+    creator_supplied_ok: bool = False,
+    allow_missing: bool = False,
+) -> list[dict[str, Any]]:
     return [
-        {
-            "slot_id": match.group(1),
-            "order": int(match.group(2)),
-            "path": _relative_path(match.group(3)),
-            "label": match.group(4).strip(),
-            "may_control": _scope_items(match.group(5)),
-            "must_not_control": _scope_items(match.group(6)),
-        }
-        for match in matches
+        binding
+        for binding, _ in _markdown_reference_bindings_with_purpose(
+            section,
+            field_name=field_name,
+            creator_supplied_ok=creator_supplied_ok,
+            allow_missing=allow_missing,
+        )
     ]
 
 
 def _markdown_audio_bindings(section: str) -> list[dict[str, Any]]:
-    """The MOTION's 参考音频 slots in audio order; empty when there is none."""
+    """The MOTION/GROUP 参考音频 slots in audio order; empty when there is none."""
     lines = _field_values(section, "参考音频")
     if not lines:
         return []
     if len(lines) != 1:
         raise ValueError("source entry has duplicate 参考音频 declarations")
-    value = lines[0].strip()
-    if not _contains_ref_token(value) and re.fullmatch(r"无(?:（[^）\n]+）)?。?", value):
+    value = canonical_slot_punctuation(lines[0].strip())
+    if (
+        not _contains_ref_token(value)
+        and not PLAN_SLOT_HEAD_RE.search(value)
+        and _is_empty_input_reference(value)
+    ):
         return []
     matches = list(AUDIO_REFERENCE_LINE_RE.finditer(value))
     cursor = 0
     for index, match in enumerate(matches):
-        if value[cursor : match.start()] != ("" if index == 0 else "；"):
+        gap = value[cursor : match.start()]
+        if (gap.strip() if index == 0 else gap.strip(" \t")) not in (
+            {""} if index == 0 else {"；", ";"}
+        ):
             matches = []
             break
         cursor = match.end()
-    if not matches or value[cursor:] not in {"", "。"}:
-        raise ValueError("source entry 参考音频 declaration is invalid")
+    if not matches or value[cursor:].strip() not in {"", "。"}:
+        raise ValueError(
+            "source entry 参考音频 declaration is invalid: " + _audio_slot_problem(value)
+        )
     bindings = sorted(
         (
             {
@@ -949,6 +1552,58 @@ def _markdown_audio_bindings(section: str) -> list[dict[str, Any]]:
     return bindings
 
 
+def _purpose_to_provider_role(purpose: str | None) -> str:
+    if purpose is None:
+        return "reference_image"
+    cleaned = purpose.strip()
+    folded = cleaned.casefold()
+    if cleaned in {"起始帧", "首帧"} or folded in {"first_frame", "start_frame"}:
+        return "first_frame"
+    if cleaned in {"结束帧", "尾帧"} or folded in {"last_frame", "end_frame"}:
+        return "last_frame"
+    return "reference_image"
+
+
+def _extract_markdown_source_defaults(
+    root: Path, *, source: str, source_entry: str
+) -> tuple[str, list[dict[str, Any]]]:
+    source_name = PurePosixPath(_relative_path(source)).name
+    document = _read_project_markdown_text(root, source)
+    section = _markdown_section(document, source_entry)
+    if source_entry.startswith("MUSIC-"):
+        return _copyable_prompt(section, "可复制提示词"), []
+    _, heading, field_name = CREATOR_SOURCE_ENTRIES[source_name]
+    extracted_prompt = _copyable_prompt(section, heading)
+    creator_supplied_ok = source_name == "分镜.md"
+    declared_pictures = _markdown_reference_bindings_with_purpose(
+        section,
+        field_name=field_name,
+        creator_supplied_ok=creator_supplied_ok,
+        allow_missing=source_entry.startswith("GROUP-"),
+    )
+    picture_bindings = [
+        {
+            **binding,
+            "role": _purpose_to_provider_role(purpose),
+        }
+        for binding, purpose in declared_pictures
+    ]
+    audio = (
+        _markdown_audio_bindings(section)
+        if source_name == "视频提示词.md"
+        else []
+    )
+    audio_bindings = [
+        {
+            **binding,
+            "order": len(picture_bindings) + int(binding["order"]),
+            "role": AUDIO_REFERENCE_ROLE,
+        }
+        for binding in audio
+    ]
+    return extracted_prompt, picture_bindings + audio_bindings
+
+
 def _verify_markdown_source(
     root: Path,
     *,
@@ -957,27 +1612,32 @@ def _verify_markdown_source(
     prompt: str,
     bindings: list[dict[str, Any]],
 ) -> None:
-    source_path = _project_file(root, source)
-    if source_path.suffix.casefold() != ".md":
-        raise ValueError("source_entry requires a Markdown source")
-    document = source_path.read_text(encoding="utf-8")
+    source_name = PurePosixPath(_relative_path(source)).name
+    document = _read_project_markdown_text(root, source)
     section = _markdown_section(document, source_entry)
-    _, heading, field_name = CREATOR_SOURCE_ENTRIES[source_path.name]
-    if _copyable_prompt(section, heading) != prompt.strip():
+    if source_entry.startswith("MUSIC-"):
+        if _copyable_prompt(section, "可复制提示词") != _normalize_newlines(prompt).strip():
+            raise ValueError("job prompt does not match the selected source entry")
+        if bindings:
+            raise ValueError("job reference bindings do not match the selected source entry")
+        return
+    _, heading, field_name = CREATOR_SOURCE_ENTRIES[source_name]
+    if _copyable_prompt(section, heading) != _normalize_newlines(prompt).strip():
         raise ValueError("job prompt does not match the selected source entry")
     declared = _markdown_reference_bindings(
         section,
         field_name=field_name,
         # 分镜.md is the entry that renders a shot's own start frame. Its
         # reference field records creative intent, not this job's inputs.
-        creator_supplied_ok=source_path.name == "分镜.md",
+        creator_supplied_ok=source_name == "分镜.md",
+        allow_missing=source_entry.startswith("GROUP-"),
     )
     # Voices follow the pictures, so neither numbering moves the other. A
     # declared voice missing from the job fails here instead of being dropped
     # on the way to the provider.
     audio = (
         _markdown_audio_bindings(section)
-        if source_path.name == "视频提示词.md"
+        if source_name == "视频提示词.md"
         else []
     )
     declared = declared + [
@@ -1023,9 +1683,6 @@ def _normalize_job(root: Path, raw: object) -> dict[str, Any]:
     adapter = raw.get("adapter")
     if not isinstance(adapter, str) or JOB_ID_RE.fullmatch(adapter) is None:
         raise ValueError("adapter must be a portable profile name")
-    prompt = raw.get("prompt")
-    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
-        raise ValueError("prompt must be non-empty and at most 100000 characters")
     source_raw = raw.get("source")
     source = _relative_path(source_raw) if source_raw is not None else None
     source_entry = raw.get("source_entry")
@@ -1040,38 +1697,62 @@ def _normalize_job(root: Path, raw: object) -> dict[str, Any]:
     if creator_source_modality == modality and source_entry is None:
         raise ValueError("creator Markdown source requires source_entry")
     if creator_source_modality is not None and modality != creator_source_modality and not (
-        creator_source_modality == "video"
-        and modality == "music"
-        and source_entry is None
+        creator_source_modality == "video" and modality == "music"
     ):
         raise ValueError("creator Markdown source does not match the job modality")
-    expected_entry_prefix = (
-        CREATOR_SOURCE_ENTRIES[PurePosixPath(source).name][0]
-        if source is not None
+    expected_entry_prefix: str | tuple[str, ...] | None
+    if modality == "music":
+        expected_entry_prefix = "MUSIC-"
+    elif (
+        source is not None
         and PurePosixPath(source).name in CREATOR_SOURCE_ENTRIES
         and creator_source_modality == modality
-        else None
-    )
-    if source_entry is not None and creator_source_modality != modality:
-        raise ValueError("source_entry requires the canonical creator Markdown path")
-    if source_entry is not None and (
-        expected_entry_prefix is None
-        or not source_entry.startswith(expected_entry_prefix)
     ):
-        raise ValueError("source_entry does not match the job modality")
+        expected_entry_prefix = CREATOR_SOURCE_ENTRIES[PurePosixPath(source).name][0]
+    else:
+        expected_entry_prefix = None
+    if source_entry is not None:
+        if modality == "music":
+            if source is None or PurePosixPath(source).suffix.casefold() != ".md":
+                raise ValueError("source_entry requires a Markdown source")
+        elif creator_source_modality != modality:
+            raise ValueError("source_entry requires the canonical creator Markdown path")
+        if expected_entry_prefix is None or not source_entry.startswith(
+            expected_entry_prefix
+        ):
+            raise ValueError("source_entry does not match the job modality")
+    extracted_prompt: str | None = None
+    extracted_bindings: list[dict[str, Any]] | None = None
+    if source_entry is not None and (
+        raw.get("prompt") is None or raw.get("reference_bindings") is None
+    ):
+        extracted_prompt, extracted_bindings = _extract_markdown_source_defaults(
+            root, source=str(source), source_entry=source_entry
+        )
+    prompt = raw.get("prompt") if raw.get("prompt") is not None else extracted_prompt
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 100_000:
+        raise ValueError("prompt must be non-empty and at most 100000 characters")
     references_supplied = "references" in raw
     supplied_references = [
         _relative_path(path)
         for path in _string_list(raw.get("references", []), label="references", limit=16)
     ]
-    reference_bindings = _normalize_reference_bindings(raw.get("reference_bindings"))
+    raw_bindings = (
+        raw.get("reference_bindings")
+        if raw.get("reference_bindings") is not None
+        else extracted_bindings
+    )
+    reference_bindings = _normalize_reference_bindings(raw_bindings)
     binding_references = [str(binding["path"]) for binding in reference_bindings]
+    dedup_binding_references = list(dict.fromkeys(binding_references))
     if (
         references_supplied
         and (reference_bindings or source_entry is not None)
-        and supplied_references != binding_references
+        and supplied_references not in (binding_references, dedup_binding_references)
     ):
         raise ValueError("references must match reference_bindings order")
+    if not reference_bindings and len(set(supplied_references)) != len(supplied_references):
+        raise ValueError("source and references must be unique")
     references = binding_references if reference_bindings else supplied_references
     if source_entry is not None:
         _verify_markdown_source(
@@ -1098,10 +1779,21 @@ def _normalize_job(root: Path, raw: object) -> dict[str, Any]:
         raise ValueError("job parameters must not contain credentials or secrets")
     if len(_canonical(parameters)) > 64 * 1024:
         raise ValueError("job parameters are too large")
-    input_paths = ([source] if source is not None else []) + references
-    if len(set(input_paths)) != len(input_paths):
+    if source is not None and source in references:
         raise ValueError("source and references must be unique")
-    input_hashes = {path: _hash_project_file(root, path) for path in input_paths}
+    unique_input_paths = ([source] if source is not None else []) + list(
+        dict.fromkeys(references)
+    )
+    input_hashes: dict[str, str] = {}
+    total_input_bytes = 0
+    for path in unique_input_paths:
+        digest, size = _hash_job_input_with_size(
+            root, path, source=source, source_entry=source_entry
+        )
+        total_input_bytes += size
+        if total_input_bytes > MAX_TOTAL_INPUT_BYTES:
+            raise ValueError("job inputs exceed the production size limit")
+        input_hashes[path] = digest
     execution = {
         "schema_version": JOB_SCHEMA,
         "job_id": job_id,
@@ -1135,11 +1827,9 @@ def prepare_job(root: Path, job_file: Path) -> dict[str, Any]:
             raise RuntimeError("this job is already running")
         job_name = f"{_job_key(str(job['job_id']))}.json"
         _metadata_atomic_json(root, ("jobs",), job_name, job)
-        try:
+        with contextlib.suppress(FileNotFoundError):
             _metadata_unlink(root, ("confirmations",), job_name)
-        except FileNotFoundError:
-            pass
-    return _preview(job)
+    return _preview(job, warnings=_preview_warnings(root, job))
 
 
 def _validate_stored_job(
@@ -1185,9 +1875,18 @@ def _validate_stored_job(
         or source is None
     ):
         raise ValueError("stored job source entry is invalid")
-    expected_entry_prefix = {"image": "IMG-", "video": "MOTION-"}.get(
-        str(modality)
-    )
+    fallback_entry_prefixes: dict[str, str | tuple[str, ...]] = {
+        "image": "IMG-",
+        "video": ("MOTION-", "GROUP-"),
+        "music": "MUSIC-",
+    }
+    expected_entry_prefix: str | tuple[str, ...] | None
+    if modality == "music":
+        expected_entry_prefix = "MUSIC-"
+    elif source is not None and PurePosixPath(str(source)).name in CREATOR_SOURCE_ENTRIES:
+        expected_entry_prefix = CREATOR_SOURCE_ENTRIES[PurePosixPath(str(source)).name][0]
+    else:
+        expected_entry_prefix = fallback_entry_prefixes.get(str(modality))
     if source_entry is not None and (
         expected_entry_prefix is None
         or not source_entry.startswith(expected_entry_prefix)
@@ -1199,13 +1898,15 @@ def _validate_stored_job(
     if not legacy and creator_source_modality == modality and source_entry is None:
         raise ValueError("stored creator Markdown job has no source entry")
     if creator_source_modality is not None and modality != creator_source_modality and not (
-        creator_source_modality == "video"
-        and modality == "music"
-        and source_entry is None
+        creator_source_modality == "video" and modality == "music"
     ):
         raise ValueError("stored creator Markdown source has the wrong modality")
-    if source_entry is not None and creator_source_modality != modality:
-        raise ValueError("stored job creator source path is invalid")
+    if source_entry is not None:
+        if modality == "music":
+            if source is None or PurePosixPath(str(source)).suffix.casefold() != ".md":
+                raise ValueError("stored job creator source path is invalid")
+        elif creator_source_modality != modality:
+            raise ValueError("stored job creator source path is invalid")
     references = _string_list(
         document.get("references"), label="stored references", limit=16
     )
@@ -1237,11 +1938,15 @@ def _validate_stored_job(
         raise ValueError("stored job parameters are invalid")
     if not isinstance(document.get("overwrite"), bool):
         raise ValueError("stored job overwrite flag is invalid")
-    input_paths = ([source] if source is not None else []) + references
-    if len(input_paths) != len(set(input_paths)):
+    if source is not None and source in references:
         raise ValueError("stored job inputs are duplicated")
+    if not reference_bindings and len(references) != len(set(references)):
+        raise ValueError("stored job inputs are duplicated")
+    unique_input_paths = ([source] if source is not None else []) + list(
+        dict.fromkeys(references)
+    )
     inputs = document.get("inputs")
-    if not isinstance(inputs, Mapping) or set(inputs) != set(input_paths):
+    if not isinstance(inputs, Mapping) or set(inputs) != set(unique_input_paths):
         raise ValueError("stored job input hashes are invalid")
     if any(
         not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
@@ -1275,7 +1980,70 @@ def _read_job(root: Path, job_id: str) -> dict[str, Any]:
     return _validate_stored_job(root, document, expected_job_id=job_id)
 
 
-def _preview(job: Mapping[str, Any]) -> dict[str, Any]:
+def _preview_warnings(root: Path, job: Mapping[str, Any]) -> list[dict[str, str]]:
+    """Soft-gate advisory reminders for the Agent/creator to inspect before confirming."""
+    warnings: list[dict[str, str]] = []
+    if job.get("overwrite") is True:
+        existing = [
+            str(output)
+            for output in job.get("outputs", [])
+            if _project_file(root, str(output)).exists()
+        ]
+        if existing:
+            warnings.append(
+                {
+                    "code": "overwrite_existing_output",
+                    "severity": "warning",
+                    "message": (
+                        "target output already exists and overwrite is true: "
+                        + ", ".join(existing)
+                        + "; verify before confirming"
+                    ),
+                }
+            )
+    source = job.get("source")
+    if (
+        job.get("modality") == "music"
+        and isinstance(source, str)
+        and _canonical_creator_source_modality(source) == "video"
+        and job.get("source_entry") is None
+    ):
+        warnings.append(
+            {
+                "code": "music_whole_file_hash",
+                "severity": "warning",
+                "message": (
+                    "music job omits source_entry on 视频提示词.md; editing any video "
+                    "shot will invalidate confirmation. Use a ## MUSIC-... source_entry "
+                    "for entry-level hash stability"
+                ),
+            }
+        )
+    params = job.get("parameters")
+    if (
+        job.get("modality") in {"image", "video"}
+        and job.get("reference_bindings")
+        and isinstance(params, Mapping)
+        and "prompt_language" not in params
+    ):
+        warnings.append(
+            {
+                "code": "missing_prompt_language",
+                "severity": "warning",
+                "message": (
+                    "parameters.prompt_language is unset with reference_bindings; "
+                    "built-in adapters default reference contract wording to 'en'"
+                ),
+            }
+        )
+    return warnings
+
+
+def _preview(
+    job: Mapping[str, Any],
+    *,
+    warnings: Sequence[Mapping[str, str]] = (),
+) -> dict[str, Any]:
     confirmation = f"CONFIRM {job['job_id']} {str(job['fingerprint'])[:12]}"
     return {
         "job_id": job["job_id"],
@@ -1292,6 +2060,7 @@ def _preview(job: Mapping[str, Any]) -> dict[str, Any]:
         "overwrite": job["overwrite"],
         "confirmation": confirmation,
         "state": "needs_confirmation",
+        "warnings": [dict(item) for item in warnings],
     }
 
 
@@ -1322,15 +2091,63 @@ def _inputs_current(root: Path, job: Mapping[str, Any]) -> bool:
     inputs = job.get("inputs")
     if not isinstance(inputs, Mapping):
         return False
+    source_raw = job.get("source")
+    source = str(source_raw) if isinstance(source_raw, str) else None
+    entry_raw = job.get("source_entry")
+    source_entry = str(entry_raw) if isinstance(entry_raw, str) else None
     try:
-        return all(_hash_project_file(root, str(path)) == digest for path, digest in inputs.items())
-    except (FileNotFoundError, OSError, ValueError):
+        return all(
+            _hash_job_input(root, str(path), source=source, source_entry=source_entry)
+            == digest
+            for path, digest in inputs.items()
+        )
+    except (FileNotFoundError, OSError, UnicodeError, ValueError):
         return False
 
 
-def _load_adapter(config_path: Path, profile: str, root: Path) -> tuple[list[str], int, frozenset[str] | None]:
+def _is_builtin_audio_capable_command(command: Sequence[str]) -> bool:
+    for index, part in enumerate(command):
+        if PurePosixPath(part.replace("\\", "/")).name == "provider_adapters.py":
+            return any(
+                arg in BUILTIN_AUDIO_CAPABLE_PROVIDERS for arg in command[index + 1 :]
+            )
+    return False
+
+
+def _adapter_command_warnings(command: Sequence[str]) -> list[dict[str, str]]:
+    """Advisory soft-gate check for unpinned floating remote package runners."""
+    if not command:
+        return []
+    launcher = PurePosixPath(command[0].replace("\\", "/")).name.casefold()
+    if launcher not in {"uvx", "uvx.exe", "pipx", "pipx.exe", "npx", "npx.exe"}:
+        return []
+    args = list(command[1:])
+    if launcher.startswith(("uvx", "pipx")):
+        pinned = any("==" in arg for arg in args)
+        floating_latest = any(arg.casefold().endswith("@latest") for arg in args)
+    else:
+        pinned = any(re.search(r"@\d+\.\d+", arg) is not None for arg in args)
+        floating_latest = any(arg.casefold().endswith("@latest") for arg in args)
+    if pinned and not floating_latest:
+        return []
+    return [
+        {
+            "code": "unpinned_remote_adapter",
+            "severity": "warning",
+            "message": (
+                f"adapter command uses {command[0]} without an exact pinned version; "
+                "pin an exact version (e.g. drama-providers==X.Y.Z) or use an explicit "
+                "local script path before supplying real paid API keys"
+            ),
+        }
+    ]
+
+
+def _load_adapter(
+    config_path: Path, profile: str, root: Path
+) -> tuple[list[str], int, frozenset[str] | None, bool]:
     resolved = config_path.expanduser().resolve()
-    if resolved.is_relative_to(root):
+    if resolved.is_relative_to(root.resolve()):
         raise ValueError("adapter config must live outside the project")
     document = json.loads(resolved.read_text(encoding="utf-8"))
     adapters = document.get("adapters") if isinstance(document, Mapping) else None
@@ -1339,6 +2156,7 @@ def _load_adapter(config_path: Path, profile: str, root: Path) -> tuple[list[str
         "command",
         "timeout_seconds",
         "reference_roles",
+        "audio_capable",
     }:
         raise ValueError(f"adapter profile is missing or invalid: {profile}")
     command = _string_list(selected.get("command"), label="adapter command", limit=32)
@@ -1348,37 +2166,68 @@ def _load_adapter(config_path: Path, profile: str, root: Path) -> tuple[list[str
     if not isinstance(timeout, int) or isinstance(timeout, bool) or not 1 <= timeout <= MAX_TIMEOUT_SECONDS:
         raise ValueError(f"adapter timeout must be 1-{MAX_TIMEOUT_SECONDS} seconds")
     roles = selected.get("reference_roles")
-    declared = (
-        frozenset(_string_list(roles, label="adapter reference_roles"))
-        if roles is not None
-        else None
-    )
-    return command, timeout, declared
+    raw_audio_capable = selected.get("audio_capable")
+    if raw_audio_capable is not None and not isinstance(raw_audio_capable, bool):
+        raise ValueError("adapter audio_capable must be a boolean")
+    declared: frozenset[str] | None
+    audio_capable: bool
+    if roles is not None:
+        declared = frozenset(_string_list(roles, label="adapter reference_roles"))
+        if raw_audio_capable is False and AUDIO_REFERENCE_ROLE in declared:
+            raise ValueError(
+                "adapter profile conflict: audio_capable is false but "
+                "reference_roles includes reference_audio"
+            )
+        if raw_audio_capable is True:
+            declared = declared | {AUDIO_REFERENCE_ROLE}
+        audio_capable = AUDIO_REFERENCE_ROLE in declared
+    elif raw_audio_capable is not None:
+        # Explicit capability flag takes precedence over any script-name heuristic.
+        declared = None
+        audio_capable = raw_audio_capable
+    elif _is_builtin_audio_capable_command(command):
+        # v1.x backward-compatibility fallback for built-in provider_adapters.py profiles.
+        declared = BUILTIN_DEFAULT_VIDEO_ROLES
+        audio_capable = True
+    else:
+        declared = None
+        audio_capable = False
+    return command, timeout, declared, audio_capable
 
 
 def _require_adapter_roles(
-    job: Mapping[str, Any], declared: frozenset[str] | None
+    job: Mapping[str, Any],
+    declared: frozenset[str] | None,
+    *,
+    audio_capable: bool = False,
 ) -> None:
     """Refuse, before anything is submitted, a role the target model cannot take.
 
-    A profile may list the `reference_roles` its configured model accepts. A
-    voice reference always needs that declaration: a model without the input
-    can drop it without an error, and the drift is only heard in the take.
+    A profile may list the `reference_roles` its configured model accepts, or set
+    `audio_capable: true` when it accepts `reference_audio` without enumerating
+    an allowlist of visual roles. A voice reference always needs an explicit
+    capability declaration (or the v1.x built-in fallback): a model without the
+    input can drop it without an error, and the drift is only heard in the take.
     """
     unsupported = sorted(
         {
             str(binding["role"])
             for binding in job.get("reference_bindings", [])
             if (declared is not None and binding["role"] not in declared)
-            or (declared is None and binding["role"] == AUDIO_REFERENCE_ROLE)
+            or (
+                declared is None
+                and binding["role"] == AUDIO_REFERENCE_ROLE
+                and not audio_capable
+            )
         }
     )
     if unsupported:
         raise ValueError(
             f"adapter profile {job['adapter']} does not declare reference_roles "
             + ", ".join(unsupported)
-            + "; nothing was submitted. Declare them only if this profile's model "
-            "accepts them, or remove the binding (参考音频) from the source entry"
+            + "; nothing was submitted. Declare reference_roles (or audio_capable: true "
+            "for reference_audio) only if this profile's model accepts them, or remove "
+            "the binding (参考音频) from the source entry"
         )
 
 
@@ -1397,8 +2246,81 @@ def _generic_adapter_error(
     }
 
 
+# BEGIN SHARED: error_detail
+# A provider's error text is shown only when it carries no location or secret:
+# no URL, no absolute path (`/etc/passwd`, `~/x`, a drive letter, a UNC share),
+# no bearer token, API key or credential assignment. A slash inside ordinary
+# text (`9/16`, `10/min`, `HTTP/1.1`) is not a path and stays.
+_UNSAFE_DETAIL_RE = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://"
+    r"|(?<![\w./\\-])~?/[^\s/]"
+    r"|\b[A-Za-z]:[\\/]"
+    r"|\\\\[^\s\\]+\\"
+    r"|\bbearer\s+\S+|\bsk-[A-Za-z0-9_-]{8,}"
+    r"|\b(?:authorization|password|passwd|secret|api[_-]?key|access[_-]?token)\s*[:=]",
+    re.IGNORECASE,
+)
+
+
+def safe_error_detail(value: object) -> str | None:
+    """One short line of provider error text, or None when it may not be shown."""
+    if not isinstance(value, str):
+        return None
+    collapsed = " ".join(value.split())
+    if not collapsed or len(collapsed) > 160:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in collapsed):
+        return None
+    if _UNSAFE_DETAIL_RE.search(collapsed):
+        return None
+    return collapsed
+# END SHARED: error_detail
+
+
+def _safe_error_detail(value: object) -> str | None:
+    return safe_error_detail(value)
+
+
+BUILTIN_PROVIDER_SUBCOMMANDS = frozenset(
+    {
+        "seedance",
+        "openai-image",
+        "gpt-image-2",
+        "minimax-music",
+        "minimax-h3",
+        "minimax-speech",
+    }
+)
+
+
+def _command_provider_tokens(command: Sequence[str]) -> set[str]:
+    tokens: set[str] = set()
+    for index, part in enumerate(command):
+        if part == "--provider" and index + 1 < len(command):
+            candidate = command[index + 1]
+            if PUBLIC_ERROR_TOKEN_RE.fullmatch(candidate) is not None:
+                tokens.add(candidate)
+        elif part.startswith("--provider="):
+            candidate = part.split("=", 1)[1]
+            if PUBLIC_ERROR_TOKEN_RE.fullmatch(candidate) is not None:
+                tokens.add(candidate)
+        elif PurePosixPath(part.replace("\\", "/")).name in {
+            "provider_adapters.py",
+            "drama-providers",
+            "drama-providers.exe",
+        }:
+            for arg in command[index + 1 :]:
+                if arg in BUILTIN_PROVIDER_SUBCOMMANDS:
+                    tokens.add(arg)
+    return tokens
+
+
 def _parse_public_adapter_error(
-    raw: bytes, *, profile: str, returncode: int
+    raw: bytes,
+    *,
+    profile: str,
+    returncode: int,
+    command: Sequence[str] = (),
 ) -> dict[str, Any]:
     fallback = _generic_adapter_error(
         profile,
@@ -1420,14 +2342,18 @@ def _parse_public_adapter_error(
         "http_status",
         "request_id",
         "retryable",
+        "submitted",
+        "detail",
     }:
         return fallback
     provider = error.get("provider")
     category = error.get("category")
     code = error.get("code")
     retryable = error.get("retryable")
+    accepted_providers = {profile} | _command_provider_tokens(command)
     if (
-        provider != profile
+        not isinstance(provider, str)
+        or provider not in accepted_providers
         or category not in PUBLIC_ERROR_CATEGORIES
         or not isinstance(code, str)
         or PUBLIC_ERROR_TOKEN_RE.fullmatch(code) is None
@@ -1435,7 +2361,7 @@ def _parse_public_adapter_error(
     ):
         return fallback
     result: dict[str, Any] = {
-        "provider": provider,
+        "provider": profile,
         "category": category,
         "code": code,
         "retryable": retryable,
@@ -1453,10 +2379,38 @@ def _parse_public_adapter_error(
         ):
             return fallback
         result["request_id"] = request_id
+    submitted = error.get("submitted")
+    if submitted is not None:
+        if not isinstance(submitted, bool):
+            return fallback
+        result["submitted"] = submitted
+    detail = error.get("detail")
+    if detail is not None:
+        if not isinstance(detail, str):
+            return fallback
+        safe_detail = _safe_error_detail(detail)
+        if safe_detail is not None:
+            result["detail"] = safe_detail
     return result
 
 
-def _run_adapter(command: list[str], timeout: int, payload: Mapping[str, Any], root: Path) -> dict[str, Any]:
+def _confirmation_note(consumes_confirmation: bool) -> str:
+    return (
+        "confirmation was consumed"
+        if consumes_confirmation
+        else "confirmation was not required"
+    )
+
+
+def _run_adapter(
+    command: list[str],
+    timeout: int,
+    payload: Mapping[str, Any],
+    root: Path,
+    *,
+    consumes_confirmation: bool = True,
+) -> dict[str, Any]:
+    note = _confirmation_note(consumes_confirmation)
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
         try:
             completed = subprocess.run(
@@ -1470,7 +2424,7 @@ def _run_adapter(command: list[str], timeout: int, payload: Mapping[str, Any], r
             )
         except subprocess.TimeoutExpired as exc:
             raise AdapterError(
-                "adapter timed out; confirmation was consumed",
+                f"adapter timed out; {note}",
                 public_error=_generic_adapter_error(
                     str(payload["adapter"]),
                     category="timeout",
@@ -1480,7 +2434,7 @@ def _run_adapter(command: list[str], timeout: int, payload: Mapping[str, Any], r
             ) from exc
         except OSError as exc:
             raise AdapterError(
-                "adapter could not be started; confirmation was consumed",
+                f"adapter could not be started; {note}",
                 public_error=_generic_adapter_error(
                     str(payload["adapter"]),
                     category="configuration",
@@ -1496,76 +2450,87 @@ def _run_adapter(command: list[str], timeout: int, payload: Mapping[str, Any], r
                 raw_error if size <= MAX_ADAPTER_RESPONSE_BYTES else b"",
                 profile=str(payload["adapter"]),
                 returncode=completed.returncode,
+                command=command,
             )
             raise AdapterError(
-                f"adapter exited with code {completed.returncode}; confirmation was consumed",
+                f"adapter exited with code {completed.returncode}; {note}",
                 public_error=public_error,
             )
         size = stdout.tell()
         if size > MAX_ADAPTER_RESPONSE_BYTES:
-            raise AdapterError("adapter response is too large; confirmation was consumed")
+            raise AdapterError(f"adapter response is too large; {note}")
         stdout.seek(0)
         try:
             response = json.loads(stdout.read().decode("utf-8"))
         except (UnicodeError, json.JSONDecodeError) as exc:
-            raise AdapterError("adapter returned invalid JSON; confirmation was consumed") from exc
+            raise AdapterError(f"adapter returned invalid JSON; {note}") from exc
     if not isinstance(response, dict):
-        raise AdapterError("adapter response must be an object; confirmation was consumed")
+        raise AdapterError(f"adapter response must be an object; {note}")
     return response
 
 
 def _validate_adapter_outputs(
-    job: Mapping[str, Any], response: Mapping[str, Any], output_root: Path
+    job: Mapping[str, Any],
+    response: Mapping[str, Any],
+    output_root: Path,
+    *,
+    consumes_confirmation: bool = True,
 ) -> list[tuple[str, Path]]:
+    note = _confirmation_note(consumes_confirmation)
     entries = response.get("outputs")
     if not isinstance(entries, list) or not all(isinstance(entry, Mapping) for entry in entries):
-        raise AdapterError("adapter outputs are invalid; confirmation was consumed")
+        raise AdapterError(f"adapter outputs are invalid; {note}")
     result: list[tuple[str, Path]] = []
     for entry in entries:
         if set(entry) != {"target", "source"}:
-            raise AdapterError("adapter output fields are invalid; confirmation was consumed")
+            raise AdapterError(f"adapter output fields are invalid; {note}")
         target = entry.get("target")
         source = entry.get("source")
         if not isinstance(target, str) or not isinstance(source, str):
-            raise AdapterError("adapter output paths are invalid; confirmation was consumed")
+            raise AdapterError(f"adapter output paths are invalid; {note}")
         path = Path(source)
         if not path.is_absolute() or path.parent != output_root or path.name in {"", ".", ".."}:
             raise AdapterError(
-                "adapter output must use the run staging directory; confirmation was consumed"
+                f"adapter output must use the run staging directory; {note}"
             )
         result.append((target, path))
     expected = list(job["outputs"])
     if [target for target, _ in result] != expected:
-        raise AdapterError("adapter outputs do not match the confirmed targets; confirmation was consumed")
+        raise AdapterError(f"adapter outputs do not match the confirmed targets; {note}")
     return result
 
 
-def _copy_output(
-    source: Path, target: Path, *, overwrite: bool
-) -> tuple[str, int]:
+def _stage_output_to_temporary(
+    source: Path,
+    target: Path,
+    *,
+    consumes_confirmation: bool = True,
+) -> tuple[Path, str, int]:
+    note = _confirmation_note(consumes_confirmation)
     temporary = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     target.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()
     size = 0
     descriptor = -1
+    succeeded = False
     try:
         try:
             before = source.lstat()
         except OSError as exc:
             raise AdapterError(
-                "adapter output file is missing; confirmation was consumed"
+                f"adapter output file is missing; {note}"
             ) from exc
         if _is_link_or_reparse(before) or not stat.S_ISREG(before.st_mode):
-            raise AdapterError("adapter output file is unsafe; confirmation was consumed")
+            raise AdapterError(f"adapter output file is unsafe; {note}")
         descriptor = os.open(source, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         opened = os.fstat(descriptor)
         if (
             not stat.S_ISREG(opened.st_mode)
             or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
         ):
-            raise AdapterError("adapter output changed while opening; confirmation was consumed")
+            raise AdapterError(f"adapter output changed while opening; {note}")
         if opened.st_size > MAX_OUTPUT_BYTES:
-            raise AdapterError("adapter output file is too large; confirmation was consumed")
+            raise AdapterError(f"adapter output file is too large; {note}")
         with os.fdopen(descriptor, "rb", closefd=True) as incoming, temporary.open(
             "xb"
         ) as outgoing:
@@ -1578,24 +2543,77 @@ def _copy_output(
                 outgoing.write(chunk)
             outgoing.flush()
             os.fsync(outgoing.fileno())
-        if overwrite:
-            os.replace(temporary, target)
-        else:
-            try:
-                os.link(temporary, target, follow_symlinks=False)
-            except FileExistsError as exc:
-                raise FileExistsError(
-                    f"output appeared while production was running: {target.name}"
-                ) from exc
-            temporary.unlink()
+        succeeded = True
+        return temporary, digest.hexdigest(), size
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-    return digest.hexdigest(), size
+        if not succeeded:
+            with contextlib.suppress(FileNotFoundError):
+                temporary.unlink()
+
+
+def _link_without_following(temporary: Path, target: Path) -> None:
+    if os.link in os.supports_follow_symlinks:
+        os.link(temporary, target, follow_symlinks=False)
+    else:
+        os.link(temporary, target)
+
+
+def _commit_outputs(
+    root: Path,
+    adapter_outputs: Sequence[tuple[str, Path]],
+    *,
+    overwrite: bool,
+    consumes_confirmation: bool = True,
+    exists_error_prefix: str = "output appeared while production was running",
+) -> list[dict[str, Any]]:
+    if not overwrite:
+        for target_name, _ in adapter_outputs:
+            target = _project_file(root, target_name)
+            if target.exists():
+                raise FileExistsError(f"{exists_error_prefix}: {target_name}")
+    staged: list[tuple[str, Path, Path, str, int]] = []
+    try:
+        for target_name, source in adapter_outputs:
+            target = _project_file(root, target_name, create_parent=True)
+            temporary, digest, size = _stage_output_to_temporary(
+                source, target, consumes_confirmation=consumes_confirmation
+            )
+            staged.append((target_name, temporary, target, digest, size))
+        if overwrite:
+            for _, temporary, target, _, _ in staged:
+                os.replace(temporary, target)
+        else:
+            linked: list[Path] = []
+            try:
+                for target_name, temporary, target, _, _ in staged:
+                    try:
+                        _link_without_following(temporary, target)
+                    except FileExistsError as exc:
+                        raise FileExistsError(
+                            f"{exists_error_prefix}: {target_name}"
+                        ) from exc
+                    linked.append(target)
+                    temporary.unlink()
+            except Exception:
+                for created in linked:
+                    with contextlib.suppress(FileNotFoundError):
+                        created.unlink()
+                raise
+    finally:
+        for _, temporary, _, _, _ in staged:
+            with contextlib.suppress(FileNotFoundError):
+                temporary.unlink()
+    return [
+        {
+            "path": target_name,
+            "media_type": MEDIA_TYPES[PurePosixPath(target_name).suffix.casefold()],
+            "bytes": size,
+            "sha256": digest,
+        }
+        for target_name, _, _, digest, size in staged
+    ]
 
 
 def _latest_run(root: Path, job_id: str) -> dict[str, Any] | None:
@@ -1639,6 +2657,13 @@ def _read_run_history(root: Path, job_id: str) -> list[dict[str, Any]]:
             or re.fullmatch(r"[0-9a-f]{64}", str(document.get("fingerprint"))) is None
         ):
             raise ValueError("production run record is invalid")
+        if "provider_job_id" in document and document["provider_job_id"] is not None:
+            pjid = document["provider_job_id"]
+            if (
+                not isinstance(pjid, str)
+                or PUBLIC_ERROR_TOKEN_RE.fullmatch(pjid) is None
+            ):
+                raise ValueError("production run provider_job_id is invalid")
         started_at = _parse_run_timestamp(
             document.get("started_at"), label="started_at"
         )
@@ -1697,7 +2722,7 @@ def _read_provider_handle(root: Path, job_id: str, run_id: str) -> str | None:
     if not isinstance(document, Mapping):
         return None
     value = document.get("provider_job_id")
-    if isinstance(value, str) and 0 < len(value) <= 200:
+    if isinstance(value, str) and PUBLIC_ERROR_TOKEN_RE.fullmatch(value) is not None:
         return value
     return None
 
@@ -1727,8 +2752,11 @@ def run_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, Any]:
             if _active_run(root, job_id) is not None:
                 raise RuntimeError("this job is already running")
             job = _read_job(root, job_id)
-            command, timeout, roles = _load_adapter(adapter_config, str(job["adapter"]), root)
-            _require_adapter_roles(job, roles)
+            command, timeout, roles, audio_capable = _load_adapter(
+                adapter_config, str(job["adapter"]), root
+            )
+            _require_adapter_roles(job, roles, audio_capable=audio_capable)
+            command_warnings = _adapter_command_warnings(command)
             try:
                 receipt = _metadata_read_json(
                     root,
@@ -1788,57 +2816,105 @@ def run_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, Any]:
         try:
             response = _run_adapter(command, timeout, payload, root)
             adapter_outputs = _validate_adapter_outputs(job, response, output_root)
-            written: list[dict[str, Any]] = []
+            raw_provider_job_id = response.get("provider_job_id")
+            if raw_provider_job_id is not None and (
+                not isinstance(raw_provider_job_id, str)
+                or PUBLIC_ERROR_TOKEN_RE.fullmatch(raw_provider_job_id) is None
+            ):
+                raise AdapterError(
+                    "adapter provider_job_id is invalid; confirmation was consumed"
+                )
             with _project_lock(root):
-                for target_name, source in adapter_outputs:
-                    target = _project_file(root, target_name, create_parent=True)
-                    digest, size = _copy_output(
-                        source, target, overwrite=bool(job["overwrite"])
-                    )
-                    written.append(
-                        {
-                            "path": target_name,
-                            "media_type": MEDIA_TYPES[PurePosixPath(target_name).suffix.casefold()],
-                            "bytes": size,
-                            "sha256": digest,
-                        }
-                    )
                 if _run_status(root, job_id, run_id) == "succeeded":
                     # `collect` reached the same provider task first and its
                     # outputs are already in the project. Leave that record
-                    # alone rather than replacing a collected attempt.
+                    # and its files alone rather than replacing a collected attempt.
                     raise RuntimeError(
                         "这次尝试已经被 collect 取回并标为成功；本次运行不覆盖它"
                     )
+                written = _commit_outputs(
+                    root,
+                    adapter_outputs,
+                    overwrite=bool(job["overwrite"]),
+                    consumes_confirmation=True,
+                    exists_error_prefix="output appeared while production was running",
+                )
                 run["status"] = "succeeded"
                 run["finished_at"] = utc_now()
                 run["outputs"] = written
-                provider_job_id = response.get("provider_job_id") or _read_provider_handle(
+                provider_job_id = raw_provider_job_id or _read_provider_handle(
                     root, job_id, run_id
                 )
-                if isinstance(provider_job_id, str) and 0 < len(provider_job_id) <= 200:
+                if (
+                    isinstance(provider_job_id, str)
+                    and PUBLIC_ERROR_TOKEN_RE.fullmatch(provider_job_id) is not None
+                ):
                     run["provider_job_id"] = provider_job_id
                 _write_run(root, job_id, run)
         except Exception as exc:
+            already_succeeded = False
+            unsubmitted_preflight = False
+            public_error = (
+                exc.public_error
+                if isinstance(exc, AdapterError) and exc.public_error is not None
+                else None
+            )
             with _project_lock(root):
-                run["status"] = "failed"
-                run["finished_at"] = utc_now()
-                if isinstance(exc, AdapterError) and exc.public_error is not None:
-                    run["error"] = exc.public_error
-                # A timeout or a killed adapter does not cancel the provider's
-                # task. Carry the handle onto the failed record so `audit` can
-                # say "collect this" instead of the creator paying twice.
-                orphan = _read_provider_handle(root, job_id, run_id)
-                if orphan is not None:
-                    run["provider_job_id"] = orphan
-                _write_run(root, job_id, run)
+                if _run_status(root, job_id, run_id) == "succeeded":
+                    already_succeeded = True
+                else:
+                    orphan = _read_provider_handle(root, job_id, run_id)
+                    unsubmitted_preflight = (
+                        orphan is None
+                        and public_error is not None
+                        and "http_status" not in public_error
+                        and (
+                            public_error.get("submitted") is False
+                            or public_error.get("code") == "adapter_start_failed"
+                        )
+                    )
+                    if unsubmitted_preflight:
+                        with contextlib.suppress(FileNotFoundError):
+                            _metadata_unlink(
+                                root, ("runs", _job_key(job_id)), f"{run_id}.json"
+                            )
+                        receipt["consumed_at"] = None
+                        receipt["run_id"] = None
+                        _metadata_atomic_json(
+                            root,
+                            ("confirmations",),
+                            f"{_job_key(job_id)}.json",
+                            receipt,
+                        )
+                    else:
+                        run["status"] = "failed"
+                        run["finished_at"] = utc_now()
+                        if public_error is not None:
+                            run["error"] = public_error
+                        # A timeout or a killed adapter does not cancel the provider's
+                        # task. Carry the handle onto the failed record so `audit` can
+                        # say "collect this" instead of the creator paying twice.
+                        if orphan is not None:
+                            run["provider_job_id"] = orphan
+                        _write_run(root, job_id, run)
+            if not already_succeeded and unsubmitted_preflight:
+                detail = public_error.get("detail") if public_error else None
+                reason = f": {detail}" if isinstance(detail, str) and detail else ""
+                raise AdapterError(
+                    "adapter preflight failed before remote submission; "
+                    f"confirmation remains valid{reason}",
+                    public_error=public_error,
+                ) from exc
             raise
-    return {
+    result: dict[str, Any] = {
         "job_id": job_id,
         "run_id": run_id,
         "state": "succeeded",
         "outputs": run["outputs"],
     }
+    if command_warnings:
+        result["warnings"] = command_warnings
+    return result
 
 
 def _run_status(root: Path, job_id: str, run_id: str) -> str | None:
@@ -1867,11 +2943,20 @@ def collect_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, A
         output_root.mkdir(parents=True)
         with _project_lock(root):
             job = _read_job(root, job_id)
-            command, timeout, _ = _load_adapter(adapter_config, str(job["adapter"]), root)
+            command, timeout, _, _ = _load_adapter(
+                adapter_config, str(job["adapter"]), root
+            )
+            current = [
+                run
+                for run in _read_run_history(root, job_id)
+                if run.get("fingerprint") == job.get("fingerprint")
+            ]
             target_run = None
-            for run in reversed(_read_run_history(root, job_id)):
-                if run.get("status") == "succeeded":
-                    continue
+            for run in reversed(current):
+                if run.get("status") == "succeeded" or (
+                    run.get("status") == "failed" and run.get("collected") is True
+                ):
+                    break
                 handle = run.get("provider_job_id") or _read_provider_handle(
                     root, job_id, str(run["run_id"])
                 )
@@ -1883,6 +2968,13 @@ def collect_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, A
                     "no unfinished attempt of this job carries a provider job id; "
                     "there is nothing to collect"
                 )
+            if not job["overwrite"]:
+                for output in job["outputs"]:
+                    target = _project_file(root, output)
+                    if target.exists():
+                        raise FileExistsError(
+                            f"output exists and overwrite is false: {output}"
+                        )
             run, provider_job_id = target_run
 
         payload = {key: job[key] for key in ALLOWED_JOB_KEYS if key in job}
@@ -1893,9 +2985,42 @@ def collect_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, A
                 "collect_provider_job_id": provider_job_id,
             }
         )
-        response = _run_adapter(command, timeout, payload, root)
-        adapter_outputs = _validate_adapter_outputs(job, response, output_root)
-        written: list[dict[str, Any]] = []
+        try:
+            response = _run_adapter(
+                command, timeout, payload, root, consumes_confirmation=False
+            )
+        except AdapterError as exc:
+            if (
+                isinstance(exc.public_error, dict)
+                and exc.public_error.get("retryable") is False
+            ):
+                with _project_lock(root):
+                    if _run_status(root, job_id, str(run["run_id"])) in {
+                        "running",
+                        "failed",
+                    }:
+                        failed_run = dict(run)
+                        failed_run["status"] = "failed"
+                        failed_run["finished_at"] = utc_now()
+                        failed_run["provider_job_id"] = provider_job_id
+                        failed_run["collected"] = True
+                        failed_run["error"] = {
+                            "message": str(exc),
+                            "adapter_error": exc.public_error,
+                        }
+                        _write_run(root, job_id, failed_run)
+            raise
+        adapter_outputs = _validate_adapter_outputs(
+            job, response, output_root, consumes_confirmation=False
+        )
+        raw_provider_job_id = response.get("provider_job_id")
+        if raw_provider_job_id is not None and (
+            not isinstance(raw_provider_job_id, str)
+            or PUBLIC_ERROR_TOKEN_RE.fullmatch(raw_provider_job_id) is None
+        ):
+            raise AdapterError(
+                "adapter provider_job_id is invalid; confirmation was not required"
+            )
         with _project_lock(root):
             # A live `run_job` on the same provider task is indistinguishable
             # from a dead one — both sit at `running`. Re-read before writing,
@@ -1905,19 +3030,13 @@ def collect_job(root: Path, *, job_id: str, adapter_config: Path) -> dict[str, A
                     "这次尝试在取回期间已经自己完成了，产物已经落进项目；"
                     "没有覆盖它——先看 status，确认无误就不需要再做别的"
                 )
-            for target_name, source in adapter_outputs:
-                target = _project_file(root, target_name, create_parent=True)
-                digest, size = _copy_output(
-                    source, target, overwrite=bool(job["overwrite"])
-                )
-                written.append(
-                    {
-                        "path": target_name,
-                        "media_type": MEDIA_TYPES[PurePosixPath(target_name).suffix.casefold()],
-                        "bytes": size,
-                        "sha256": digest,
-                    }
-                )
+            written = _commit_outputs(
+                root,
+                adapter_outputs,
+                overwrite=bool(job["overwrite"]),
+                consumes_confirmation=False,
+                exists_error_prefix="output exists and overwrite is false",
+            )
             collected = dict(run)
             collected["status"] = "succeeded"
             collected["finished_at"] = utc_now()
@@ -1940,7 +3059,9 @@ def job_status(root: Path, *, job_id: str) -> dict[str, Any]:
     root = find_project(root)
     job = _read_job(root, job_id)
     latest = _latest_run(root, job_id)
-    if not _inputs_current(root, job):
+    if latest and latest.get("status") == "running":
+        state = "running"
+    elif not _inputs_current(root, job):
         state = "needs_reconfirmation"
     else:
         try:
@@ -1952,12 +3073,18 @@ def job_status(root: Path, *, job_id: str) -> dict[str, Any]:
             )
         except FileNotFoundError:
             receipt = None
-        if latest and latest.get("status") == "running":
-            state = "running"
-        elif latest and latest.get("status") in {"succeeded", "failed"}:
-            state = str(latest["status"])
-        elif isinstance(receipt, Mapping) and receipt.get("consumed_at") is None:
+        if (
+            isinstance(receipt, Mapping)
+            and receipt.get("consumed_at") is None
+            and receipt.get("fingerprint") == job.get("fingerprint")
+        ):
             state = "confirmed"
+        elif (
+            latest
+            and latest.get("fingerprint") == job.get("fingerprint")
+            and latest.get("status") in {"succeeded", "failed"}
+        ):
+            state = str(latest["status"])
         else:
             state = "needs_confirmation"
     return {
@@ -2089,9 +3216,40 @@ def audit_project(root: Path) -> dict[str, Any]:
         attempts_failed += sum(run["status"] == "failed" for run in completed)
         attempts_running += len(running)
         attempts_superseded += len(history) - len(current)
-        for run in current:
-            if run.get("status") == "succeeded":
+        succeeded_indexes = [
+            index
+            for index, run in enumerate(current_completed)
+            if run["status"] == "succeeded"
+        ]
+        failed_indexes = [
+            index
+            for index, run in enumerate(current_completed)
+            if run["status"] == "failed"
+        ]
+        last_succeeded_index = max(succeeded_indexes) if succeeded_indexes else -1
+        for index, run in enumerate(current_completed):
+            if (
+                run.get("status") == "succeeded"
+                or run.get("collected") is True
+                or index < last_succeeded_index
+            ):
                 continue
+            handle = run.get("provider_job_id") or _read_provider_handle(
+                root, job_id, str(run["run_id"])
+            )
+            if not handle:
+                continue
+            problems.append(
+                {
+                    "code": "orphaned_provider_job",
+                    "job_id": job_id,
+                    "run_id": run["run_id"],
+                    "provider_job_id": handle,
+                    "action": "collect_before_retry",
+                    "note": "status 为 running 时它可能仍在正常轮询；collect 会先确认再写",
+                }
+            )
+        for run in current_running:
             handle = run.get("provider_job_id") or _read_provider_handle(
                 root, job_id, str(run["run_id"])
             )
@@ -2128,16 +3286,6 @@ def audit_project(root: Path) -> dict[str, Any]:
             if isinstance(run.get("fingerprint"), str)
         ]
         repeated_content += len(fingerprints) - len(set(fingerprints))
-        succeeded_indexes = [
-            index
-            for index, run in enumerate(current_completed)
-            if run["status"] == "succeeded"
-        ]
-        failed_indexes = [
-            index
-            for index, run in enumerate(current_completed)
-            if run["status"] == "failed"
-        ]
         if succeeded_indexes and failed_indexes and min(failed_indexes) < max(succeeded_indexes):
             recovered_jobs += 1
         if (
@@ -2147,7 +3295,16 @@ def audit_project(root: Path) -> dict[str, Any]:
         ):
             terminal_failed_jobs += 1
             error = current_completed[-1].get("error")
-            retryable = isinstance(error, Mapping) and error.get("retryable") is True
+            adapter_error = (
+                error.get("adapter_error") if isinstance(error, Mapping) else None
+            )
+            retryable = isinstance(error, Mapping) and (
+                error.get("retryable") is True
+                or (
+                    isinstance(adapter_error, Mapping)
+                    and adapter_error.get("retryable") is True
+                )
+            )
             if retryable:
                 retryable_terminal_failed_jobs += 1
             problems.append(
@@ -2267,20 +3424,450 @@ def audit_project(root: Path) -> dict[str, Any]:
     }
 
 
+def _job_spec_summary(job: Mapping[str, Any]) -> dict[str, Any]:
+    params = job.get("parameters", {})
+    summary: dict[str, Any] = {
+        "job_id": job["job_id"],
+        "modality": job["modality"],
+        "adapter": job["adapter"],
+        "source_entry": job["source_entry"],
+        "count": len(job["outputs"]),
+        "outputs": list(job["outputs"]),
+        "overwrite": job["overwrite"],
+        "confirmation": f"CONFIRM {job['job_id']} {str(job['fingerprint'])[:12]}",
+    }
+    if isinstance(params, Mapping):
+        for key in ("model", "duration", "ratio", "resolution", "size", "width", "height"):
+            if key in params:
+                summary[key] = params[key]
+    return summary
+
+
+def prepare_batch(
+    root: Path,
+    job_files: Sequence[Path],
+    *,
+    batch_id: str | None = None,
+) -> dict[str, Any]:
+    root = find_project(root)
+    if not job_files or len(job_files) > 256:
+        raise ValueError("prepare-batch requires between 1 and 256 job files")
+    jobs: list[dict[str, Any]] = []
+    seen_job_ids: set[str] = set()
+    seen_outputs: set[str] = set()
+    for job_file in job_files:
+        if job_file.stat().st_size > MAX_JOB_BYTES:
+            raise ValueError(f"job file is too large: {job_file.name}")
+        raw = json.loads(job_file.read_text(encoding="utf-8"))
+        job = _normalize_job(root, raw)
+        jid = str(job["job_id"])
+        if jid in seen_job_ids:
+            raise ValueError(f"duplicate job_id in batch: {jid}")
+        seen_job_ids.add(jid)
+        for output in job["outputs"]:
+            if output in seen_outputs:
+                raise ValueError(f"duplicate output path across batch jobs: {output}")
+            seen_outputs.add(str(output))
+        jobs.append(job)
+
+    batch_fingerprint = sha256_bytes(
+        _canonical(
+            [{"job_id": job["job_id"], "fingerprint": job["fingerprint"]} for job in jobs]
+        )
+    )
+    resolved_batch_id = batch_id or f"batch-{batch_fingerprint[:12]}"
+    if JOB_ID_RE.fullmatch(resolved_batch_id) is None:
+        raise ValueError("batch_id must be a portable 1-80 character identifier")
+
+    with _project_lock(root):
+        for job in jobs:
+            if _active_run(root, str(job["job_id"])) is not None:
+                raise RuntimeError(f"job is already running: {job['job_id']}")
+        for job in jobs:
+            job_name = f"{_job_key(str(job['job_id']))}.json"
+            _metadata_atomic_json(root, ("jobs",), job_name, job)
+            with contextlib.suppress(FileNotFoundError):
+                _metadata_unlink(root, ("confirmations",), job_name)
+        batch_doc = {
+            "schema_version": JOB_SCHEMA,
+            "batch_id": resolved_batch_id,
+            "job_ids": [str(job["job_id"]) for job in jobs],
+            "job_fingerprints": {
+                str(job["job_id"]): str(job["fingerprint"]) for job in jobs
+            },
+            "fingerprint": batch_fingerprint,
+            "prepared_at": utc_now(),
+        }
+        _metadata_atomic_json(
+            root,
+            ("batches",),
+            f"{_job_key(resolved_batch_id)}.json",
+            batch_doc,
+        )
+
+    all_outputs = [str(output) for job in jobs for output in job["outputs"]]
+    adapters = sorted({str(job["adapter"]) for job in jobs})
+    batch_warnings: list[dict[str, str]] = [
+        {"job_id": str(job["job_id"]), **warning}
+        for job in jobs
+        for warning in _preview_warnings(root, job)
+    ]
+    return {
+        "batch_id": resolved_batch_id,
+        "job_count": len(jobs),
+        "output_count": len(all_outputs),
+        "adapters": adapters,
+        "jobs": [_job_spec_summary(job) for job in jobs],
+        "outputs": all_outputs,
+        "confirmation": f"CONFIRM BATCH {resolved_batch_id} {batch_fingerprint[:12]}",
+        "state": "needs_confirmation",
+        "warnings": batch_warnings,
+    }
+
+
+def _read_batch(root: Path, batch_id: str) -> dict[str, Any]:
+    if JOB_ID_RE.fullmatch(batch_id) is None:
+        raise ValueError("invalid batch_id")
+    document = _metadata_read_json(
+        root,
+        ("batches",),
+        f"{_job_key(batch_id)}.json",
+        maximum=MAX_JOB_BYTES,
+    )
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != JOB_SCHEMA
+        or document.get("batch_id") != batch_id
+        or not isinstance(document.get("job_ids"), list)
+        or not document["job_ids"]
+        or not isinstance(document.get("job_fingerprints"), Mapping)
+        or not isinstance(document.get("fingerprint"), str)
+    ):
+        raise ValueError("stored batch record is invalid")
+    return document
+
+
+def confirm_batch(
+    root: Path, *, confirmation: str, batch_id: str | None = None
+) -> dict[str, Any]:
+    root = find_project(root)
+    parts = confirmation.strip().split()
+    if len(parts) != 4 or parts[0] != "CONFIRM" or parts[1] != "BATCH":
+        raise ConfirmationRequiredError(
+            "batch confirmation must use 'CONFIRM BATCH <batch_id> <code>'"
+        )
+    parsed_batch_id = parts[2]
+    if batch_id is not None and batch_id != parsed_batch_id:
+        raise ConfirmationRequiredError("batch_id does not match confirmation token")
+    with _project_lock(root):
+        try:
+            batch = _read_batch(root, parsed_batch_id)
+        except FileNotFoundError as exc:
+            raise ConfirmationRequiredError("batch is not prepared") from exc
+        expected = f"CONFIRM BATCH {parsed_batch_id} {str(batch['fingerprint'])[:12]}"
+        if confirmation.strip() != expected:
+            raise ConfirmationRequiredError(
+                "confirmation does not match the exact current batch"
+            )
+        verified_jobs: list[dict[str, Any]] = []
+        for jid in batch["job_ids"]:
+            job_id = str(jid)
+            if _active_run(root, job_id) is not None:
+                raise RuntimeError(f"job is already running: {job_id}")
+            job = _read_job(root, job_id)
+            if job["fingerprint"] != batch["job_fingerprints"].get(job_id):
+                raise ConfirmationRequiredError(
+                    f"job changed after prepare-batch: {job_id}"
+                )
+            if not _inputs_current(root, job):
+                raise ConfirmationRequiredError(
+                    f"job inputs changed after prepare-batch: {job_id}"
+                )
+            verified_jobs.append(job)
+        now = utc_now()
+        for job in verified_jobs:
+            job_id = str(job["job_id"])
+            receipt = {
+                "schema_version": JOB_SCHEMA,
+                "job_id": job_id,
+                "fingerprint": job["fingerprint"],
+                "batch_id": parsed_batch_id,
+                "confirmed_at": now,
+                "consumed_at": None,
+                "run_id": None,
+            }
+            _metadata_atomic_json(
+                root, ("confirmations",), f"{_job_key(job_id)}.json", receipt
+            )
+    return {
+        "batch_id": parsed_batch_id,
+        "job_ids": [str(job["job_id"]) for job in verified_jobs],
+        "job_count": len(verified_jobs),
+        "state": "confirmed",
+    }
+
+
+def _reusable_batch_succeeded_run(
+    root: Path, job: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    latest = _latest_run(root, str(job["job_id"]))
+    if (
+        latest is None
+        or latest.get("status") != "succeeded"
+        or latest.get("fingerprint") != job.get("fingerprint")
+        or not _inputs_current(root, job)
+    ):
+        return None
+    try:
+        validated = _validated_succeeded_outputs(job, latest)
+        for output_path, expected_digest, expected_size in validated:
+            safe_relative = _relative_path(output_path, output=True)
+            digest, size = _hash_production_output(root, safe_relative)
+            if digest != expected_digest or size != expected_size:
+                return None
+    except (FileNotFoundError, OSError, ValueError):
+        return None
+    return latest
+
+
+def batch_status(root: Path, *, batch_id: str) -> dict[str, Any]:
+    root = find_project(root)
+    batch = _read_batch(root, batch_id)
+    expected_fps = batch.get("job_fingerprints", {})
+    jobs_list: list[dict[str, Any]] = []
+    for raw_jid in batch["job_ids"]:
+        jid = str(raw_jid)
+        item = dict(job_status(root, job_id=jid))
+        job = _read_job(root, jid)
+        if (
+            item["state"] != "running"
+            and job.get("fingerprint") != expected_fps.get(jid)
+        ):
+            item["state"] = "needs_reconfirmation"
+        jobs_list.append(item)
+    states = [str(item["state"]) for item in jobs_list]
+    counts: dict[str, int] = {}
+    for st in states:
+        counts[st] = counts.get(st, 0) + 1
+    if "running" in counts:
+        state = "running"
+    elif "needs_reconfirmation" in counts:
+        state = "needs_reconfirmation"
+    elif all(st == "succeeded" for st in states):
+        state = "succeeded"
+    elif "failed" in counts:
+        state = "failed"
+    elif all(st in {"confirmed", "succeeded"} for st in states):
+        state = "confirmed"
+    else:
+        state = "needs_confirmation"
+    return {
+        "batch_id": batch_id,
+        "job_count": len(jobs_list),
+        "state": state,
+        "counts": counts,
+        "jobs": jobs_list,
+    }
+
+
+def run_batch(
+    root: Path,
+    *,
+    adapter_config: Path,
+    batch_id: str | None = None,
+    job_ids: Sequence[str] | None = None,
+    stop_on_error: bool = True,
+) -> dict[str, Any]:
+    root = find_project(root)
+    if (batch_id is None) == (job_ids is None):
+        raise ValueError("specify exactly one of batch_id or job_ids")
+    reusable_runs: dict[str, dict[str, Any]] = {}
+    with _project_lock(root):
+        batch: dict[str, Any] | None = None
+        if batch_id is not None:
+            batch = _read_batch(root, batch_id)
+            targets = [str(item) for item in batch["job_ids"]]
+        else:
+            assert job_ids is not None
+            if not job_ids:
+                raise ValueError("job_ids must be non-empty")
+            targets = [str(item) for item in job_ids]
+        seen_jobs: set[str] = set()
+        for job_id in targets:
+            if job_id in seen_jobs:
+                raise ValueError(f"duplicate job_id in batch: {job_id}")
+            seen_jobs.add(job_id)
+        seen_outputs: set[str] = set()
+        for job_id in targets:
+            if _active_run(root, job_id) is not None:
+                raise RuntimeError(f"job is already running: {job_id}")
+            job = _read_job(root, job_id)
+            if batch is not None:
+                expected_fp = batch.get("job_fingerprints", {}).get(job_id)
+                if expected_fp != job.get("fingerprint"):
+                    raise ConfirmationRequiredError(
+                        f"batch_inputs_changed: job {job_id} changed since prepare-batch; "
+                        "prepare and confirm again"
+                    )
+            _, _, roles, audio_capable = _load_adapter(
+                adapter_config, str(job["adapter"]), root
+            )
+            _require_adapter_roles(job, roles, audio_capable=audio_capable)
+            if not _inputs_current(root, job):
+                raise ConfirmationRequiredError(
+                    f"job inputs changed; prepare and confirm again: {job_id}"
+                )
+            reusable = (
+                _reusable_batch_succeeded_run(root, job)
+                if batch is not None
+                else None
+            )
+            if reusable is not None:
+                reusable_runs[job_id] = reusable
+                for output in job["outputs"]:
+                    if output in seen_outputs:
+                        raise ValueError(
+                            f"duplicate output path across batch jobs: {output}"
+                        )
+                    seen_outputs.add(output)
+                continue
+            try:
+                receipt = _metadata_read_json(
+                    root,
+                    ("confirmations",),
+                    f"{_job_key(job_id)}.json",
+                    maximum=MAX_RUN_RECORD_BYTES,
+                )
+            except FileNotFoundError as exc:
+                raise ConfirmationRequiredError(
+                    f"job needs explicit confirmation: {job_id}"
+                ) from exc
+            if (
+                not isinstance(receipt, dict)
+                or receipt.get("fingerprint") != job.get("fingerprint")
+                or receipt.get("consumed_at") is not None
+            ):
+                raise ConfirmationRequiredError(
+                    f"job needs a new explicit confirmation: {job_id}"
+                )
+            for output in job["outputs"]:
+                if output in seen_outputs:
+                    raise ValueError(
+                        f"duplicate output path across batch jobs: {output}"
+                    )
+                seen_outputs.add(output)
+                target = _project_file(root, output)
+                if target.exists() and not job["overwrite"]:
+                    raise FileExistsError(
+                        f"output exists and overwrite is false: {output}"
+                    )
+
+    succeeded: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    failed: list[dict[str, Any]] = []
+    for index, job_id in enumerate(targets):
+        if job_id in reusable_runs:
+            prior = reusable_runs[job_id]
+            with _project_lock(root):
+                try:
+                    receipt = _metadata_read_json(
+                        root,
+                        ("confirmations",),
+                        f"{_job_key(job_id)}.json",
+                        maximum=MAX_RUN_RECORD_BYTES,
+                    )
+                except FileNotFoundError:
+                    receipt = None
+                if (
+                    isinstance(receipt, dict)
+                    and receipt.get("consumed_at") is None
+                    and receipt.get("fingerprint") == prior.get("fingerprint")
+                ):
+                    receipt["consumed_at"] = utc_now()
+                    receipt["run_id"] = str(prior["run_id"])
+                    _metadata_atomic_json(
+                        root,
+                        ("confirmations",),
+                        f"{_job_key(job_id)}.json",
+                        receipt,
+                    )
+            skipped.append(job_id)
+            succeeded.append(
+                {
+                    "job_id": job_id,
+                    "run_id": str(prior["run_id"]),
+                    "state": "succeeded",
+                    "skipped": True,
+                    "outputs": prior["outputs"],
+                }
+            )
+            continue
+        try:
+            succeeded.append(
+                run_job(root, job_id=job_id, adapter_config=adapter_config)
+            )
+        except Exception as exc:
+            entry: dict[str, Any] = {"job_id": job_id, "error": str(exc)}
+            if isinstance(exc, AdapterError) and exc.public_error is not None:
+                entry["public_error"] = exc.public_error
+            failed.append(entry)
+            if stop_on_error:
+                remaining = targets[index + 1 :]
+                return {
+                    "batch_id": batch_id,
+                    "state": "failed",
+                    "succeeded": succeeded,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "remaining": remaining,
+                }
+    return {
+        "batch_id": batch_id,
+        "state": "failed" if failed else "succeeded",
+        "succeeded": succeeded,
+        "skipped": skipped,
+        "failed": failed,
+        "remaining": [],
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run confirmed short-drama media jobs.")
     commands = parser.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare", help="Validate and preview a media job.")
     prepare.add_argument("project")
     prepare.add_argument("--job", required=True)
-    confirm = commands.add_parser("confirm", help="Confirm the exact prepared job.")
+    prepare_batch_cmd = commands.add_parser(
+        "prepare-batch", help="Validate and preview a batch of media jobs."
+    )
+    prepare_batch_cmd.add_argument("project")
+    prepare_batch_cmd.add_argument("--jobs", nargs="+", required=True)
+    prepare_batch_cmd.add_argument("--batch-id")
+    confirm = commands.add_parser(
+        "confirm", help="Confirm an exact prepared job or prepared batch."
+    )
     confirm.add_argument("project")
-    confirm.add_argument("--job-id", required=True)
+    confirm.add_argument("--job-id")
+    confirm.add_argument("--batch-id")
     confirm.add_argument("--confirmation", required=True)
+    confirm_batch_cmd = commands.add_parser(
+        "confirm-batch", help="Confirm an exact prepared batch."
+    )
+    confirm_batch_cmd.add_argument("project")
+    confirm_batch_cmd.add_argument("--batch-id")
+    confirm_batch_cmd.add_argument("--confirmation", required=True)
     run = commands.add_parser("run", help="Execute a confirmed job through an adapter.")
     run.add_argument("project")
     run.add_argument("--job-id", required=True)
     run.add_argument("--adapter-config", required=True)
+    run_batch_cmd = commands.add_parser(
+        "run-batch", help="Execute a confirmed batch of jobs sequentially."
+    )
+    run_batch_cmd.add_argument("project")
+    run_batch_cmd.add_argument("--batch-id")
+    run_batch_cmd.add_argument("--job-ids", nargs="+")
+    run_batch_cmd.add_argument("--adapter-config", required=True)
+    run_batch_cmd.add_argument("--continue-on-error", action="store_true")
     collect = commands.add_parser(
         "collect",
         help="Fetch the result of an already-submitted provider task without paying again.",
@@ -2288,9 +3875,11 @@ def build_parser() -> argparse.ArgumentParser:
     collect.add_argument("project")
     collect.add_argument("--job-id", required=True)
     collect.add_argument("--adapter-config", required=True)
-    status = commands.add_parser("status", help="Show one media job state.")
+    status = commands.add_parser("status", help="Show one media job or batch state.")
     status.add_argument("project")
-    status.add_argument("--job-id", required=True)
+    status_target = status.add_mutually_exclusive_group(required=True)
+    status_target.add_argument("--job-id")
+    status_target.add_argument("--batch-id")
     audit = commands.add_parser(
         "audit", help="Reconcile attempt history and current output bytes."
     )
@@ -2303,9 +3892,34 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "prepare":
             result = prepare_job(Path(args.project), Path(args.job))
+        elif args.command == "prepare-batch":
+            result = prepare_batch(
+                Path(args.project),
+                [Path(item) for item in args.jobs],
+                batch_id=args.batch_id,
+            )
         elif args.command == "confirm":
-            result = confirm_job(
-                Path(args.project), job_id=args.job_id, confirmation=args.confirmation
+            if args.batch_id or args.confirmation.strip().startswith("CONFIRM BATCH "):
+                if args.job_id:
+                    raise ValueError("cannot combine --job-id with batch confirmation")
+                result = confirm_batch(
+                    Path(args.project),
+                    confirmation=args.confirmation,
+                    batch_id=args.batch_id,
+                )
+            else:
+                if not args.job_id:
+                    raise ValueError("--job-id is required when confirming a single job")
+                result = confirm_job(
+                    Path(args.project),
+                    job_id=args.job_id,
+                    confirmation=args.confirmation,
+                )
+        elif args.command == "confirm-batch":
+            result = confirm_batch(
+                Path(args.project),
+                confirmation=args.confirmation,
+                batch_id=args.batch_id,
             )
         elif args.command == "run":
             result = run_job(
@@ -2313,6 +3927,16 @@ def main(argv: list[str] | None = None) -> int:
                 job_id=args.job_id,
                 adapter_config=Path(args.adapter_config),
             )
+        elif args.command == "run-batch":
+            result = run_batch(
+                Path(args.project),
+                adapter_config=Path(args.adapter_config),
+                batch_id=args.batch_id,
+                job_ids=args.job_ids,
+                stop_on_error=not args.continue_on_error,
+            )
+            print(json.dumps(result, ensure_ascii=True, sort_keys=True))
+            return 0 if result["state"] == "succeeded" else 2
         elif args.command == "collect":
             result = collect_job(
                 Path(args.project),
@@ -2320,7 +3944,10 @@ def main(argv: list[str] | None = None) -> int:
                 adapter_config=Path(args.adapter_config),
             )
         elif args.command == "status":
-            result = job_status(Path(args.project), job_id=args.job_id)
+            if args.batch_id:
+                result = batch_status(Path(args.project), batch_id=args.batch_id)
+            else:
+                result = job_status(Path(args.project), job_id=args.job_id)
         else:
             result = audit_project(Path(args.project))
         print(json.dumps(result, ensure_ascii=True, sort_keys=True))

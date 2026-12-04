@@ -29,6 +29,10 @@ export interface WorkspacePayload {
   readonly bookDirectories?: readonly string[] | undefined;
   readonly games: readonly GameProject[];
   readonly videos: readonly VideoProject[];
+  /** 服务端列目录达到上限时置 true(上游 v0.1.27)。旧宿主无此字段。 */
+  readonly truncated?: boolean | undefined;
+  /** 服务端下发的欢迎引导开关(插件 Config welcomeGuide);旧宿主无此字段时回落到本地偏好。 */
+  readonly welcomeGuide?: boolean | undefined;
   readonly shortDrama: Record<string, unknown> | null;
   readonly metadataErrors: readonly string[];
   readonly mode: "dsh-session";
@@ -78,6 +82,9 @@ export interface WorkbenchMemory {
   dramaChatOpen: boolean;
   /** 短剧工作区显式选择的剧集目录;undefined 表示跟随当前选中文档。 */
   dramaEpisode: string | undefined;
+  storyPane: "studio" | "chat";
+  storyFilesOpen: boolean;
+  storySidebarCollapsed: boolean;
   expanded: Record<string, boolean>;
   selected: string | undefined;
   workbench: WorkbenchMode;
@@ -127,6 +134,9 @@ export function createWorkbenchStore() {
       dramaFilesOpen: false,
       dramaChatOpen: false,
       dramaEpisode: undefined,
+      storyPane: "studio",
+      storyFilesOpen: false,
+      storySidebarCollapsed: false,
       expanded: {},
       selected: undefined,
       workbench: "story",
@@ -180,6 +190,9 @@ export function createWorkbenchStore() {
       setDramaFilesOpen: (draft, open: boolean) => { draft.dramaFilesOpen = open; },
       setDramaChatOpen: (draft, open: boolean) => { draft.dramaChatOpen = open; },
       setDramaEpisode: (draft, episode: string | undefined) => { draft.dramaEpisode = episode; },
+      setStoryPane: (draft, pane: WorkbenchMemory["storyPane"]) => { draft.storyPane = pane; },
+      setStoryFilesOpen: (draft, open: boolean) => { draft.storyFilesOpen = open; },
+      setStorySidebarCollapsed: (draft, collapsed: boolean) => { draft.storySidebarCollapsed = collapsed; },
       setExpanded: (draft, update: Update<Record<string, boolean>>) => {
         draft.expanded = applyUpdate(draft.expanded, update);
       },

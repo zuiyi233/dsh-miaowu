@@ -1,28 +1,19 @@
 # @dsh-miaowu/dsh
 
-[GitHub](https://github.com/zuiyi233/dsh-miaowu) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · [MIT](LICENSE)
+[GitHub](https://github.com/zuiyi233/dsh-miaowu) · [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · [CHANGELOG](https://github.com/zuiyi233/dsh-miaowu/blob/main/CHANGELOG.md) · [MIT](LICENSE)
 
-![小说工作台](https://raw.githubusercontent.com/zuiyi233/dsh-miaowu/main/docs/images/story-workbench-demo.gif)
+`@dsh-miaowu/dsh` 是 [`oh-story-dsh`](https://github.com/zenstory-ai/oh-story-dsh) 的授权 fork：为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）加上小说、短剧、互动游戏与视频解说四个创作工作台，并在上游之上附加 fork 自有能力（全文检索、版本历史与回滚、任务与候选、备份、伏笔、书架、一致性检查、有声剧、凭据保险库、ComfyUI 与「喵呜小说工坊」预设）。Agent、会话、模型配置与权限审批继续走原生 DSH，作品直接以普通文件保存在本地工作区里。
 
-`oh-story-dsh` 是基于 DeepSeek Harness（DSH）构建的社区小说、短剧、互动游戏与视频解说创作插件。以下清单对应当前源码；已发布包按各自的 manifest 固定上游提交。
+| 工作台 | 内置技能包（随插件固定版本打包） | 常用入口 |
+| --- | --- | --- |
+| **小说** | [Oh Story 0.13.1](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.13.1) · 14 Skills · 7 Roles | `/story`、`/story-long-write`、`/story-review`、`/story-publish` |
+| **短剧** | [Drama Skills 0.14.0](https://github.com/zenstory-ai/drama-skills/releases/tag/v0.14.0) · 12 Skills | `/short-drama`、`/short-drama-write`、`/short-drama-storyboard`、`/short-drama-edit` |
+| **互动游戏** | [NovelToGame 0.9.0](https://github.com/zenstory-ai/novel-to-game/releases/tag/v0.9.0) · 5 Skills | `/novel-to-game quick`、`/game-build`、`/game-qa` |
+| **视频解说** | [video-recap-skills 0.9.0](https://github.com/zenstory-ai/video-recap-skills/releases/tag/v0.9.0) · 2 Skills | `/video-recap`、`/video-reference` |
 
-- 14 个 Oh Story 0.10.3 小说 Skills 与 7 个专业 Roles；
-- 12 个 Drama Skills 0.11.2 短剧流程，每集按请求维护最多五份创作 Markdown（剧本、视觉设定、分镜、图片提示词、视频提示词），成片装配另写《剪辑单.md》；
-- 7 个 NovelToGame 0.7.1 Skills 与 `game-adaptations/<project>` 产物协议；
-- 7 个 video-recap-skills 0.6.2 Skills（3 个用户入口）、`video-recaps/<project>` 项目约定与轻量视频预览工作台；
-- 小说协议 hooks 与安全的 Session workspace 文件路由；
-- 小说/短剧的文件树、编辑器、Chat 三栏工作台，以及游戏/视频的“左侧工作台 + 右侧 Chat”制作面板；
-- Markdown 与 JSONL 结构化预览；
-- 短剧镜头/素材/任务/成片/画布生产视图、跨集项目媒体库、成果版本与参考复用；「成片」页把排定的镜序交给 `/short-drama-edit` 写《剪辑单.md》并渲染到 `制作成果/成片/`；轻量 Markdown 协议会诊断重复 ID、悬空引用和畸形标题；
-- `oh_story_role` 原生子 Agent，以及无媒体副作用的 `oh_story_production` 生产界面/任务意图工具视图。
+## 安装与启动
 
-本项目与 DeepSeek 官方无隶属、合作或背书关系；DeepSeek Harness 名称与品牌素材归其权利人所有。
-
-## 安装
-
-DSH 的 `plugin add` 内部需要 pnpm，单独运行 `npx @deepseek-ai/dsh ... plugin add` 不会自动补上它；源码构建需要本机已有 pnpm，下面的 v0.1.16 预构建包命令则会临时提供。
-
-当前源码版本是 0.1.19，但 0.1.19 的预构建包与 npm 包都还没发布（`@dsh-miaowu/dsh` 在 registry 返回 404）。推荐从源码构建：
+`@dsh-miaowu/dsh` 尚未发布到 npm（registry 返回 404，2026-12-04 核对），当前从源码构建（需要 **Node.js 24.9+** 与本机 pnpm，没有就先 `npm i -g pnpm`）：
 
 ```bash
 git clone https://github.com/zuiyi233/dsh-miaowu.git
@@ -30,91 +21,77 @@ cd dsh-miaowu
 pnpm install --frozen-lockfile
 pnpm --filter @dsh-miaowu/dsh build
 pnpm --filter @dsh-miaowu/dsh pack --pack-destination release
-npx -y --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add ./release/dsh-miaowu-dsh-0.1.19.tgz
-npx -y @deepseek-ai/dsh@0.2.2-rc.1 web
+npx -y --package @deepseek-ai/dsh@0.2.2-rc.5 dsh plugin --profile web add ./release/dsh-miaowu-dsh-0.1.25.tgz
+npx -y @deepseek-ai/dsh@0.2.2-rc.5 web
 ```
 
-快速试用可装最近发布的预构建包 v0.1.16（较旧，不含 0.1.17–0.1.19 的更新）：
+`pack` 在 `release/` 下产出 `dsh-miaowu-dsh-0.1.25.tgz`（`prepack` 会自动再构建一次）。也可装最近发布的预构建包 v0.1.16（较旧，不含 0.1.17–0.1.25 的更新；它的宿主范围是 `>=0.2.1-alpha.1 <0.2.2-0`，所以下面固定用 `0.2.1-rc.5`；这条命令会临时提供 pnpm）：
 
 ```bash
-npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile web add https://github.com/zuiyi233/dsh-miaowu/releases/download/v0.1.16/dsh-miaowu-dsh-0.1.16.tgz &&
-npx -y @deepseek-ai/dsh@0.2.2-rc.1 web
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.1-rc.5 dsh plugin --profile web add https://github.com/zuiyi233/dsh-miaowu/releases/download/v0.1.16/dsh-miaowu-dsh-0.1.16.tgz &&
+npx -y @deepseek-ai/dsh@0.2.1-rc.5 web
 ```
 
-预构建包与校验和以 [Releases](https://github.com/zuiyi233/dsh-miaowu/releases) 页为准；0.1.19 及后续版本的 npm 包与预构建包发布后，按该页 `miaowu-v*` 资产给出的完整地址安装，不要手写版本号。
+保持终端开启；浏览器若未自动弹出，复制终端打印的完整 `http://127.0.0.1:3080/?token=...` 链接打开（首次登录靠链接里的 `token` 认证）。进入后在「设置 → 模型」填入 Provider 与 API Key，或在启动前设置环境变量 `DEEPSEEK_API_KEY`；只看本地已有工程可在首次引导点「稍后配置 / Configure later」。
 
-保持终端运行。若浏览器未自动打开，访问终端打印的完整 `http://127.0.0.1:3080/?token=...` 链接完成首次认证。
+安装和启动请保持同一个 DSH 版本。源码线配套 `0.2.2-rc.5`，并支持 `0.2.3-alpha.3`（兼容范围 `>=0.2.2-rc.5 <0.2.3-0 || >=0.2.3-alpha.3 <0.2.4-0`）；旧版 DSH 需改用与该宿主线匹配的旧插件版本。
 
-本页默认命令固定使用 npm `latest` 的 `0.2.2-rc.1`（需要 Node.js 24.9+）。仍在用 `0.2.0-rc.2` 时把安装、启动两条命令中的版本同时改回它；插件接受 `>=0.2.0-rc.2 <0.2.1-0`、`>=0.2.1-alpha.1 <0.2.2-0` 或 `>=0.2.2-alpha.2 <0.2.3-0`，不要混装宿主版本。
+## 四个创作工作台
 
-需要 Node.js 24+。开始 AI 创作前需要在 DSH 的「设置 → 模型」中添加 Provider 并填入 API Key，或在启动前设置环境变量 `DEEPSEEK_API_KEY`。
+四个工作台都跑在官方 DSH Web 会话里，右侧对话、模型切换、Token 统计与权限审批均为原生 DSH 界面。只用其中一部分时，可在页卡旁的「工作台设置」隐藏其余页卡，随时点「显示全部」恢复；设置按当前工作区保存，隐藏页卡不会删文件或停用技能。
 
-首次启动时 DSH 会在「文稿」目录下自动建「默认工作区 / Default workspace」并打开其中的空白会话，Oh Story 的使用引导显示在会话首页。点击左侧 Workspaces 旁的「添加工作区 / Add workspace」选择作品文件夹，再在下方「选择工作区 / Choose workspace」中选中该目录（或打开已有会话），目录里已有创作项目时，会显示「小说 / 短剧 / 游戏 / 视频」标签；查看已有作品无需 API Key。
+### 小说工作台
 
-配置模型后，在普通 Agent 会话中使用 `/story`、`/short-drama`、`/novel-to-game quick` 或 `/video-recap`。空目录会保留 DSH 原生 Chat，Agent 写出第一个创作文件后工作台才会自动出现。工作台收起后，可通过会话区的「创作工作台」按钮重新打开。模型、凭据、Preset、权限、会话记录、停止/继续、Todo、审批和 Composer 均沿用当前 DeepSeek Harness 配置与界面。
+![小说工作台](https://raw.githubusercontent.com/zuiyi233/dsh-miaowu/main/docs/images/story-workbench-demo.gif)
 
-旧版 DSH（如 `0.2.0-rc.2`）缺少安全的草稿初始化接口时，「带到 Chat」只聚焦原生会话并保留可查看、复制的讨论内容，不替换已有输入、引用与附件。
+文件树、Markdown 编辑器与右侧对话同屏联动：Agent 写设定、大纲或正文时编辑器实时跟进，点对话里的文件路径就能打开对应文稿，你正在手动改写的未保存草稿也不会被 Agent 覆盖。覆盖选题、扫榜、拆文、长短篇连载、审稿、去 AI 味、番茄建书资料与封面提示词。
 
-## 短剧工作台
+### 短剧工作台
 
 ![短剧工作台](https://raw.githubusercontent.com/zuiyi233/dsh-miaowu/main/docs/images/drama-canvas-workbench.png)
 
-短剧默认进入集级无限画布，组织已有故事场次、人物、场景、镜头与真实媒体。文稿目录和原生 Chat 可分别收起，卡片可拖动、缩放、选中后操作并打开原文；素材、任务、版本和成片顺序保留入口，环境与文档诊断收进「制作详情」。图片与视频先准备生产预检，创作者在 Chat 明确确认同一任务后才会运行。
+每集按需维护最多五份文档：`剧本.md`、`视觉设定.md`、`分镜.md`、`图片提示词.md`、`视频提示词.md`。无限画布把剧本场次、角色与场景参考板、分镜关键帧和视频片段串在同一视图里，可自由缩放、切换采用版本，或点选镜头送进右侧对话接着改。「制作详情」会标出重复 ID 与跨文件断链的具体行号；生图、生视频、配音与配乐一律先在对话里预览参数并经你确认才调付费接口，成片由 `/short-drama-edit` 按 `剪辑单.md` 渲染到 `剧集/<EP>/制作成果/成片/`。
 
-## 游戏工作台
+### 互动游戏工作台
 
 ![游戏工作台](https://raw.githubusercontent.com/zuiyi233/dsh-miaowu/main/docs/images/game-creative-workbench.png)
 
-游戏区提供「试玩 / 创作画布 / 文稿」，画布组织真实故事、玩法、美术与构建。文稿可编辑保存并处理冲突，可带到原生 Chat 继续讨论。游戏产物写入 `game-adaptations/<project>`；`build/app/index.html` 就绪后即可在左侧隔离预览中实时试玩，切换项目文件或窄屏对话不会卸载当前运行时，新构建也只在用户主动选择后载入。`/game-qa` 与 `qa/verification.json` 保留为 Agent/自动化质量契约，不在制作面板展示独立 QA UI。
+围绕 `game-adaptations/<project>/` 提供「试玩 / 创作画布 / 文稿」三种视图。左侧独立沙箱直接运行 `build/app/index.html` 可玩版本，画布对照展示原著依据、核心玩法、人物世界与当前构建；切视图或收起对话不会打断试玩进度，新构建生成后也由你决定何时载入。
 
-## 视频工作台
+### 视频解说工作台
 
 ![视频工作台](https://raw.githubusercontent.com/zuiyi233/dsh-miaowu/main/docs/images/video-narrative-workbench.png)
 
-视频项目写入 `video-recaps/<project>`：`sources/` 保存原片，`work/` 保存流水线权威产物，`outputs/` 保存交付文件。工作台提供「预览 / 创作画布 / 文稿」，看视频时可以逐段读解说、按可靠映射回看原片、改稿与保存。画布组织实际文稿、原声与媒体，切换视图保留播放位置，制作中保留旧版，新版明确载入。原生 Chat 按需展开，Agent 继续在同一会话里完成理解、剪辑、写稿、配音与合成；文字修改不会自动重做现有配音，不引入多轨时间线。
+围绕 `video-recaps/<project>/` 提供「预览 / 创作画布 / 文稿」三种视图。边看成片边核对分段旁白与原声留白，有剪辑映射时可一键跳回原片对应区间；解说词可逐段改写保存，保留原有时间轴且不会擅自重做已有配音。
 
-```text
-给 /path/to/video.mp4 做一个 3 分钟中文解说成片，保留关键原声，字幕烧进画面。
-```
+## 媒体 API 与本地依赖
 
-宿主机需要 Python 3.10+、`PATH` 上的 ffmpeg/ffprobe，以及 `MIMO_API_KEY`；Fish Audio TTS 另需 `FISH_API_KEY`，自建 IndexTTS 需 `INDEX_TTS_ENDPOINT` 与 `INDEX_TTS_VOICE`（`TTS_PROVIDER=index-tts`）。Debian/Ubuntu 用 `sudo apt install ffmpeg`；有 libass `subtitles` 滤镜时烧录字幕，没有时交付外部 SRT（也可另装带 libass 的构建）。Key 与 `PATH` 在启动 DSH 的终端里设置，重启后生效。视频「制作详情」里的「运行环境」检查（没有项目时也可打开）只报告 DSH Host 进程是否就绪，不返回 Key 内容，密钥也不会写入项目；Agent 实际的运行环境以 `video-recap --doctor` 为准。
+- **短剧媒体生成（可选）**：需本机安装 Python 3.9+，合成成片另需 `ffmpeg`/`ffprobe`。启动 DSH 前按需导出环境变量即可：图片 `OPENAI_API_KEY` + `OPENAI_IMAGE_MODEL`（或任务 `parameters.model`，`openai-image`）；视频 `ARK_API_KEY` + `SEEDANCE_MODEL`（Seedance）或 `MINIMAX_API_KEY` + `MINIMAX_VIDEO_MODEL`（MiniMax H3）；语音 `MINIMAX_API_KEY`；音乐 `MINIMAX_API_KEY` + `MINIMAX_MUSIC_MODEL`（或任务 `parameters.model`）。内置 `seedance` 与 `minimax-h3` 默认支持角色参考音频 `reference_audio`（仍请确认所选模型本身支持音频输入）；要自定义外部适配器或声明 `reference_roles`，将 `OH_STORY_DRAMA_ADAPTER_CONFIG` 指向自定义配置文件即可。
+- **视频解说依赖（按需）**：0.9.0 默认本地优先，只需本机安装 Python 3.10+ 与可在 `PATH` 中调用的 `ffmpeg`/`ffprobe`；如需云端转写或配音再按需设置 `ASR_API_URL`/`ASR_API_KEY`、`FISH_API_KEY`（或 `FISH_AUDIO_API_KEY`）、`OPENAI_API_KEY` 或 `INDEX_TTS_ENDPOINT`。`ffmpeg` 带 `libass` 滤镜时默认烧录硬字幕。
+- **有声剧依赖（按需）**：有声剧导出需要本机 `ffmpeg` 与 `ffprobe`；TTS 端点与模型在创建项目时填写，密钥只从启动 DSH 的终端环境读取（必需 `OH_STORY_TTS_API_KEY`，可选缺省 `OH_STORY_TTS_BASE_URL` / `OH_STORY_TTS_MODEL`）。缺少 `ffmpeg` 时预检列出未就绪项，导出返回 503 且不写半成品。
 
-短剧生产的图片、视频、语音与音乐不由 DeepSeek 生成，而是由 `short-drama-produce` 调用 GPT Image 2（`OPENAI_API_KEY`）、Seedance（`ARK_API_KEY` + `SEEDANCE_MODEL`）、MiniMax H3（`MINIMAX_API_KEY` + `MINIMAX_VIDEO_MODEL` + `MINIMAX_VIDEO_RESOLUTIONS` + `MINIMAX_VIDEO_MIN_DURATION`/`MINIMAX_VIDEO_MAX_DURATION`）、MiniMax Speech（`MINIMAX_API_KEY`）或 MiniMax Music（`MINIMAX_API_KEY`）生成；生产与检查脚本需要 Python 3.9+；Key 在启动 DSH 前写入环境变量，「生产」视图会显示 Python 与每个供应商是否就绪，插件只向界面返回配置是否存在，不返回 Key 的值。内置 adapter 会自动登记到一份不含凭据的配置文件，自定义时用 `OH_STORY_DRAMA_ADAPTER_CONFIG` 指向自己的文件。
+## 独立 Profile 按需加载
 
-声音参考需要额外显式配置：自动生成的通用 profile 不声明 `reference_audio`，因为环境变量里的具体模型未必支持声音输入；只有确认所选模型支持后，才在项目外的自定义 adapter 配置里为该 profile 声明 `reference_roles`（包含 `reference_audio`），并用 `OH_STORY_DRAMA_ADAPTER_CONFIG` 指向它。未声明时会在付费提交前报错拦截，不会悄无声息地丢掉参考音频。
-
-Drama Skills 0.6.0 不支持把 v0.5 结构化项目原地升级为 creator-first 项目。旧项目应继续锁定 v0.5 并只读保留；迁移时请新建项目根，逐集人工确认当前工作实际需要的 `剧本.md`、`视觉设定.md`、`分镜.md`、`图片提示词.md` 或 `视频提示词.md`，不要预建空文档。
-
-0.8.1 的角色参考音频必须绑定具体角色，并通过严格的 `reference_roles`、身份与禁控校验；音频不会出现在图片参考选择器里。NovelToGame 0.5.0 的 ADV 示例不迁移旧存档，升级后清除旧站点存储并重新开始。video-recap 0.6.1 改用 QC schema 2，删除旧 QC 标志/路径；升级既有 `work/` 时可能重新生成 ASR、剪辑、TTS 与索引，不得沿用或伪造旧 PASS。0.6.2 起 dub（英译中原声复刻）必须带 `--confirm-voice-rights`，包括旧 `work/` 打印的续跑命令；没有 `MIMO_API_KEY` 时旁白评审直接退出，不再外发稿件。
-
-Oh Story 0.9.0 按写书步骤重整参考资料，书稿、设定、追踪和作者记忆不用迁移；之前导入的长篇续写前，先让 `/story-long-write` 把旧剧情单元改写成单元卡。作者习惯仍由长篇、短篇写作入口管理，独立审稿与去 AI 味只按本次提供的偏好执行，检测或标注不会改正文。Oh Story 0.9.1 的续写状态卡最多列 20 个活跃角色。Drama 0.9 继续按当前需要维护 Markdown 创作文档，旧模板不再补建；0.9.1 起旧 JSON 检查器不再随包，结构检查统一用 `creator_markdown_check.py`，0.9.2 可在每写完一份文档后加 `--partial` 只核对已有文档。
-
-## 没看到界面时
-
-- **安装报 `pnpm not found on PATH`**：重新执行上面带 `--package pnpm@11.7.0` 的完整安装命令，确认安装成功后再启动。
-- **浏览器未打开或要求认证**：打开终端打印的完整带 `?token=...` 链接；端口被占用时用 `web --port 3081`，并访问新打印的链接。
-- **没有四个创作标签**：先添加作品目录并打开会话。空目录需要先在 Chat 中运行创作命令，生成创作文件后工作台才会出现；已收起的工作台可用会话区的「创作工作台」按钮恢复。已有作品仍不显示时，检查安装与启动是否使用同一个 profile，重启 DSH 并刷新页面。
-- **独立 `story` profile 没有网页服务**：按下节补上 `@deepseek-ai/dsh-web-app`，仅安装创作插件不会给新 profile 添加 Web 界面。
-
-## 按需加载
-
-插件装进哪个 profile，那个 profile 的每个 Session 都能发现创作 Skills，具体指令在使用时读取；工作台只在有创作项目时显示。想让原版 `web` 保持干净、只在创作时打开工作台，就装进独立 profile（用安装一节源码构建出的 0.1.19 tarball；跳过构建可换成 v0.1.16 的 Release 资产地址）：
+想让默认 `web` 环境保持原样，可把插件装进独立的 `story` profile（用上面源码构建出的 0.1.25 tarball，或换成本地路径下的预构建包）：
 
 ```bash
-npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.1 dsh plugin --profile story add ./release/dsh-miaowu-dsh-0.1.19.tgz
+npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.5 dsh plugin --profile story add ./release/dsh-miaowu-dsh-0.1.25.tgz
 ```
 
-新 profile 默认没有界面。编辑 `~/.dsh/profiles/story/package.json`，把 `dsh.profile.bundles` 改成 `["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-miaowu/dsh"]`，顺序照抄，这个包不用另外安装。
+将 `~/.dsh/profiles/story/package.json` 中的 `dsh.profile.bundles` 设为 `["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "@dsh-miaowu/dsh"]`，之后即可用 `npx -y @deepseek-ai/dsh@0.2.2-rc.5 --profile story --port 3081` 单独启动创作工作台。
 
-`@deepseek-ai/dsh-web-app` 是 DSH 自带的 Web 界面包，需要在创作插件之前加载。
+## Fork 专有能力
 
-```bash
-npx -y @deepseek-ai/dsh@0.2.2-rc.1 web                          # 原版 DSH
-npx -y @deepseek-ai/dsh@0.2.2-rc.1 --profile story --port 3081  # 创作工作台
-```
+除四个工作台外，本包还提供上游没有的能力：全文检索（中文正文 + 拼音）、每个文件最近 50 个版本的历史与回滚、任务与候选暂存、作品包 / 快照 / 整体备份三件套、伏笔闭环、书架、章节一致性检查与连续性驾驶舱、有声剧（分角色 TTS、混音母带、M4B 与发布包）、可选凭据保险库（默认关闭，`DSH_MIAOWU_VAULT_ENABLED=1` 才启用）、ComfyUI 本地生图接入，以及「喵呜小说工坊」预设。状态默认落在工作区 `.oh-story/` 下的 JSON/JSONL 文件，不引入第二套数据库、Agent 运行时或会话存储。
 
-模型、凭据、workspace 与历史会话由 DSH 统一保存，切换 profile 不会丢。安装与启动请使用同一个 dsh 版本。
+各能力的启用方式、可选状态与 UI/工具边界见仓库的 [docs/FORK-FEATURES.md](https://github.com/zuiyi233/dsh-miaowu/blob/main/docs/FORK-FEATURES.md)。
 
-## License
+## 常见问题与升级说明
 
-[Changelog](https://github.com/zuiyi233/dsh-miaowu/blob/main/CHANGELOG.md) · [MIT](LICENSE)
+- **安装报 `pnpm not found on PATH`，或要求认证 / 端口冲突**：执行上方带 `--package pnpm@11.7.0` 的完整安装命令；提示需要认证时打开终端打印的完整 `?token=...` 链接，端口 `3080` 被占用可改用 `web --port 3081`。
+- **看不到工作台标签或技能未生效**：打开已有作品目录即可自动展开工作台；从空目录新建作品时，请确认当前会话模式支持加载技能（如默认的 `Standard` 或 `PTC`，`Minimal` 模式不加载插件技能），在对话里发 `/story`、`/short-drama`、`/novel-to-game quick` 或 `/video-recap` 写出首个项目文件即可。已收起的工作台可点会话角落的「创作工作台」恢复；空白会话的入门引导可点右上角「关闭欢迎引导」，或在「插件 → `@dsh-miaowu/dsh`」随时开关。若本机 `~/.agents/skills` 装过同名 Skill，启动前设 `DSH_AGENTS_HOME=~/.dsh-agents` 即可使用插件内置版本。
+- **旧版工程升级提示**：Drama Skills `0.12.0` 之前的短剧文稿只浏览无需改动，续写或运行 `creator_markdown_check.py` 前需把旧字段名改为现行字段名；video-recap `0.7+` 续跑旧 `work/` 时需去掉 `--edit-mode dub`、`--review-narration` 等已移除参数。完整说明见仓库 [README](https://github.com/zuiyi233/dsh-miaowu#升级到新版本后要做什么) 与 [CHANGELOG](https://github.com/zuiyi233/dsh-miaowu/blob/main/CHANGELOG.md)。
+
+---
+
+本项目为独立开源社区插件，与 DeepSeek 官方无隶属、合作或背书关系；DeepSeek Harness 名称与相关品牌标识归其权利人所有。 · [MIT License](LICENSE)

@@ -10,13 +10,128 @@ All notable changes to this project are documented here.
 
 ## [Unreleased]
 
-### Fixed
+## [0.9.0] - 2026-11-25
 
-- **技能与帮助说明按现有实现精修。** 补齐视频理解各远程路径发送的内容及关闭方式，澄清新字幕降级与原片硬字幕、实测字幕带的默认透明度、采用配音的速度策略，以及原声底轨的整数采样长度；删除不存在的 picture-plan 路径，纠正 TTS 前检查与成片看片的时序。双语 README 同步实际安装、缓存续跑与素材库行为；badcase、配对示例及真实媒体产物保留。七个技能包各升补丁号并同步编排依赖。
+**长篇连续解说、百段级长片渲染加固与 Google Antigravity (AGY) 宿主适配版本**：`video-recap` 正式覆盖从 30–240 秒短片到多集几十分钟「一口气看完」长篇解说的全场景生产。新增第 5 支配套叶工具 `plan.py`、`references/long-form.md` 长篇工艺参考与 `frames.py --shots` 按切点镜头候选图；全面打通百段级长片在 FFmpeg 9.x 下的分批渲染、分段闪避与整帧音画对位，降低低反差切镜漏检；同时新增 **Google Antigravity (AGY)** 宿主安装与校验支持，并彻底清理 v0.7 历史残留与死代码、校准文档与代码实情。
+
+### Added
+
+- **短片与长篇双模式生产**：`SKILL.md` 与 `references/editorial-craft.md` 明确区分 30–240 秒短片（切换频率按每分钟 2–4 次、人名上限随片长放宽）与多集长篇解说，长篇流程收敛至新增参考 `references/long-form.md`。
+- **长篇连续解说与第 5 支配套叶工具 `plan.py`**：新增 `references/long-form.md`（素材笔记、大纲、钩子、写稿与 `recap` 段写法）与 `plan.py`。Agent 在 `timeline.json` 的 `recap` 段写旁白（每个逗号小句对应源画面区间）与原声段范围：`plan.py voice` 同步旁白给 `tts.py`，`plan.py build` 按实测配音时长切分小句、按整帧编排镜头、旁白 `at` 与小句字幕，原声段自动裁剪超 1.2 秒静音停顿并将入出点先吸附至附近最安静处再贴源片切点（帧数向下取整，剪后超 30 秒记为提示）。镜头不够长或画面跨切点严格报错不静默改写（退出码 3）；支持为旁白声明 `window` 剧情时段，跨窗选镜、源时间倒退、画面复用与原声前剧透伸窗均记为非阻断提示。
+- **按切点镜头候选图（`frames.py --shots`）**：新增 `frames.py --shots probe.json --window a:b`（支持 `--width`、`--split`、`--no-labels`），按切点将时段内每个镜头（长镜头自动拆段）拼成头尾两帧候选接触表并标注编号、时长与源时间。
+- **长篇自动分批渲染（`render.py`）**：超过 48 段镜头时自动按批独立定位输入、渲染无损中间分片再拼接，最后交回原流程混音、字幕与包装，避免几百段长片在单张滤镜图中卡死或爆内存。
+- **Google Antigravity (AGY) 宿主支持**：双语 `README.md` / `README_EN.md` 新增 `agy plugin install https://github.com/zenstory-ai/video-recap-skills` 一键安装及工作区 `.agents/skills/`、全局 `~/.gemini/config/skills/` 放置指引（支持 `/video-recap` 与 `/video-reference` 调用），通过 `agy plugin validate --strict` 校验并补充文档契约测试。
 
 ### Changed
 
-- **七个 SKILL.md 的 `description` 改成单行。** 原来的 `description: >` 折叠块在 OpenClaw 只认单行键值的退路解析器下读不到完整描述；现在每条都是一行，文字与原折叠块解析后的值完全相同。新增测试要求 `description` 非空、不是 `>` / `|` 块、不超过 1024 字符。七个 ClawHub 包各升一个补丁号（video-recap 仍为 blocked，伴随依赖同步到新版本）。
+- **自适应场景切镜检测（`probe.py --scenes`）**：改为逐帧场景分数（裁掉底部 10% 防烧录字幕误判）配合局部中位数判决；`--scene-threshold` 语义改为逐帧分数下限，默认值由 `0.15` 调整为 `0.08`，显著减少低反差切镜漏检。
+- **防膨胀预算校准**：`SKILL.md` 字符上限 `4,000 → 4,300`、全仓运行时 Python 总行数上限 `5,000 → 5,600`（实测理由记录于 `.agents/notes/implemented/feature/2026-11-25-long-form-recap.md`）。
+- **字幕去标点与花字默认动效对齐**：`render.py --out-srt` 默认去掉行尾标点，与烧录字幕及 `subtitle_style.strip_trailing_punct` 文档默认值 `true` 一致；`packaging.py --callouts` 未写 `motion` 时默认 `none`（替代此前未实现的 `zoom_in`，有效值为 `none|slide_up`）。
+- **文档与代码实情全面对齐**：校对剪映导出（不换算 `crop`/`focus`/`viewport`、不导出图层淡入淡出与动效、字幕只取 `safe_y` 且不折行不去标点、按真实路径去重）、`tts.py`（仅发送音色 ID、不上传参考音频）、`--preview`（长边 640px）、渲染不做静图推镜、配套叶工具更新为 5 支（含 `plan.py`）；`SKILL.md` 与 `references/remote-services.md` 补齐 `plan.py` 严格离线声明与全部读取环境变量（含 `--engine auto` 选 `openai` 所需 `TTS_API_URL`），素材库参考补充 `VIDEO_RECAP_LIBRARY_DIR`。
+- **归档 v0.7 展示案例**：`examples/guohuo-60s/` 精简为成片链接与归档说明，双语 README 同步改为归档案例链接。
+
+### Removed
+
+- **未读取字段与失实表述**：清理文档与 schema 中从未被代码读取的 `mix.flash_guard`（及“闪帧保护”表述，实际为 `check.py` `flash_sliver` 提示与 `plan.py` 原声贴切点）、`mix.voice_over_bgm_db`、`meta.assets[]`。
+- **v0.7 历史残留**：移除 `examples/demo-project/`、`examples/resource-library/templates/` 与 `samples/`、`examples/guohuo-60s/` 下旧版规划 JSON / QC / runbook / Remotion 工程、`tools/measure_subtitle.py`（已由 `frames.py --crop` 与 `recap.crop` 取代）及其测试，以及 `.gitignore` 中的 v0.7 产物条目。
+- **死代码与重复测试**：清理 `export_jianying.py` 不可达的本地闪避兜底（统一复用 `_audio.ducking_keyframes`）与未用字段、`_common.color_tag_filter` / `sanitize_error` 别名、`_subtitles.write_srt(max_chars=…)`、`frames.py` 恒假 `labeled_ok`、`library.py` 冗余密钥键名、各模块无引用 `__all__` 项，以及失效/重复测试（`test_mimo_client_safety.py`、`test_guohuo_example.py`、v0.7 夹具与退役名字断言）。
+
+### Fixed
+
+- **长片渲染与 FFmpeg 9.x 兼容**：恢复 `render.py` 成片、纯音频与响度重编码输出的 `-map_metadata -1 -map_chapters -1`（防止继承源视频标题/注释/章节）；恢复按行为探测 `-filter_complex` 文件选项，支持时自动使用 `-/filter_complex` 以兼容 FFmpeg 9.x 与超 4096 字节长滤镜图；`_audio.ducking_filters` 将超长人声闪避窗口按每 40 段串联拆分，避免 100+ 旁白时触发 FFmpeg 表达式解析上限。
+- **整帧时间游标与音画量化一致性**：时间游标按整帧累加且原声音频按同一整帧时长裁切，`timeline_video_spans` 与 `render.py` 在省略 `canvas.fps` 时统一继承首源帧率、纯色底板时长与量化帧数一致，消除长片音画/旁白逐段漂移与尾帧截断；分批渲染路径同步补齐跨批无缝衔接淡入淡出、全静音轨 `loudnorm` 判定、原路径相对文件名拼接与预检告警透传。
+- **字幕字体加载与路径解析**：`render.py` 现将 `subtitle_style.font_file` 所在目录作为 libass `fontsdir` 传入；`export_jianying.py` 按 `timeline.json` 所在目录解析相对路径旁白文件；`plan.py` 与 `frames.py` 修复相对路径 `probe.json` 匹配及小句时长单调性、静音负时间戳等边界问题。
+- **缓存保护与仓库配置**：`library.py cache-restore` 现保护工作区已有 `MEDIA_NOTES.md`，缓存清单与 `dashboard.py` 清理旧名 `PLAN.md` / `NOTES.md` / `output.mp4`；修正 `.gitattributes` 的 LF 规则指向 `assets/dashboard.html`。
+
+## [0.8.0] - 2026-11-21
+
+**架构级瘦身与通用化重构版本**：`video-recap-skills` 从 24,207 行 / 99 文件的重型中文短剧垂直流水线框架，彻底重构为 **4,978 行 / 14 文件（-79.4%）的通用、本地优先 AI 视频剪辑与解说技能包**。核心理念回归“**判断归宿主多模态 Agent，机械执行归极简无状态原子 CLI**”，围绕单一规范 `timeline.json` v3 总线协作，并引入 Remotion 现代电影杂志风透明动态包装、Fish Audio `s2.1-pro-free` 整篇连贯配音、硬/软门禁分离质检与 CI 防膨胀预算守卫。
+
+> **升级提示**：本版移除了旧版 `recap.py` / `understand.py` / `cut.py` / `validate.py` / `voiceover.py` / `assemble.py` 单体编排流水线与 50 份跨阶段 JSON 状态契约；若现有工作流仍依赖旧版编排脚本，请固定使用 `v0.7.1`。
+
+### Added
+
+- **6 支无状态核心原子 CLI（纯 Python 3.10+ 标准库 + `ffmpeg`/`ffprobe`）**：
+  - `probe.py`：多源媒体探测、切镜点（默认 `--scene-threshold 0.15`）与静音段扫描。
+  - `frames.py`：接触表网格、时间点抽帧与局部裁切放大，让宿主多模态 Agent 直接看图选镜。
+  - `transcribe.py`：宿主机优先语音转写（外挂/内嵌字幕 → 本机 Whisper → 可选远程 OpenAI 兼容 API → 纯音乐片干净返回 `unavailable`）。
+  - `tts.py`：严格离线本地引擎（`say`/`espeak-ng`/`espeak`）+ 可选插拔远程后端；Fish Audio 默认采用免费最新模型 **`s2.1-pro-free`**（`temperature=0.9`、`top_p=0.9`），支持 `--whole-article` 整篇一次合成与停顿 DP 切段、内联情绪标签（`[chuckle]`/`[sigh]`）保留、`spoken_text` 读音与字幕原文分离、SHA-256 内容缓存与 `--sync-subtitles` 自动同步字幕，实测真实时长且绝不变速挤压。
+  - `render.py`：多源 `timeline.json` v3 编译器，内建 CFR/BT.709 统一、`canvas.viewport.fit`（`contain|cover` + 逐镜 `focus` 构图）、静态 PNG 与透明通道动画视频（`.mov` ProRes 4444 / `.webm` VP9）叠层、闪帧保护、人声闪避混音、语义均衡双行字幕折行（默认去行尾标点 + `\fad(90,70)` 淡入）、两遍线性 `-14 LUFS / -1.5 dBTP` 响度闭环与 `--preview`/`--audio-only`/`--range` 局部重渲染。
+  - `check.py`：**硬门禁 / 软门禁分离体检**（`check.json` v1）：仅 100% 确定性物理损毁判 `fail`；黑屏/定格/死寂/低响度/底镜漏音与切边台词截断/字幕或旁白重叠一律降为非阻断 `warn` 并汇总到顶层 `review_hints[]` 提醒 Agent 复核（`render.py` 同样默认软告警，仅 `--strict` 才拒渲）。
+- **4 支单向消费 `timeline.json` 的配套叶工具**：
+  - `packaging.py`：新增 Remotion 透明动态包装工作流（`remotion-init` / `remotion-render`，内置原创无框现代杂志风双层叠排排版与 `drama-recap` 3:4 满画幅主题），保留幂等离线 PNG 主题与 `place-sfx` 防撞音效作为零依赖回退。
+  - `export_jianying.py`：纯下游 `timeline.json` v3 → 便携剪映/CapCut 草稿导出，新增原生 `audio.sfx` 轨与 `.mov`/`.webm` 动态视频叠层轨，共享 `_audio.ducking_keyframes` 闪避曲线。
+  - `dashboard.py`：`build` 生成零服务器单文件 `review.html`（含 `review_hints` 展示），`serve` 提供只读回环多项目与素材库审片台（HTTP `206` Range 流式播放）。
+  - `library.py`：扁平可扩展 `catalog.json`、面向 `timeline.json` v3 的频道预设合并、跨机可移植分析缓存与非阻塞版权/音色同意巡检。
+- **CI 硬性防膨胀守卫**：在 `tests/orchestrator/test_test_suite_architecture.py` 中锁死 Skill Markdown 字符预算（`SKILL.md <= 4,000`、`references/*.md <= 2,500`、全仓 `<= 22,000`）、运行时 Python 预算（单文件 `<= 550` 行、全仓 `<= 5,000` 行、单技能 `<= 20` 文件）、环境变量上限（`<= 25`）与核心到配套叶工具的单向导入隔离。
+
+### Changed
+
+- **全面转向通用、本地优先的创作范式**：解除中文短剧与单一云端厂商硬编码；开篇流程新增画幅比例与裁切方式前置确认；工艺文档沉淀“块状聚拢、克制切换（禁乒乓插话）”与 3:4 满画幅选镜铁律；创作方案收敛为人类可读 Markdown（`BRIEF.md`、`MEDIA_NOTES.md`、`EDIT_PLAN.md`、`PROMO.md`），彻底消除 `packaging_plan.json` 冲突。
+- **精简 `video-reference` 技能**：收敛为单支本地实测脚本 `analyze_reference.py`（314 行）与极简 `SKILL.md`，辅助 Agent 输出脱敏 Markdown `REFERENCE_NOTES.md`。
+- **重组测试与文档**：测试收敛为 `core` / `companions` / `reference` / `orchestrator` 四组隔离进程（106 项全绿），并全面同步 `docs/`、`README.md`、`README_EN.md`、`examples/`、`.claude-plugin/` 与 `tools/measure_subtitle.py`。
+
+### Fixed
+
+- **实片 dogfood 与发版逐模块审计修复**：修正 `_common.py::parse_fps("24")` 误吸附 `24000/1001` 及奇数宽高被提前抹平导致 `check.py` 漏检的问题；修复 `render.py --range` 被尾部 `-t` 覆盖、含单引号路径的 ASS 滤镜转义、全静音视频轨加旁白/BGM 时的 `anullsrc` 悬空端口崩溃与极短片段负 `t_out`；修复 `tts.py` 对 Fish 流式 WAV 头（`0`/`0xFFFFFFFF`）的误拒、`--measure-only` 跨目录/空文本处理、无 `ffmpeg` 环境透传合规 PCM16 WAV 及 `say`/`espeak-ng` 缺 `--` 选项分隔符；修复 Windows 下 `packaging.py` 调用 `npx.cmd` 与 `packaging.py`/`export_jianying.py` 子进程显式 UTF-8 解码、`export_jianying.py` 越界非循环 BGM 零时长段、`_subtitles.py` 省略小时的 WebVTT 时间码以及 `check.py` 对 `"audio": null` 的容错。
+
+### Security
+
+- **审片台 DOM XSS 与缓存脱敏加固**：`skills/video-recap/assets/dashboard.html` 全面改用纯 DOM API 构建节点（零 `innerHTML`），收紧 `mediaUrl()` 协议白名单并在 `dashboard.py` 转义 `<!--`，通过 CodeQL 零告警扫描；`library.py` 扩展密钥脱敏规则覆盖 `FISH_API_KEY`、`FISH_AUDIO_API_KEY`、`OPENAI_API_KEY`、`GROQ_API_KEY` 及通用 `*_API_KEY`/`*_TOKEN`/`*_SECRET`。
+
+### Removed
+
+- **移除旧版单体编排框架与主观启发式门禁**：删除 `recap.py`、`understand.py`、`cut.py`、`validate.py`、`voiceover.py`、`assemble.py`、`vlm.py`、`doctor.py`、`final_qc.py`、`lib.py`（149 键 `CONFIG`）、`{size, mtime_ns}` 清单锁、手写 PCM 拟音波形、硬编码抖音预设、`examples/resource-library/` 退休 v0.7 JSON 与 `video-reference` 的 523 行 R1–R8 JSON 校验链。
+
+## [0.7.1] - 2026-11-15
+
+升级后请将原写入 `work_dir/packaging_plan.json` 的平台发布标题与封面看点备忘迁至 `work_dir/promo_copy.json`，`packaging_plan.json` 现仅用于画布视觉包装；未显式设置 `MIMO_MODEL` 时默认请求 `mimo-v2.6-flash`（旧 `mimo-v2.5` 已由服务端下线）。本版同时收束语境依赖型校验门禁、全面中文化动态创作简报，并修复实片制作中的短台词让口、声学谷值 ASR 分窗、同帧 VLM 去重与跨平台运行边界。
+
+### Changed
+
+- **升级默认 MiMo 画面理解模型至 `mimo-v2.6-flash`。** 因云端已下线 `mimo-v2.5`，将 `DEFAULT_MIMO_MODEL` 切换至 `mimo-v2.6-flash`（仍可通过 `MIMO_MODEL` 选配 `mimo-v2.6-pro` 等），并修正 `_prepare_api_payload` 对 `mimo-v2.5-tts-voiceclone` 等 `-tts` / `-asr` 变体模型不注入 `thinking` 字段。
+- **去黑话精修技能与参考手册、放宽语境依赖型校验门禁、分离宣发备忘 `promo_copy.json` 并统一中文化动态简报。** ① 校验分层：将 `narration_lint.py` 中受粗粒度 ASR 窗口或题材语境制约的 `unsafe_source_release`、`weak_cold_open_silence`、`excessive_dead_air`、`generic_character_label` 由阻断错误降级为非阻断 `warning`（同步在 `audio_mix.py` 恢复 3s 内无锚点时的 `bounded_release` 平滑回升，避免 15s 粗窗 ASR 下在原声开口前收口让位被误拦），放行普通因果连接词（`这说明`/`这意味着`/`这证明了`），按词折算英文长度，并在预检、TTS 与字幕三处统一保留 `(FBI)` 等正文圆括号、同步剥离闭集语气提示词；`shot_review.py` 绑定剪辑计划时用精确 `frame_count` 定位拼接点，仅对拼接点附近的 `<= 0.20s` 残帧做硬阻断，单段原片内部闪光/雷电记为 `SOURCE_INTERNAL_FLASH_ADVISORY`；`cut.py` 支持在 `clip_plan.json` 中声明 `"allow_overlap": true` 以放行冷开场前置高潮等同源片段复用，并将跳过的过短片段记入 `qc.warnings`（`clip_too_short_skipped`）；`packaging_studio.py` 按加权字宽（含副文案）对 `16–26` 字宽的花字自动缩字号并记 `packaging_callout_compact_scaled` 提示（超过 `26` 字宽才阻断），缺少 Pillow 时在 `visual_qc.json` 记录 `packaging_text_renderer_unavailable` 告警；`video-reference` 的 `reference_check.py` 将 `method` 与 `source_facts` 重合及五大维度未全覆盖均改为非阻断 `warning`。② 消除契约冲突与形式负担：`work_dir/packaging_plan.json` 专用于画布视觉包装（`video-recap.packaging_plan.v1`），平台发布标题与封面看点备忘迁至 `work_dir/promo_copy.json`（同步接入 `recap_inspect.py`、审片台展示及 `assemble.py` 封面抽帧秒数优先级）；`CREATE` 新创任务仅在方向确有分歧或用户要求比选时列 2–3 套候选方案，`clip_plan.json`（含 `examples/guohuo-60s/`）的 `reason` 统一采用自然中文短句。③ 统一中文化与对齐参考文档：动态生成的 `agent_narration_brief.md`（去除重复注入的背景调研全文）、`storyboard_manifest.json` 提示、`narration_lint.json` / `final_qc.json` 诊断消息与 `tools/measure_subtitle.py` 全面中文化，并根据 `tts_provider` 按需展示 `emotion` 字段；将原英文 `audio-routing.md` 并入中文 `audio-modes.md`，中文化 `config-playbook.md` 并校准 `--subtitle-y-top/bot`、`SUBTITLE_MASK_OPACITY`、`original_subtitles.json`、`sfx_plan.json` 与 `cover.jpg` 的契约说明。
+
+### Fixed
+
+- **修复实片制作中暴露的原声短台词误吞、ASR 等距切词、同帧重复 VLM 调用与 macOS `ffmpeg-full` 探测问题。** ① 声画让口保护：`briefing/timeline.py` 在单源与多源 `cut` 模式下将 `acoustic_pauses` 同步重映射至 `speech_boundary_anchors_output.json`；`audio_mix.py` 在旁白结束点已处于实测静音/声学停顿内或与后续锚点隔着 `>= 0.35s` 实测静音段时不再延长压低保持窗口，避免把紧随旁白之后新开口的原片短台词（如“救我！”）误判为残句尾巴吞掉。② 理解效率与精度：`asr.py` 基于标准库 `wave` 包络在 `[0.6x, 1.2x]` 分窗范围内搜索局部声学谷值切分长音频并裁剪 `<= -35 dBFS` 纯静音边缘（非标准 WAV 自动回退等距网格，`asr` 缓存 `schema_version` 升至 `2`），避免等距 15 秒硬切把台词劈成两半；`vlm.py` 对落入同一抽帧元组 `tuple(scene_frames)` 的极短场景合并复用单次 VLM 请求；`briefing/builder.py` 自动汇总 VLM 观察到的源片内嵌硬字幕（专有名词互校、防叠字遮罩、封面避字）与片尾演职员表/预告时间区间提示。③ 环境探测：`lib.py` 在 macOS 默认 Homebrew `ffmpeg` 缺少 `libass` 时自动探测同前缀 `opt/ffmpeg-full/bin/ffmpeg`，确认进程可正常启动且含 `subtitles` 滤镜后自动前置至 `PATH`，动态库损坏时安全回退并在 `doctor.py` 给出重装提示。
+- **修复多处校验误杀、运行期边界与跨平台测试隔离问题。** ① 理解与脚本校验：`detect.py` 兼容 `silencedetect` 负起点（如 `-0.0013`）、为句末锚点检测增加动态超时保护，并在支持非小数点英文句号 `.` 的同时排除 `...` 省略号与 `Dr.`/`Mr.` 缩写；`asr.py` 保留不足 1 秒的尾部音频切片；`briefing/timeline.py` 避免将时长表述误改写为时间戳，在源片已实测 ASR（含 `--use-materials` 素材库恢复）且剪后片段无对白时标记 `speech_absent: true`（同时在恢复时清理残留 `asr_timing_evidence.json`、续跑时自动补建缺失的 `speech_boundary_anchors_output.json`），消除纯动作/配乐片段误报 `source_sentence_anchors_unavailable`；`storyboard.py` 对剪后长视频全片均匀抽样生成故事板。② 剪辑、配音、合成与拆片：修复 `sentence_boundaries.py` 在无缝紧贴连续切片上的吸附重叠与重句跳切；修复 FFmpeg 单引号滤镜路径在含 `'` 目录下的转义报错；`tts_audio.py` 兼容 8/16/24/32-bit PCM 与 32/64-bit IEEE float WAV（含 `NaN` 与声道帧对齐保护）；`packaging_studio.py` 按真实参与烧录的字幕区间判定碰撞并让 `slot: "auto"` 避让字幕安全区，修复不烧录字幕时的误报、顶栏/副标题溢出与重取景画布下的 `--subtitle-y-top/bot` 坐标越界；`assemble.py` 补传横屏 `.srt` 画布；`sfx_mix.py` 改为局部活跃区间混音（消除长片高内存与耗时）且在 `cut` 模式下不回退原片时钟；`cut_cli.py` 与 `final_qc.py` 完善 `shot_review.json` 媒体身份与参数缓存校验；审片台限制 `run_state` 仅校验运行清单文件以兼容大体积理解产物，补齐 `#RRGGBBAA` 颜色与 emoji 搜索高亮偏移修正；`video-reference` 补传 `:stream_side_data=rotation` 修复现代竖屏视频旋转探测、钳制复核窗口右边界，并补齐 `R8` 对 `_TARGET_OBJECTS` 键名、`applies_to[]` 枚举值、短英文角色名与 `"9:16"` 画幅比的豁免。
+
+## [0.7.0] - 2026-11-11
+
+六个生产技能合并为单一自包含技能 `video-recap`（搭配按需拆片技能 `video-reference` 形成 `1 + 1` 结构），新增声明式精装包装引擎、录音室级混音链路、五维分类素材库与极简只读审片台，并落地五道成片底线质量硬门禁。升级前请清理已移除的 `dub`、`adopted-packet-copy`、`--mimo-video-overview`、`--review-narration` 与 `EDIT_MODE` / `TARGET_DURATION` 环境变量（详见 Changed 与 Removed）。
+
+### Added
+
+- **新增声明式精装包装引擎（`packaging_plan.json`）与自动封面导出。** 支持 `portrait_stage`（竖屏 `4:3` 黄金舞台）、`portrait_cinema`（竖屏黑金电影画框）与 `landscape_cinema`（横屏温润纸感字幕带）三套精装预设，内置 `@2x` 超采样双行重点词高亮标题、花字条、人物名牌、数据卡、时间线动态进度条与重字重中文字体渲染（缺少 Pillow 时自动退化为标准库 RGBA PNG 渲染），并在成片合成时自动抽取首段关键画面导出 `cover.jpg`。
+- **新增录音室级多轨混音链路与瞬态对齐音效轨（`sfx`）。** 人声旁白内置高通去轰鸣、中高频清晰度提亮与动态压缩；配乐支持 `2.2kHz` 人声让位凹槽与闪避平滑恢复；新增 `sfx` 音效轨并支持按 `peak_offset_ms` 将音效瞬态峰值精确对齐镜头切点或信息卡落点；终混引入编码器闭环真峰值校验（锁死 `<= -1.0 dBTP`）。
+- **重构五维分类素材库与极简只读审片台（`审片台`）。** 素材库统一收敛为**原片剧目、配乐、音效、音色、样式与样片**五维结构，支持剧目分集聚合、曲风/情绪/BPM/LUFS 元数据筛选、解说模式带人声 BGM 自动拦截（`has_vocal`）与内部图层隐藏（`visibility: "internal"`）；本地只读审片台精简为清爽的 **成片**（精装成片播放 + 逐句解说词/分镜联动）与 **素材库** 双视图。
+
+### Changed
+
+- **六个生产技能收敛为单一自包含技能 `video-recap`（`1 + 1` 技能结构）。** 将原 `video-understanding`、`video-script`、`video-cut`、`video-voiceover`、`video-assemble` 的脚本、子包与参考手册统一并入 `skills/video-recap/`，让视频理解、立意选镜、画面剪辑、旁白创作校验、TTS 配音与音画混音合成在同一个自包含技能内一气呵成完成，并解除 ClawHub 上主入口的伴随安装阻断（转为 `publish`）；`skills/video-reference/` 保持为独立的按需拆片参考技能。合并后消除重复的 `lib.py`、`agent_text.py`、色彩标签推导与纯语气词对白区间计算副本，合并原本拆开的两份 `data-schema.md` 与 `research-guide.md`。
+- **`SKILL.md` 的 `description` 改为单行键值。** 原来的 `description: >` 折叠块在 OpenClaw 退路解析器下读不到完整描述；两个技能的 `SKILL.md` 现在都用单行 `description`（非空、不用 `>` / `|` 块、不超过 1024 字符），并同步精简已移除能力（`dub`、MiMo 评审等）的触发词与外发说明。
+- **吸收高留存叙事案例写法，全面去译腔并润色技能、文档与案例文案。** 清理技能手册与参考文档中的英文直译词与自造黑话；在 `video-recap` 创作手册与理解简报 `builder.py` 中落地“具体处境 + 身份/利益反差起手”、“手头动作 + 当场后果替代公文总结词”、“原声前后垫半句、让半句、接半句”及真人口播呼吸感规范与正反对比示例；重写 `examples/guohuo-60s/` 策划、分镜声画板、剪辑理由、风格卡与复盘文档中的模板复读句（锁死已发布成片的实读音频与字幕时序不变），并打磨 `docs/` 与双语 `README` 中的教学案例文案。
+- **`EDIT_MODE`、`TARGET_DURATION` 与真值 `REQUIRE_NARRATION_REVIEW` 设了就报错。** `EDIT_MODE` 与 `TARGET_DURATION` 不再当 `--edit-mode` / `--target-duration` 的默认值；`REQUIRE_NARRATION_REVIEW` 对应的 TTS 前门禁已随评审移除，设为真值时 `recap.py` 在开工前以退出码 2 拒绝并指明改法（`=0` 或空值照常运行）。
+- **移除 `validate.py --mode cut`，收紧多视频续跑检查与运行契约。** 编排器只用 `--mode full` 与 `--mode cut_output`，`--mode cut` 现在给 argparse 错误（退出码 2），`narration_lint.json` 不再出现 `outside_clip_plan`、`ambiguous_source_clip`、`invalid_source_clip_id`、`crosses_clip_boundary`；紧跟零时长块的块现在多报一条 `interrupts_source_sentence`。多视频 `work_dir` 里有 `clip_plan.json` 但 `recap_run_manifest.json` 缺失或过期时，在重写 `multi_source_manifest.json` 之前提前拒绝。
+- **收敛原字幕遮罩、旁白放置循环、音频流探测与产物派生键。** 删除 `SOURCE_SUBTITLE_MASK_POLICY` 与 `mask_policy_not_explicit`，原字幕遮罩收成单一开关 `MASK_SOURCE_SUBTITLES=1`（`--subtitle-y-top/bot` 照旧开启）；旁白放置收成一遍循环，`wave` 读不了的放置音频直接报 `timeline_audio_mismatch`；`source-mix` 探测音频失败统一报 `找不到音频流 a:0`；`asr_timing_evidence.json` 只做绑定校验，不再写 `start`、`end`、`text_availability`、`post_glossary_text`，0.6.1 之前带 `mimo_asr_api_key_present` 的旧 ASR 缓存会重新转写一次；精简 `assembly_manifest.json`、`assembly_qc.json`、`visual_qc.json`、`timeline.json`、`tts_meta.json`、`recap_run_manifest.json`、`material.json` 与 `doctor.py` `api_config` 中恒为空或可由其他字段推出的键。
+- **落地五道成片底线质量硬门禁与深度优先创作简报。** ① 残镜头与闪帧门禁：`cut.py` 剪出母版后自动运行 `shot_review` 扫描切点，遇到 `<= 0.20s`（1–5 帧）残帧（`flash_frame_sliver`）或镜头吸附与台词安全冲突（`shot_speech_conflict`）直接阻断，默认 `min_clip_duration` 提至 `0.8s`、`scene_cut_detect_threshold` 收紧至 `0.32`；② 旁白与原声完整闭环及防冷场门禁：`narration_lint.py` 将残句未收口 `incomplete_sentence` 升级为阻断错误，新增原声台词半句被切开拦截（`unsafe_source_release` 与合成侧 `unsafe_source_handoff`）、超 `5.0s` 无声死气空窗拦截（`excessive_dead_air`）、开场前 `2.5s` 冷场拦截（`weak_cold_open_silence`），以及存在角色背景调研时仍写“黑衣男子”等外貌泛称的拦截（`generic_character_label`）；③ 落点收束与默认终审硬拦截：`snap_clip_ends_to_lines` 默认为句末切出点预留 `0.22s` 反应气口（`CLIP_END_PAUSE_PAD`），成片末尾自动对原声与配乐做 `350ms` 淡出收束（`ENDING_AUDIO_FADE_MS`），`recap.py` 默认开启 `--require-final-qc`（用 `--no-require-final-qc` 显式关闭）并把 `assembly_qc.json` 与 `shot_review.json` 阻断项同步计入 `final_qc.json`；④ 创作简报 `builder.py` 合并单视频与多视频构建逻辑，移除逐镜头机械满铺预算，按“深层剧情与台词证据在前、画面切点核对在后”重排并补齐缺背景调研强提示。
+
+### Removed
+
+- **移除实验性 `dub` 模式（英译中、克隆原声替换人声）。** 删除 `--edit-mode dub`（含 `EDIT_MODE=dub`）、`--confirm-voice-rights`、`dub.py` 及其文档；解说音色克隆（`--voice-ref` / `VOICE_REF`）不受影响。仍需要这条路径请使用 v0.6.2。
+- **移除“声音已定稿，只改画面或包装”的交付路线。** 删除 `--audio-mode adopted-packet-copy`、`recap.py` 上的 `--tts-meta` / `--narration-adoption` / `--audio-mix-adoption`、`assemble.py` 上的后两个参数、`source_score.py`、`subtitle_track.json` 显式字幕轨、`adoption/` 子包及 `work/narration_input_binding.json`（`assemble.py` 单独运行时的 `--tts-meta` 仍是普通输入）。需要音频逐包不变请使用 v0.6.2；最接近的现有路线是 `--audio-mode source-mix` 搭配 `IDLE_ORIG_VOLUME=1.0`、`FINAL_LOUDNORM=0`。
+- **移除 MiMo 解说评审与 `--mimo-video-overview` 视频分片概览路径。** 删除 `review.py` 及 `--review-narration` / `--no-review-narration` / `--require-narration-review`（不再写 `narration_review.json` / `.md`，旁白忠实度交由 Agent 对照证据自检与成片复核）；删除 `--mimo-video-overview` 及 `MIMO_VIDEO_*` 环境变量读取，不再将视频片段发往 MiMo（默认逐帧 VLM 与 ASR 不变，`_analysis_settings` 中的 `mimo_video_overview` 与 `consolidate_asr` 冻结为 `false` 以保持已有素材库缓存命中）。
+- **移除理解阶段的模型二次归纳、ASR 清洗、时间轴融合与分块产物。** 删除 `consolidate.py`、`index_normalize.py`、`timeline_fusion.py`，以及 `--consolidate`、`--no-consolidate`、`--consolidate-asr` 参数；不再生成或读取 `understanding_index.json`、`understanding_index.md`、`asr_clean.json`、`consolidation.status.json`、`timeline_fusion.json` 与 `asr_writing_chunks.json`。写稿、剪辑、拆片与合成统一直接读取 `vlm_analysis.json`、`asr_result.json`、`silence_periods.json` 与 `background_research.json`。
+- **移除画面花字叠加（`visual_overlays`）、外带多格式字幕导入（`user_subtitles.*`）与粗窗 ASR 原声字幕兜底。** 删除 `visual_overlays.json` 及 `ffmpeg drawtext` 花字叠加子系统（静态包装图层 `packaging_layers.json` 与剪映草稿导出保持不变）；原声留白字幕收敛为单一 `original_subtitles.json` 契约，删除 `user_subtitles.{json,srt,ass}` 解析映射与 15 秒粗窗 ASR 按字数切分兜底；几何计算模块 `media_geometry.py` 并入 `media.py`。
+- **移除代码写死的品味检查、启发式改写、重复入口与旧版兼容层。** 删除 `deslop_qc.py`（仅在 `narration_lint.py` 保留 `placeholder_leakage` 示例占位符拦截，`narration_lint.json` 去掉 `deslop_qc` 与 `metrics` 及覆盖率/节拍/跨切点 warning）；删除 `detect._merge_short_scenes`、`asr._correct_text_with_glossary`、`audio_mix` 口播段落自动前拉、`voiceover._compute_tts_params` 位置标点调参、`--preserve-approved-text`（超窗统一交 `assemble.py` 有界提速，放不下仍报 `no_safe_fit`）与 `--audio-stream-index`（固定使用首条音轨）；`cut_qc` 的 `target_duration_drift` 统一降为 `warning`；删除重复入口 `recap.py --doctor`（改用 `doctor.py`）、`cut.py --review-shots`（改用 `shot_review.py`）、`reference.py measure --no-scale`、`recap_inspect clip-map --source-start|--source-end`；删除 `ALLOW_PARTIAL_TTS`、`EXPORT_JIANYING`、`SUBTITLE_Y_TOP/BOT` 环境变量读取与五个未公开调参变量读取，以及 0.6.1 之前的旧兼容迁移代码。
+
+### Fixed
+
+- **`--use-materials` 保留本地较新的 `background_research.json` 并刷新创作简报。** 素材库条目缺少调研文件或比 `work_dir` 内已有文件更旧时不覆盖，单视频与多视频恢复后均用当前调研文件运行 `understand.py --brief-only` 重建 `agent_narration_brief.md`。
+- **`--allow-partial-tts` 缺段成片写入 `final_qc.json` 警告，`TTS_TIMEOUT` 覆盖默认 MiMo TTS。** 缺段成片现在记录 `metadata.warnings`（`partial_tts`），交付时必须转告用户；`TTS_TIMEOUT` 对默认 MiMo TTS 同样生效。
+- **看板与状态检查准确识别暂停点，`recap.py --doctor` 给出明确指引。** 剪辑台“等你”列表不再误列已完成的 `source-mix`、多视频子目录与素材库 `artifacts` 目录；`recap_inspect state` 在 `cut` 第一阶段准确报 `clip_plan.json`；`recap.py --doctor` 直接提示改用 `doctor.py`。
+- **畸形输入与目标路径保护更稳健。** `recap_project.json` 非法 `bindings`、VLM 帧标签中的非数字时间戳、`background_research.json` 字符串字段或非法 JSON、非法 `style_card.json`、以及非对象的 `recap_run_manifest.json` / `assembly_manifest.json` 均给出可读错误或结构化建议，不再抛未捕获异常；`understand.py` 与 `cut.py` 统一校验 `--target-duration` 时间格式与有穷数值，`validate.py` 不再读取已不参与校验的 `vlm_analysis.json`；`shot_review.py` 在计划文件损坏或过期时仍保护已声明源视频与未知现存文件不被 `--output` 覆盖。
 
 ## [0.6.2] - 2026-10-03
 
@@ -485,7 +600,9 @@ recap feels like a recap, not captions over a clip.
   MiMo API key. Five independent skills (understanding, script, cut, voiceover, assemble)
   plus a thin orchestrator; optional 剪映 draft export.
 
-[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.7.0...v0.7.1
+[0.7.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/zenstory-ai/video-recap-skills/compare/v0.5.0...v0.6.0

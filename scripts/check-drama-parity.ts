@@ -36,11 +36,13 @@ if (!manifest.skills.includes("short-drama-edit")) {
 const paths = new Set(manifest.files.map(({ path }) => path));
 for (const required of [
   "skills/short-drama/references/creator-documents.md",
-  "skills/short-drama-storyboard/references/comic-keyframe-lexicon.md",
+  "skills/short-drama-storyboard/references/keyframe-craft.md",
+  "skills/short-drama-produce/references/builtin-providers.md",
   "skills/short-drama-edit/scripts/edit_tool.py",
+  "skills/short-drama-edit/references/editing-guide.md",
   "skills/short-drama-breakdown/scripts/breakdown_tool.py",
-  "skills/short-drama-edit/references/still-cuts.md",
-  "skills/short-drama-edit/references/delivery-verify.md"
+  "skills/short-drama-video-prompts/references/kling-4.0.md",
+  "skills/short-drama-video-prompts/references/magi-2.md"
 ]) {
   if (!paths.has(required)) throw new Error(`Bundled Drama Skills are missing the contract asset ${required}.`);
 }
@@ -63,24 +65,34 @@ for (const document of ["剧本.md", "视觉设定.md", "分镜.md", "图片提�
 // creative truth: lines, shot purpose and declared durations stay in the five documents.
 if (!routeSkill.includes("剪辑单.md")) throw new Error("Drama v0.7 route no longer declares the 剪辑单.md assembly stage.");
 const editSkill = await readFile(join(dramaRoot, "skills/short-drama-edit/SKILL.md"), "utf8");
+const editFormat = await readFile(join(dramaRoot, "skills/short-drama-edit/references/format-spec.md"), "utf8");
 if (!editSkill.includes("剧集/<EP>/剪辑单.md")) throw new Error("Drama v0.7 assembly document contract is missing.");
-if (!editSkill.includes("SHOT-...") || !editSkill.includes("IMG-...") || !editSkill.includes("- 配音 N：")) {
-  throw new Error("Drama v0.8.1 static-frame assembly contract is missing.");
+if (!editSkill.includes("SHOT-...") || !editSkill.includes("IMG-...") || !editFormat.includes("- 配音 N：")) {
+  throw new Error("Drama v0.13.0 static-frame assembly contract is missing.");
+}
+if (!editSkill.includes("check --plan-only")) {
+  throw new Error("Drama v0.14.0 plan-only cut-list precheck contract is missing.");
 }
 const reviewSkill = await readFile(join(dramaRoot, "skills/short-drama-review/SKILL.md"), "utf8");
 if (!reviewSkill.includes("审查/EP001-审查.md")) throw new Error("Drama v0.6 review Markdown contract is missing.");
 const produceSkill = await readFile(join(dramaRoot, "skills/short-drama-produce/SKILL.md"), "utf8");
 if (!produceSkill.includes("剧集/<EP>/制作成果/")) throw new Error("Drama v0.6 production output contract is missing.");
-if (!produceSkill.includes("reference_audio") || !produceSkill.includes("character")) {
-  throw new Error("Drama v0.8.1 reference-audio production contract is missing.");
+const adapterContract = await readFile(join(dramaRoot, "skills/short-drama-produce/references/adapter-contract.md"), "utf8");
+if (
+  !produceSkill.includes("reference_roles") ||
+  !adapterContract.includes('"reference_audio"') ||
+  !adapterContract.includes("character") ||
+  !adapterContract.includes("reference_roles")
+) {
+  throw new Error("Drama v0.13.0 reference-audio production contract is missing.");
 }
 const productionTool = await readFile(join(dramaRoot, "skills/short-drama-produce/scripts/production_tool.py"), "utf8");
 if (!productionTool.includes('AUDIO_REFERENCE_ROLE = "reference_audio"') || !productionTool.includes('"reference_roles"')) {
   throw new Error("Drama v0.8.1 reference-audio enforcement is missing.");
 }
 const creatorCheck = await readFile(join(dramaRoot, "skills/short-drama/scripts/creator_markdown_check.py"), "utf8");
-if (!creatorCheck.includes("参考音频不得控制至少包含台词、语气、情绪") || !creatorCheck.includes("声音参考重复")) {
-  throw new Error("Drama v0.8.1 voice identity and control checks are missing.");
+if (!creatorCheck.includes("声音参考重复") || !creatorCheck.includes("没有声音参考行") || !creatorCheck.includes("MUSIC-")) {
+  throw new Error("Drama v0.13.0 voice identity and MUSIC-* checks are missing.");
 }
 const fixtureSources = JSON.parse(await readFile(join(import.meta.dirname, "demo-fixtures/sources.json"), "utf8")) as {
   readonly fixtures: readonly {
@@ -110,30 +122,38 @@ for (const expected of dramaFixture.files) {
     throw new Error(`Drama demo fixture ${expected.path} differs from its recorded upstream content.`);
   }
 }
-// v0.9.1 dropped the legacy JSON checkers, and with them the selftests of Skills that now ship
-// no scripts; every Skill that still ships scripts must still ship and pass its selftest.
-const scriptedSkills = [...new Set(manifest.files
-  .map(({ path }) => /^skills\/([^/]+)\/scripts\/[^/]+\.py$/u.exec(path)?.[1])
-  .filter((skill) => skill !== undefined))].sort();
-const selftests = manifest.files
+// v0.13.0 moved the 7 per-skill selftest.py scripts and fixture_adapter.py out of skills/ into
+// upstream tests/. Verify none leaked back into the bundled skills and compile every bundled script.
+const leakedTests = manifest.files
   .map(({ path }) => path)
-  .filter((path) => path.endsWith("/scripts/selftest.py"));
-const missingSelftests = scriptedSkills.filter((skill) => !paths.has(`skills/${skill}/scripts/selftest.py`));
-if (scriptedSkills.length === 0 || missingSelftests.length > 0) {
-  throw new Error(`Every Drama Skill with scripts needs a selftest; missing: ${missingSelftests.join(", ") || "all"}.`);
+  .filter((path) => path.endsWith("/scripts/selftest.py") || path.endsWith("/scripts/fixture_adapter.py"));
+if (leakedTests.length > 0) {
+  throw new Error(`Bundled Drama Skills retained upstream test scripts: ${leakedTests.join(", ")}.`);
+}
+const bundledScripts = manifest.files
+  .map(({ path }) => path)
+  .filter((path) => /^skills\/[^/]+\/scripts\/[^/]+\.py$/u.test(path));
+if (bundledScripts.length === 0) {
+  throw new Error("Bundled Drama Skills are missing runtime Python scripts.");
 }
 const python = await dramaPython();
-for (const selftest of selftests) {
-  // A selftest must never wait on a prompt (ffmpeg asks before overwriting); close its stdin and
-  // bound it, so a stuck one fails with its name instead of holding CI until the job times out.
-  const run = execFileAsync(python, ["-B", join(dramaRoot, selftest)], {
-    encoding: "utf8",
-    timeout: 300_000,
-    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }
-  });
-  run.child.stdin?.end();
-  try { await run; }
-  catch (error) { throw new Error(`Drama selftest ${selftest} failed: ${String(error)}`, { cause: error }); }
+try {
+  // Compile in memory instead of `py_compile`, which writes __pycache__/*.pyc into
+  // packages/knowledge/drama/ even under -B / PYTHONDONTWRITEBYTECODE=1 and breaks
+  // subsequent manifest parity checks.
+  const compile = execFileAsync(
+    python,
+    ["-B", "-c", "import pathlib, sys\nfor p in sys.argv[1:]:\n    compile(pathlib.Path(p).read_text(encoding='utf-8'), p, 'exec')\n", ...bundledScripts.map((script) => join(dramaRoot, script))],
+    {
+      encoding: "utf8",
+      timeout: 60_000,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }
+    }
+  );
+  compile.child.stdin?.end();
+  await compile;
+} catch (error) {
+  throw new Error(`Bundled Drama Python scripts failed syntax check: ${String(error)}`, { cause: error });
 }
 const source = dramaUpstreamRoot();
 if (process.env.DRAMA_SKILLS_UPSTREAM_DIR !== undefined && (await stat(source).catch(() => undefined))?.isDirectory()) {
@@ -145,4 +165,4 @@ if (process.env.DRAMA_SKILLS_UPSTREAM_DIR !== undefined && (await stat(source).c
     if (!upstream.equals(local)) throw new Error(`Drama demo fixture ${expected.path} differs from the pinned upstream example.`);
   }
 }
-process.stdout.write(`Drama parity OK: ${String(manifest.skills.length)} bundled skills and ${String(selftests.length)} selftests at ${manifest.upstream.commit.slice(0, 12)}.\n`);
+process.stdout.write(`Drama parity OK: ${String(manifest.skills.length)} bundled skills and ${String(bundledScripts.length)} compiled scripts at ${manifest.upstream.commit.slice(0, 12)}.\n`);

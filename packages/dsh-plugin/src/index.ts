@@ -23,30 +23,75 @@ export { createOhStoryComfyuiTool, OH_STORY_COMFYUI_TOOL_NAME, registerOhStoryCo
 export { createOhStoryRoleTool, OH_STORY_ROLE_TOOL_NAME, registerOhStoryRoleTool, roleToolFilter, type OhStoryRoleSubagents } from "./role-tool.js";
 export { createOhStoryProductionTool, registerOhStoryProductionTool } from "./production-tool.js";
 export { createOhStoryTaskTool, OH_STORY_TASK_OPS, OH_STORY_TASK_STATUSES, OH_STORY_TASK_TOOL_NAME, registerOhStoryTaskTool } from "./task-tool.js";
-export { OH_STORY_PRODUCTION_TOOL_NAME, validateProductionIntent, type ProductionIntentArgs } from "./production-intent.js";
+export { OH_STORY_PRODUCTION_TOOL_NAME, validateProductionIntent, type ProductionIntentArgs, type ValidatedProductionIntent } from "./production-intent.js";
 export { bundledReferenceGuard, createOhStoryReferenceTool, OH_STORY_REFERENCE_TOOL_NAME } from "./reference-tool.js";
-export { registerWorkspaceRoute } from "./workspace-route.js";
+export {
+  loadWorkbenchStylesheet,
+  registerWorkspaceRoute,
+  WORKBENCH_CSS_API_PATH,
+  type DramaPreflightSummary,
+  type GamePreviewErrorMessage,
+  type GameProjectSummary,
+  type PreviewTokenPayload,
+  type VideoPreflightStatus,
+  type WorkbenchStylesheetAsset,
+  type WorkspaceFile,
+  type WorkspacePayload
+} from "./workspace-route.js";
 export { registerOhStoryHooks } from "./native-hooks.js";
-export { DRAMA_ADAPTER_CONFIG_ENV, DRAMA_ADAPTERS, dramaAdapterConfigPath, dramaAdapterStatuses, ensureDramaAdapterConfig } from "./drama-adapters.js";
+export {
+  DRAMA_ADAPTER_CONFIG_ENV,
+  DRAMA_ADAPTERS,
+  dramaAdapterConfigPath,
+  dramaAdapterStatuses,
+  ensureDramaAdapterConfig,
+  type DramaAdapterOptionalEnvStatus,
+  type DramaAdapterStatus
+} from "./drama-adapters.js";
+export type {
+  VideoArtifactSummary,
+  VideoCheckItemStatus,
+  VideoPreviewAsset,
+  VideoProjectSummary,
+  VideoQualityCheckItem,
+  VideoQualityCheckSummary,
+  VideoQualityReviewHint
+} from "./video-project.js";
+export type { VideoTimelineClip } from "./video-narrative.js";
 
 export const name = "dsh-miaowu";
 export const inject = ["skills", "subagents", "tools", "typert", "webServer"];
+
+interface SettingsPolicyService {
+  configure(presentation: { readonly auto?: boolean }, owner?: Context["fiber"]): () => void;
+}
 
 /** DSH owns models, providers, presets, permissions, roots, runs, and sessions. */
 export interface Config {
   readonly editorMaxBytes?: number;
   readonly trustedHosts?: string[];
+  readonly welcomeGuide?: boolean | { readonly get: () => boolean | undefined };
 }
 
 export const Config = z.object({
   editorMaxBytes: z.natural().min(65_536).max(8_388_608).default(2_097_152),
-  trustedHosts: z.array(String).default([])
-}) as z<Config>;
+  trustedHosts: z.array(String).default([]),
+  welcomeGuide: z.boolean().default(true).volatile()
+}) as unknown as z<Config>;
+
+export function readWelcomeGuideConfig(value: Config["welcomeGuide"]): boolean {
+  const resolved = typeof value === "object" && value !== null ? value.get() : value;
+  return resolved ?? true;
+}
 
 /** Mount only domain contributions into the current DSH process. */
 export async function apply(context: Context, config: Config = {}): Promise<void> {
   const trustedHosts = config.trustedHosts ?? [];
   for (const entry of trustedHosts) assertTrustedWorkspaceAuthority(entry);
+  void context.inject(["settings"], (child) => {
+    const settings = child.get("settings") as SettingsPolicyService | undefined;
+    if (settings !== undefined) child.effect(() => settings.configure({ auto: false }, context.fiber));
+  });
   context.skills.registerProvider(() => createOhStorySkillProvider());
   context.skills.registerProvider(() => createDramaSkillProvider());
   context.skills.registerProvider(() => createNovelToGameSkillProvider());
@@ -56,14 +101,27 @@ export async function apply(context: Context, config: Config = {}): Promise<void
   registerOhStoryComfyuiTool(context);
   registerOhStoryProductionTool(context);
   registerOhStoryTaskTool(context);
-  await registerOhStoryRoleTool(context);
   registerWorkspaceServices({ maxBytes: config.editorMaxBytes ?? 2_097_152 });
   runStartupPrecheck(context);
-  registerWorkspaceRoute(context, { maxBytes: config.editorMaxBytes ?? 2_097_152, trustedHosts });
-  // Register the bundled media adapters for this host up front so the first
-  // short-drama-produce run has a config to pass; the preflight route repeats
-  // this and reports the outcome, so a failure here only delays the message.
-  await ensureDramaAdapterConfig(defaultDramaSkillRoot(), { python: (await hostPython(DRAMA_PYTHON)).command });
+  registerWorkspaceRoute(context, {
+    maxBytes: config.editorMaxBytes ?? 2_097_152,
+    trustedHosts,
+    welcomeGuide: () => readWelcomeGuideConfig(config.welcomeGuide)
+  });
+  // Pre-warm the bundled Drama adapter config asynchronously so plugin activation
+  // never blocks on Python subprocess probes; cancellation stops writes on dispose.
+  context.effect(() => {
+    let disposed = false;
+    void hostPython(DRAMA_PYTHON)
+      .then((probe) => {
+        if (disposed || context.fiber.uid === null) return;
+        return ensureDramaAdapterConfig(defaultDramaSkillRoot(), { python: probe.command });
+      })
+      .catch(() => undefined);
+    return () => { disposed = true; };
+  }, "oh-story: drama adapter prewarm");
+  await registerOhStoryRoleTool(context);
+  if (context.fiber.uid === null) return;
 }
 
 export default { name, inject, Config, apply };

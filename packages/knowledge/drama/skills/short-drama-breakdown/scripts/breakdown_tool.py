@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure reference episodes and a project's own plan on one yardstick.
+"""Measure reference and own video episodes on one deterministic yardstick.
 
 Subcommands, each printing or writing measurements and never verdicts:
 
@@ -8,12 +8,9 @@ Subcommands, each printing or writing measurements and never verdicts:
                 frame per detected shot.
 ``transcript``  attach a timed transcript (SRT, WebVTT or JSON segments) to a
                 measured episode, so speech numbers come from real timings.
-``plan``        read a project's ``剧集/<EP>/分镜.md`` and ``剧本.md`` and record the
-                planned durations, shot count and spoken characters in the same
-                shape, so a plan can sit next to a reference in one table.
 ``profile``     aggregate measured episodes per series into one table: the
-                opening episodes apart from the rest, medians, the length regime
-                and whether an episode opens by replaying the previous ending.
+                opening episodes apart from the rest, medians and the length
+                regime.
 ``audio``       voiced intervals (silence detection) and loudness of an
                 episode's sound track, so dialogue rhythm can be looked at
                 before any transcript exists.
@@ -40,16 +37,15 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 import shutil
 import statistics
 import subprocess
 import sys
 import tempfile
-import unicodedata
-from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 MINIMUM_PYTHON = (3, 9)
 if sys.version_info < MINIMUM_PYTHON:
@@ -65,37 +61,111 @@ DEFAULT_SCENE_THRESHOLD = 0.28
 # tail, not a shot.
 EDGE_IGNORE_SECONDS = 0.3
 LONG_SHOT_SECONDS = 4.0
-# A one-off "名字：" opener longer than this, or opening with a pronoun, reads
-# as action with a colon in it rather than a speaker.
-NAME_MAX_CHARACTERS = 4
-PRONOUNS = ("他", "她", "它", "我", "你", "这", "那")
 # Cue ends this far past the picture are rounding, not a recognition error.
 OVERRUN_TOLERANCE_SECONDS = 0.5
-# Opening this many seconds of the next episode is compared with the closing
-# seconds of the previous one.
-REPRISE_WINDOW_SECONDS = 12.0
-REPRISE_MIN_SHARED_UNITS = 6
 # Episodes after the opening ones count as fixed length when the 10th and
 # 90th percentiles sit this close.
 FIXED_LENGTH_SPREAD_SECONDS = 3.0
-# Scripts written with spaces between words are timed and compared by the
-# word; every other pronounced character is one unit, as in the write stage.
-WORD_SCRIPTS = ("LATIN", "CYRILLIC", "GREEK")
-WORD_JOINERS = frozenset("'’-")
-# Strongest first: 第N集, then an EP/E marker that does not sit inside a word
-# (``Love2026_EP001``), then a 第N that is not a season or a part.
+# Strongest first: 第N集, then an EPISODE/EP/E marker that does not sit inside
+# a word (``Love2026_EP001``, ``Season2_Episode03``), then a 第N that is not a
+# season or a part.
+# BEGIN SHARED: cn_num
+CHINESE_DIGITS = {
+    "零": 0,
+    "〇": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+CHINESE_UNITS = {"十": 10, "百": 100, "千": 1000}
+
+
+def chinese_to_int(text: str) -> int | None:
+    """Convert 一 / 十五 / 两百零三 / 两零八 / 一千零十五 to an int, or None if malformed."""
+    if not text:
+        return None
+    if text.isascii() and text.isdigit():
+        return int(text)
+    if all(character in CHINESE_DIGITS for character in text):
+        if "两" in text[1:]:
+            return None
+        value = 0
+        for character in text:
+            value = value * 10 + CHINESE_DIGITS[character]
+        return value
+    if not all(
+        character in CHINESE_DIGITS or character in CHINESE_UNITS
+        for character in text
+    ):
+        return None
+
+    total = 0
+    previous_weight: int | None = None
+    pending_digit: int | None = None
+    saw_zero = False
+
+    for index, character in enumerate(text):
+        if character in CHINESE_DIGITS:
+            digit = CHINESE_DIGITS[character]
+            if digit == 0:
+                if previous_weight is None or pending_digit is not None or saw_zero:
+                    return None
+                saw_zero = True
+            else:
+                if pending_digit is not None:
+                    return None
+                pending_digit = digit
+            continue
+
+        weight = CHINESE_UNITS[character]
+        if pending_digit is None:
+            if character == "十" and (
+                (index == 0 and not saw_zero)
+                or (saw_zero and previous_weight is not None and previous_weight >= 1000)
+            ):
+                digit = 1
+            else:
+                return None
+        else:
+            digit = pending_digit
+            pending_digit = None
+
+        if previous_weight is not None:
+            if weight >= previous_weight:
+                return None
+            if (previous_weight > weight * 10) != saw_zero:
+                return None
+        saw_zero = False
+        previous_weight = weight
+        total += digit * weight
+
+    if pending_digit is None:
+        return None if saw_zero else total
+    assert previous_weight is not None
+    if (previous_weight > 10) != saw_zero:
+        return None
+    return total + pending_digit
+# END SHARED: cn_num
+_EPISODE_COUNT = r"(\d{1,4}|[零〇一二两三四五六七八九十百千]{1,6})"
 EPISODE_MARKERS = (
-    re.compile(r"第\s*0*(\d{1,4})\s*[集话話]"),
-    re.compile(r"(?<![A-Za-z])(?:EP|E)\s*0*(\d{1,4})(?!\d)", re.IGNORECASE),
+    re.compile(r"第\s*" + _EPISODE_COUNT + r"\s*[集话話]"),
+    re.compile(
+        r"(?<![A-Za-z])(?:(?:EPISODE|EP)[\s._-]*|E\s*)0*(\d{1,4})(?!\d)",
+        re.IGNORECASE,
+    ),
     re.compile(r"第\s*0*(\d{1,4})(?![\d季部])"),
 )
-EPISODE_BARE = re.compile(r"(?<!\d)0*(\d{1,4})(?!\d)")
-SHOT_DURATION = re.compile(r"^- 时长：\s*([\d.]+)\s*(?:s|秒)", re.MULTILINE)
-SHOT_HEADING = re.compile(r"^## SHOT-[^\s]+", re.MULTILINE)
-ON_SCREEN_TEXT_TAG = "[画面文字]"
-# A performance note inside a line, ``走。（压低声音）``, is not spoken.
-DIRECTION = re.compile(r"（[^（）]*）|\([^()]*\)")
-CUE_LINE = re.compile(r"^(?:\[(VO|OS)\]\s*)?([^\s：:（(\[]{1,40})(?:（[^）]*）|\([^)]*\))?[：:]\s*(.+)$")
+# Last resort only, and reported as a guess: a bare number that is not a
+# resolution (1080P, 4K). The last one wins, since a year or title number
+# usually comes first (重生之我在1998 03).
+EPISODE_BARE = re.compile(r"(?<!\d)0*(\d{1,4})(?![\dpPkK])")
 SRT_TIME = re.compile(
     r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})"
 )
@@ -112,7 +182,7 @@ SHOT_CLIP_SHORT_SIDE = 720
 LAST_FRAME_LEAD_FRAMES = 1.5
 SUBTITLE_SUFFIX = ".subtitles.json"
 # The bottom-centre strip where burned-in subtitles sit: left, top, right, bottom.
-DEFAULT_SUBTITLE_BAND = (0.15, 0.86, 0.85, 0.96)
+DEFAULT_SUBTITLE_BAND = (0.08, 0.78, 0.92, 0.99)
 DEFAULT_SUBTITLE_FPS = 10.0
 # Subtitle glyphs are near-white; outlines and most backgrounds are darker.
 DEFAULT_SUBTITLE_BRIGHT = 225
@@ -120,11 +190,12 @@ SUBTITLE_SAMPLE_WIDTH = 720
 # Glyph outlines: a pixel this dark exactly this many pixels left or right of a bright one.
 SUBTITLE_DARK = 80
 SUBTITLE_OUTLINE_REACH = 2
-# A frame shows text when this share of the band is bright.
-SUBTITLE_MIN_SHARE = 0.002
+# A frame shows text when this share of the band is bright; single-character cues ("是", "嗯") are small.
+SUBTITLE_MIN_SHARE = 0.0007
 # The text changed when this share of its bright pixels moved between frames.
 SUBTITLE_CHANGE_SHARE = 0.5
 SUBTITLE_MIN_SECONDS = 0.2
+SUBTITLE_SHEET_PAGE_SIZE = 40
 # --color: a pixel is the glyph colour when no channel is further off than this.
 DEFAULT_COLOR_TOLERANCE = 60
 # Calibration sheet: frames scanned per second, frames shown, picture width,
@@ -140,10 +211,36 @@ SUBTITLE_ROW_MIN_SHARE = 0.01
 # Measured shots: frame-difference candidates at this lower threshold are
 # listed inside each shot for the per-shot pass to confirm.
 DEFAULT_INNER_THRESHOLD = 0.1
+TAIL_CANDIDATE_THRESHOLD = 0.05
 # A candidate this close to a shot's edge is the measured cut itself.
 INNER_EDGE_SECONDS = 0.1
 # Candidates closer than this belong to one flicker run.
 CANDIDATE_RUN_SECONDS = 0.3
+
+_GLYPH_5X7: Dict[str, Tuple[str, ...]] = {
+    "0": ("01110", "10001", "10011", "10101", "11001", "10001", "01110"),
+    "1": ("00100", "01100", "00100", "00100", "00100", "00100", "01110"),
+    "2": ("01110", "10001", "00001", "00110", "01000", "10000", "11111"),
+    "3": ("11110", "00001", "00001", "01110", "00001", "00001", "11110"),
+    "4": ("00010", "00110", "01010", "10010", "11111", "00010", "00010"),
+    "5": ("11111", "10000", "11110", "00001", "00001", "10001", "01110"),
+    "6": ("00110", "01000", "10000", "11110", "10001", "10001", "01110"),
+    "7": ("11111", "00001", "00010", "00100", "01000", "01000", "01000"),
+    "8": ("01110", "10001", "10001", "01110", "10001", "10001", "01110"),
+    "9": ("01110", "10001", "10001", "01111", "00001", "00010", "01100"),
+    "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+    "E": ("11111", "10000", "10000", "11110", "10000", "10000", "11111"),
+    "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+    "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+    "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+    "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+    "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+    "s": ("00000", "00000", "01111", "10000", "01110", "00001", "11110"),
+    ":": ("00000", "00100", "00100", "00000", "00100", "00100", "00000"),
+    ".": ("00000", "00000", "00000", "00000", "00000", "00110", "00110"),
+    "-": ("00000", "00000", "00000", "11111", "00000", "00000", "00000"),
+    " ": ("00000", "00000", "00000", "00000", "00000", "00000", "00000"),
+}
 
 
 class BreakdownError(Exception):
@@ -155,12 +252,90 @@ class BreakdownError(Exception):
 
 def _require(name: str) -> str:
     found = shutil.which(name)
+    if found is None and os.environ.get("PATH", ""):
+        for folder in (
+            Path.home() / ".local" / "bin",
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+        ):
+            candidate = shutil.which(name, path=str(folder))
+            if candidate is not None:
+                return candidate
     if found is None:
         raise BreakdownError(
-            f"PATH 上没有 {name}。测量真实视频需要 ffmpeg 与 ffprobe；没有它就没有可报告的数字，"
-            "先安装，不用别的手段近似。"
+            f"PATH 上没有 {name}。请先安装 ffmpeg 与 ffprobe 后再测量真实视频。"
         )
     return found
+
+
+def _format_stamp_clock(seconds: float) -> str:
+    total = max(0.0, float(seconds))
+    minutes = int(total // 60)
+    rem = total - minutes * 60
+    if rem >= 59.95:
+        minutes += 1
+        rem = 0.0
+    return f"{minutes:02d}:{rem:04.1f}"
+
+
+def _draw_bitmap_text(
+    buf: bytearray,
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+    text: str,
+    scale: int = 2,
+    color: bytes = b"\xff\xd4\x00",
+) -> None:
+    stride = width * 3
+    cursor_x = x
+    for char in text:
+        glyph = _GLYPH_5X7.get(char, _GLYPH_5X7[" "])
+        for gy, row_bits in enumerate(glyph):
+            for gx, bit in enumerate(row_bits):
+                if bit != "1":
+                    continue
+                for dy in range(scale):
+                    py = y + gy * scale + dy
+                    if not 0 <= py < height:
+                        continue
+                    row_offset = py * stride
+                    for dx in range(scale):
+                        px = cursor_x + gx * scale + dx
+                        if 0 <= px < width:
+                            at = row_offset + px * 3
+                            buf[at : at + 3] = color
+        cursor_x += 6 * scale
+
+
+def _write_ppm_jpeg(ffmpeg: str, width: int, height: int, rgb: bytes, out: Path) -> bool:
+    header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    if out.exists():
+        out.unlink()
+    result = subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "ppm",
+            "-i",
+            "-",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "3",
+            "-y",
+            str(out),
+        ],
+        input=header + rgb,
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode == 0 and out.is_file()
 
 
 def probe(video: Path) -> Dict[str, Any]:
@@ -213,27 +388,125 @@ def shot_lengths(duration: float, cuts: Iterable[float]) -> List[float]:
     return [round(bounds[index + 1] - bounds[index], 3) for index in range(len(bounds) - 1)]
 
 
-def contact_sheet(video: Path, lengths: Sequence[float], out: Path, columns: int = 8) -> None:
-    ffmpeg = _require("ffmpeg")
-    with tempfile.TemporaryDirectory() as tmp:
-        start = 0.0
-        for index, length in enumerate(lengths):
-            middle = start + length / 2
-            start += length
-            subprocess.run(
-                [ffmpeg, "-v", "error", "-ss", f"{middle:.3f}", "-i", str(video), "-map", "0:v:0",
-                 "-frames:v", "1", "-vf", "scale=320:-2", "-y", f"{tmp}/{index:04d}.jpg"],
-                check=False,
-            )
-        frames = sorted(Path(tmp).glob("*.jpg"))
-        if not frames:
-            return
-        rows = (len(frames) + columns - 1) // columns
-        subprocess.run(
-            [ffmpeg, "-v", "error", "-framerate", "1", "-i", f"{tmp}/%04d.jpg",
-             "-vf", f"tile={columns}x{rows}:padding=2", "-frames:v", "1", "-y", str(out)],
-            check=False,
+def _detect_tail_candidates(
+    video: Path, start: float, duration: float, threshold: float = TAIL_CANDIDATE_THRESHOLD
+) -> List[float]:
+    if duration - start <= 1.5:
+        return []
+    result = subprocess.run(
+        [
+            _require("ffmpeg"),
+            "-hide_banner",
+            "-nostats",
+            "-ss",
+            f"{start:.3f}",
+            "-i",
+            str(video),
+            "-map",
+            "0:v:0",
+            "-vf",
+            f"scale=256:-2,select='gt(scene,{threshold})',showinfo",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return []
+    raw = [round(start + float(value), 3) for value in re.findall(r"pts_time:([\d.]+)", result.stderr)]
+    return [
+        run["at"]
+        for run in candidate_runs(
+            [cut for cut in raw if start + INNER_EDGE_SECONDS < cut < duration - INNER_EDGE_SECONDS]
         )
+    ]
+
+
+def contact_sheet(video: Path, lengths: Sequence[float], out: Path, columns: int = 8) -> None:
+    if not lengths:
+        return
+    ffmpeg = _require("ffmpeg")
+    info = probe(video)
+    src_w = int(info.get("width") or 320)
+    src_h = int(info.get("height") or 180)
+    tile_w = 320
+    tile_h = max(36, (int(round(tile_w * src_h / max(1, src_w))) // 2) * 2)
+    frame_bytes = tile_w * tile_h * 3
+    total = sum(lengths)
+    digits = max(2, len(str(len(lengths))))
+    moments: List[Tuple[float, str]] = []
+    if lengths[0] >= 2.0:
+        open_at = min(0.2, lengths[0] / 4)
+        moments.append((open_at, f"OPEN {open_at:.1f}s"))
+    start = 0.0
+    for index, length in enumerate(lengths, 1):
+        middle = start + length / 2
+        moments.append((middle, f"S{index:0{digits}d} {start:.1f}-{start + length:.1f}s"))
+        start += length
+    if lengths[-1] >= 2.0:
+        tail_at = max(0.0, total - 0.3)
+        moments.append((tail_at, f"END {tail_at:.1f}s"))
+
+    tiles: List[bytes] = []
+    for moment, label in moments:
+        raw = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-ss",
+                f"{moment:.3f}",
+                "-i",
+                str(video),
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={tile_w}:{tile_h}",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ],
+            capture_output=True,
+            check=False,
+        ).stdout
+        if len(raw) != frame_bytes:
+            continue
+        tile = bytearray(raw)
+        bar_h = min(tile_h, 18)
+        bar_w = min(tile_w, 8 + len(label) * 12)
+        for py in range(bar_h):
+            row_start = py * tile_w * 3
+            for px in range(bar_w):
+                at = row_start + px * 3
+                tile[at] //= 3
+                tile[at + 1] //= 3
+                tile[at + 2] //= 3
+        _draw_bitmap_text(tile, tile_w, tile_h, 4, 2, label, scale=2)
+        tiles.append(bytes(tile))
+    if not tiles:
+        return
+    cols = min(columns, len(tiles))
+    rows = (len(tiles) + cols - 1) // cols
+    pad = 2
+    grid_w = cols * tile_w + (cols - 1) * pad
+    grid_h = rows * tile_h + (rows - 1) * pad
+    canvas = bytearray(grid_w * grid_h * 3)
+    for idx, tile_bytes in enumerate(tiles):
+        r, c = divmod(idx, cols)
+        ox = c * (tile_w + pad)
+        oy = r * (tile_h + pad)
+        for py in range(tile_h):
+            dst = ((oy + py) * grid_w + ox) * 3
+            src = py * tile_w * 3
+            canvas[dst : dst + tile_w * 3] = tile_bytes[src : src + tile_w * 3]
+    _write_ppm_jpeg(ffmpeg, grid_w, grid_h, bytes(canvas), out)
 
 
 def file_sha256(path: Path) -> str:
@@ -248,15 +521,19 @@ def measure_video(video: Path, out_dir: Path, threshold: float, sheet: bool) -> 
     info = probe(video)
     cuts = detect_cuts(video, threshold)
     lengths = shot_lengths(info["duration"], cuts)
+    inner_cuts = [cut for cut in cuts if EDGE_IGNORE_SECONDS < cut < info["duration"] - EDGE_IGNORE_SECONDS]
+    last_start = inner_cuts[-1] if inner_cuts else 0.0
+    tail_candidates = _detect_tail_candidates(video, last_start, info["duration"])
     record = {
         "source": video.name,
-        "episode": episode_number(video.stem),
+        **_episode_fields(video.stem),
         "kind": "footage",
         **info,
         "source_sha256": file_sha256(video),
         "scene_threshold": threshold,
-        "cuts": [cut for cut in cuts if EDGE_IGNORE_SECONDS < cut < info["duration"] - EDGE_IGNORE_SECONDS],
+        "cuts": inner_cuts,
         "shot_seconds": lengths,
+        "tail_candidate_cuts": tail_candidates,
         "segments": None,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -357,7 +634,7 @@ def measure_audio(video: Path, out_dir: Path, noise_db: float, min_silence: floa
     duration = info["duration"]
     record: Dict[str, Any] = {
         "source": video.name,
-        "episode": episode_number(video.stem),
+        **_episode_fields(video.stem),
         "duration": duration,
         "source_sha256": file_sha256(video),
         "evidence": "measured",
@@ -648,22 +925,110 @@ def overlap_seconds(spans: Iterable[Sequence[float]], others: Iterable[Sequence[
                for start, end in spans for other_start, other_end in others)
 
 
+def _write_subtitle_sheets(
+    ffmpeg: str,
+    video_stem: str,
+    out_dir: Path,
+    events: Sequence[Dict[str, Any]],
+    aspect_w: float,
+    aspect_h: float,
+) -> List[str]:
+    sheet_re = re.compile(rf"{re.escape(video_stem)}\.subtitles\.sheet(?:-\d{{2,}})?\.jpg")
+    _clear(out_dir, sheet_re)
+    cropped = [event for event in events if event.get("crop")]
+    if not cropped:
+        return []
+    crop_w = 640
+    raw_h = int(round(crop_w * aspect_h / max(0.01, aspect_w)))
+    row_h = max(42, (min(120, raw_h) // 2) * 2)
+    gutter_w = 200
+    total_w = gutter_w + crop_w
+    frame_bytes = crop_w * row_h * 3
+    pages = [
+        cropped[idx : idx + SUBTITLE_SHEET_PAGE_SIZE]
+        for idx in range(0, len(cropped), SUBTITLE_SHEET_PAGE_SIZE)
+    ]
+    written: List[str] = []
+    for page_index, page in enumerate(pages, 1):
+        rows_rgb: List[Tuple[Dict[str, Any], bytes]] = []
+        for event in page:
+            crop_file = out_dir / str(event["crop"])
+            if not crop_file.is_file():
+                continue
+            raw = subprocess.run(
+                [
+                    ffmpeg,
+                    "-v",
+                    "error",
+                    "-i",
+                    str(crop_file),
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    f"scale={crop_w}:{row_h}",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-",
+                ],
+                capture_output=True,
+                check=False,
+            ).stdout
+            if len(raw) == frame_bytes:
+                rows_rgb.append((event, raw))
+        if not rows_rgb:
+            continue
+        sep = 2
+        sheet_h = len(rows_rgb) * row_h + (len(rows_rgb) - 1) * sep
+        canvas = bytearray(total_w * sheet_h * 3)
+        for idx in range(0, len(canvas), 3):
+            canvas[idx : idx + 3] = b"\x38\x3c\x48"
+        for row_idx, (event, pic_bytes) in enumerate(rows_rgb):
+            oy = row_idx * (row_h + sep)
+            for py in range(row_h):
+                line_start = (oy + py) * total_w * 3
+                for px in range(gutter_w):
+                    at = line_start + px * 3
+                    canvas[at : at + 3] = b"\x18\x1a\x20"
+                dst = line_start + gutter_w * 3
+                src = py * crop_w * 3
+                canvas[dst : dst + crop_w * 3] = pic_bytes[src : src + crop_w * 3]
+            span_label = f"{_format_stamp_clock(event['start'])}-{_format_stamp_clock(event['end'])}"
+            _draw_bitmap_text(canvas, total_w, sheet_h, 8, oy + 5, str(event["id"]), scale=2, color=b"\xff\xd4\x00")
+            _draw_bitmap_text(canvas, total_w, sheet_h, 8, oy + 23, span_label, scale=2, color=b"\xe6\xe8\xec")
+        name = (
+            f"{video_stem}.subtitles.sheet.jpg"
+            if len(pages) == 1
+            else f"{video_stem}.subtitles.sheet-{page_index:02d}.jpg"
+        )
+        if _write_ppm_jpeg(ffmpeg, total_w, sheet_h, bytes(canvas), out_dir / name):
+            written.append(name)
+    return written
+
+
 def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, float],
                    fps: float = DEFAULT_SUBTITLE_FPS, bright: int = DEFAULT_SUBTITLE_BRIGHT,
                    crops: bool = True, color: Optional[Tuple[int, int, int]] = None,
-                   tolerance: int = DEFAULT_COLOR_TOLERANCE, audio: Optional[Path] = None) -> Path:
+                   tolerance: int = DEFAULT_COLOR_TOLERANCE, audio: Optional[Path] = None,
+                   min_share: float = SUBTITLE_MIN_SHARE,
+                   change_share: float = SUBTITLE_CHANGE_SHARE) -> Path:
     left, top, right, bottom = band
     if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
         raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，且左<右、上<下")
     if fps <= 0:
         raise BreakdownError("--fps 要大于 0")
+    if not 0 < min_share <= 1:
+        raise BreakdownError("--min-share 要在 (0, 1] 之间")
+    if not 0 < change_share <= 1:
+        raise BreakdownError("--change-share 要在 (0, 1] 之间")
     info = probe(video)
     crop = (f"crop=trunc(iw*{right - left:.4f}/2)*2:trunc(ih*{bottom - top:.4f}/2)*2:"
             f"trunc(iw*{left:.4f}):trunc(ih*{top:.4f})")
     size = len(_band_frames(video, crop, None))
     data = _band_frames(video, crop, fps, color, tolerance)
     masks = glyph_masks(data, size, bright, SUBTITLE_DARK, SUBTITLE_OUTLINE_REACH, hue=color is not None)
-    events = subtitle_events(masks, size, fps, info["duration"], SUBTITLE_MIN_SHARE, SUBTITLE_CHANGE_SHARE,
+    events = subtitle_events(masks, size, fps, info["duration"], min_share, change_share,
                              SUBTITLE_MIN_SECONDS)
     shown = round(sum(event["end"] - event["start"] for event in events), 2)
     voiced_shown: Optional[float] = None
@@ -675,6 +1040,7 @@ def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, 
             spans = [(event["start"], event["end"]) for event in events]
             voiced_shown = round(overlap_seconds(voiced, spans) / voiced_total, 3)
     out_dir.mkdir(parents=True, exist_ok=True)
+    sheets: List[str] = []
     if crops:
         ffmpeg = _require("ffmpeg")
         folder = out_dir / f"{video.stem}.subtitles"
@@ -684,22 +1050,27 @@ def scan_subtitles(video: Path, out_dir: Path, band: Tuple[float, float, float, 
             name = f"{event['id']}.png"
             kept = _extract_frame(ffmpeg, video, (event["start"] + event["end"]) / 2, crop, folder / name)
             event["crop"] = f"{folder.name}/{name}" if kept else None
+        pic_w = float(info.get("width") or 1920) * (right - left)
+        pic_h = float(info.get("height") or 1080) * (bottom - top)
+        sheets = _write_subtitle_sheets(ffmpeg, video.stem, out_dir, events, pic_w, pic_h)
     record = {
         "source": video.name,
-        "episode": episode_number(video.stem),
+        **_episode_fields(video.stem),
         "duration": info["duration"],
         "source_sha256": file_sha256(video),
         "evidence": "measured",
         "method": {"band": list(band), "fps": fps, "bright": None if color else bright,
                    "color": "{:02X}{:02X}{:02X}".format(*color) if color else None,
                    "color_tolerance": tolerance if color else None,
-                   "dark": SUBTITLE_DARK, "min_share": SUBTITLE_MIN_SHARE,
-                   "change_share": SUBTITLE_CHANGE_SHARE, "min_seconds": SUBTITLE_MIN_SECONDS},
-        "blind_spot": ("只测字幕区里带深色描边的亮字（或指定颜色的字）何时出现、何时换；不认字，文字要读 crop。"
-                       "字幕区里的白衣、亮背景、系统面板会多出事件；同一句字幕跨镜头不断开；字幕时间不等于开口时间"),
+                   "dark": SUBTITLE_DARK, "min_share": min_share,
+                   "change_share": change_share, "min_seconds": SUBTITLE_MIN_SECONDS},
+        "blind_spot": ("只测字幕区里带深色描边的亮字（或指定颜色的字）何时出现、何时换；不认字，文字读 sheets 拼版或 crop。"
+                       "字幕区里的白衣、亮背景、系统面板会多出事件；跨切镜背景明暗突变可能把同一句拆成相邻两条，"
+                       "连说两句无空隙或同屏合排也可能并成一条；极小单字仍可能漏检；字幕时间不等于开口时间"),
         "shown_seconds": shown,
         "shown_share": round(shown / info["duration"], 3) if info["duration"] else None,
         "voiced_shown_share": voiced_shown,
+        "sheets": sheets,
         "events": events,
     }
     target = out_dir / f"{video.stem}{SUBTITLE_SUFFIX}"
@@ -788,6 +1159,64 @@ def ruler_filter() -> str:
     return ",".join(boxes)
 
 
+def suggest_subtitle_band(
+    rows: Sequence[int],
+    height: int,
+    width: int,
+    profile: Sequence[Dict[str, float]],
+) -> Optional[List[float]]:
+    """Suggest [left, top, right, bottom] around the active lower-half subtitle rows."""
+
+    if height <= 0 or width <= 0 or not profile:
+        return None
+    lower = [band for band in profile if band["top"] >= 0.5 and band["changed"] > 0]
+    if not lower:
+        return None
+    peak = max(lower, key=lambda item: (item["changed"], item["shown"]))
+    peak_mid = (peak["top"] + peak["bottom"]) / 2
+    active = [
+        band
+        for band in lower
+        if abs((band["top"] + band["bottom"]) / 2 - peak_mid) <= 0.12
+        and band["changed"] >= max(0.01, peak["changed"] * 0.15)
+    ] or [peak]
+    raw_top = min(band["top"] for band in active)
+    raw_bottom = max(band["bottom"] for band in active)
+    top = round(max(0.5, raw_top - 0.03), 3)
+    bottom = round(min(1.0, raw_bottom + 0.03), 3)
+
+    r_start = max(0, int(math.floor(raw_top * height)))
+    r_end = min(height, int(math.ceil(raw_bottom * height)))
+    least = max(1, int(width * SUBTITLE_ROW_MIN_SHARE))
+    frames = len(rows) // height
+    x_lefts: List[int] = []
+    x_rights: List[int] = []
+    for frame in range(frames):
+        base = frame * height
+        frame_mask = 0
+        for row_idx in range(r_start, r_end):
+            mask = rows[base + row_idx]
+            if _bits(mask) >= least:
+                frame_mask |= mask
+        if frame_mask > 0:
+            x_lefts.append(max(0, width - frame_mask.bit_length()))
+            trailing = (frame_mask & -frame_mask).bit_length() - 1
+            x_rights.append(min(width - 1, width - 1 - trailing))
+    if x_lefts:
+        x_lefts.sort()
+        x_rights.sort()
+        trim = min(len(x_lefts) - 1, max(2, len(x_lefts) // 20)) if len(x_lefts) >= 6 else 0
+        x_min = x_lefts[trim]
+        x_max = x_rights[len(x_rights) - 1 - trim]
+        left = round(max(0.0, min(DEFAULT_SUBTITLE_BAND[0], x_min / width - 0.03)), 3)
+        right = round(min(1.0, max(DEFAULT_SUBTITLE_BAND[2], (x_max + 1) / width + 0.03)), 3)
+    else:
+        left, right = DEFAULT_SUBTITLE_BAND[0], DEFAULT_SUBTITLE_BAND[2]
+    if left >= right or top >= bottom:
+        return None
+    return [left, top, right, bottom]
+
+
 def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE_SHEET_FRAMES,
                    bright: int = DEFAULT_SUBTITLE_BRIGHT) -> Path:
     if frames < 1:
@@ -797,6 +1226,7 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
     per_video = max(1, math.ceil(frames / len(videos)))
     picked: List[Tuple[Path, float]] = []
     sources: List[Dict[str, Any]] = []
+    suggestions: List[List[float]] = []
     portrait = False
     for video in videos:
         info = probe(video)
@@ -807,11 +1237,14 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
         data = _band_frames(video, whole, SUBTITLE_SHEET_FPS)
         rows = glyph_masks(data, SUBTITLE_SAMPLE_WIDTH, bright, SUBTITLE_DARK, SUBTITLE_OUTLINE_REACH)
         profile, totals = row_profile(rows, height, SUBTITLE_SAMPLE_WIDTH)
+        suggested = suggest_subtitle_band(rows, height, SUBTITLE_SAMPLE_WIDTH, profile)
+        if suggested is not None:
+            suggestions.append(suggested)
         moments = [index / SUBTITLE_SHEET_FPS
                    for index in pick_frames(totals, SUBTITLE_SHEET_FPS, per_video, SUBTITLE_SHEET_SPACING_SECONDS)]
         picked.extend((video, moment) for moment in moments)
         sources.append({"source": video.name, "source_sha256": file_sha256(video), "frames_at": moments,
-                        "rows": profile})
+                        "suggested_band": suggested, "rows": profile})
     picked = picked[:frames]
     grid = f"scale={SUBTITLE_SHEET_WIDTH}:-2," + ruler_filter()
     sheet = out_dir / "subtitle-sheet.jpg"
@@ -829,14 +1262,24 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
                  "-vf", f"tile={columns}x{math.ceil(kept / columns)}:padding=8:color=white", "-y", str(sheet)],
                 capture_output=True, check=False,
             )
+    merged_band: Optional[List[float]] = None
+    if suggestions:
+        merged_band = [
+            round(min(item[0] for item in suggestions), 3),
+            round(min(item[1] for item in suggestions), 3),
+            round(max(item[2] for item in suggestions), 3),
+            round(max(item[3] for item in suggestions), 3),
+        ]
     record = {
         "evidence": "measured",
         "sheet": sheet.name if sheet.is_file() else None,
+        "suggested_band": merged_band,
         "grid": "四边红色刻度：短的每 0.05，长的每 0.1；淡红横线每 0.1 画面高。最上沿、最左沿是 0",
         "method": {"fps": SUBTITLE_SHEET_FPS, "bright": bright, "dark": SUBTITLE_DARK,
                    "row_min_share": SUBTITLE_ROW_MIN_SHARE, "change_share": SUBTITLE_CHANGE_SHARE},
         "blind_spot": ("只认带深色描边的亮字；黄字、彩字、无描边字可能整段不出现，要看图。"
-                       "shown 高、changed 近 0 的多是水印或台标；名条、系统面板也会出现在这里"),
+                       "shown 高、changed 近 0 的多是水印或台标；名条、系统面板也会出现在这里；"
+                       "suggested_band 按下半屏描边亮字位置给出候选框，跑 subtitles 前要对照 subtitle-sheet.jpg 确认"),
         "videos": sources,
     }
     target = out_dir / "subtitle-rows.json"
@@ -847,12 +1290,34 @@ def subtitle_sheet(videos: Sequence[Path], out_dir: Path, frames: int = SUBTITLE
 # ----------------------------------------------------------- transcripts
 
 
-def episode_number(stem: str) -> Optional[int]:
-    for marker in (*EPISODE_MARKERS, EPISODE_BARE):
+def _count(text: str) -> Optional[int]:
+    """An episode count in Arabic or Chinese numerals (三, 十二, 一百零五, 一〇五)."""
+
+    return chinese_to_int(text) or None
+
+
+def _episode_with_source(stem: str) -> tuple[Optional[int], bool]:
+    """The episode number and whether it was only guessed from a bare number."""
+
+    for marker in EPISODE_MARKERS:
         found = marker.search(stem)
         if found:
-            return int(found.group(1))
-    return None
+            number = _count(found.group(1))
+            if number is not None:
+                return number, False
+    bare = EPISODE_BARE.findall(stem)
+    if bare:
+        return int(bare[-1]), True
+    return None, False
+
+
+def episode_number(stem: str) -> Optional[int]:
+    return _episode_with_source(stem)[0]
+
+
+def _episode_fields(stem: str) -> Dict[str, Any]:
+    number, guessed = _episode_with_source(stem)
+    return {"episode": number, **({"episode_guessed": True} if guessed else {})}
 
 
 def _seconds(hours: Optional[str], minutes: str, seconds: str, fraction: str) -> float:
@@ -860,26 +1325,42 @@ def _seconds(hours: Optional[str], minutes: str, seconds: str, fraction: str) ->
 
 
 def parse_transcript(text: str, suffix: str) -> List[Dict[str, Any]]:
-    """Timed segments ``{"s", "e", "t"}`` from SRT, WebVTT or JSON."""
+    """Timed segments ``{"s", "e", "t"}`` from SRT, WebVTT, JSON segments or annotated ``*.subtitles.json``."""
 
+    text = _normalize_text(text)
     suffix = suffix.lower()
     if suffix == ".json":
-        data = json.loads(text)
-        items = data.get("segments", data) if isinstance(data, dict) else data
-        segments = []
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as error:
+            raise BreakdownError(f"JSON 转写无法解析：{error}") from error
+        from_subtitles = isinstance(data, dict) and "events" in data and "segments" not in data
+        items = (data.get("events") if from_subtitles else data.get("segments", data)) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise BreakdownError("JSON 转写须为列表，或包含 segments / events 列表的对象")
+        raw_segments: List[Dict[str, Any]] = []
+        any_text_field = False
         for item in items:
+            if not isinstance(item, dict):
+                raise BreakdownError("JSON 转写的每段都须为对象")
             start = item.get("s", item.get("start"))
             end = item.get("e", item.get("end"))
+            if "t" in item or "text" in item:
+                any_text_field = True
             words = item.get("t", item.get("text", ""))
             if start is None or end is None:
                 raise BreakdownError("JSON 转写的每段都要有 start/end（或 s/e）秒数")
-            segments.append({"s": float(start), "e": float(end), "t": str(words).strip()})
-        segments = [segment for segment in segments if segment["t"]]
-        _check_intervals(segments)
-        return segments
+            raw_segments.append({"s": float(start), "e": float(end), "t": str(words).strip()})
+        if from_subtitles and items and not any_text_field:
+            raise BreakdownError(
+                "这份 *.subtitles.json 只有时间轴和裁图，还没有填写 text 台词文本；"
+                "先对照字幕拼版填入每条事件的 text（跨镜碎段合并或非台词留空），再挂接"
+            )
+        segments = [segment for segment in raw_segments if segment["t"]]
+        return _filter_valid_intervals(segments)
     pattern = SRT_TIME if suffix == ".srt" else VTT_TIME
     segments = []
-    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n")):
+    for block in re.split(r"\n\s*\n", text):
         lines = [line.strip() for line in block.strip().split("\n") if line.strip()]
         for index, line in enumerate(lines):
             found = pattern.search(line)
@@ -894,20 +1375,91 @@ def parse_transcript(text: str, suffix: str) -> List[Dict[str, Any]]:
             break
     if not segments:
         raise BreakdownError("没有读出任何带时间的字幕段；支持 .srt、.vtt 与 JSON segments")
-    _check_intervals(segments)
-    return segments
+    return _filter_valid_intervals(segments)
 
 
-def _check_intervals(segments: List[Dict[str, Any]]) -> None:
+def _filter_valid_intervals(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    if not segments:
+        return []
+    valid: List[Dict[str, Any]] = []
     for segment in segments:
         start, end = segment["s"], segment["e"]
-        if not (math.isfinite(start) and math.isfinite(end) and 0 <= start < end):
-            raise BreakdownError(f"转写里有一段时间不成立（{start}–{end} 秒）：开始要不小于 0 且早于结束；先修正这段再挂接")
+        if not (math.isfinite(start) and math.isfinite(end)):
+            raise BreakdownError(
+                f"转写里有一段时间不成立（{start}–{end} 秒）：开始与结束须为有限秒数"
+            )
+        if start < 0 or start >= end:
+            print(
+                f"注意：转写里有一段时间不成立（{start}–{end} 秒），已跳过该字幕行",
+                file=sys.stderr,
+            )
+            continue
+        valid.append(segment)
+    if not valid:
+        raise BreakdownError("转写里没有有效时间段（开始要不小于 0 且早于结束）；先修正字幕再挂接")
+    return valid
 
 
-def attach_transcript(measure: Path, transcript: Path) -> None:
-    record = json.loads(measure.read_text(encoding="utf-8"))
-    segments = parse_transcript(transcript.read_text(encoding="utf-8"), transcript.suffix)
+_CUE_MAP_LINE_RE = re.compile(
+    r"^T0*(\d+)(?:\s*[-–~]\s*T0*(\d+))?(?:[ \t\u3000]+|[ \t\u3000]*[：:][ \t\u3000]*)(.*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_subtitle_cue_map(cue_text: str, subtitles_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Build timed segments from ``T001 台词`` / ``T005-T010 合并台词`` lines against ``*.subtitles.json``."""
+
+    events = subtitles_data.get("events") if isinstance(subtitles_data, dict) else None
+    if not isinstance(events, list):
+        raise BreakdownError("--subtitles 需要传入 subtitles 子命令生成的 *.subtitles.json")
+    by_number: Dict[int, Dict[str, Any]] = {}
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        found_id = re.fullmatch(r"T0*(\d+)", str(item.get("id") or "").strip(), re.IGNORECASE)
+        if found_id and item.get("start") is not None and item.get("end") is not None:
+            by_number[int(found_id.group(1))] = item
+
+    segments: List[Dict[str, Any]] = []
+    for line_no, raw_line in enumerate(_normalize_text(cue_text).split("\n"), 1):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        bare_id = re.fullmatch(r"T0*(\d+)(?:\s*[-–~]\s*T0*(\d+))?", stripped, re.IGNORECASE)
+        if bare_id is not None:
+            continue
+        matched = _CUE_MAP_LINE_RE.match(stripped)
+        if matched is None:
+            raise BreakdownError(
+                f"第 {line_no} 行格式不认得（应写为 'T001 台词' 或 'T005-T010 合并台词'）：{stripped}"
+            )
+        first_num = int(matched.group(1))
+        last_num = int(matched.group(2) or first_num)
+        if first_num > last_num:
+            raise BreakdownError(f"第 {line_no} 行编号范围倒挂：T{first_num:03d}-T{last_num:03d}")
+        missing = [num for num in range(first_num, last_num + 1) if num not in by_number]
+        if missing:
+            raise BreakdownError(
+                f"第 {line_no} 行引用的字幕事件不存在：T{missing[0]:03d}"
+            )
+        words = matched.group(3).strip()
+        if not words:
+            continue
+        span_events = [by_number[num] for num in range(first_num, last_num + 1)]
+        start = min(float(item["start"]) for item in span_events)
+        end = max(float(item["end"]) for item in span_events)
+        segments.append({"s": round(start, 3), "e": round(end, 3), "t": words})
+    return _filter_valid_intervals(segments)
+
+
+def attach_transcript(measure: Path, transcript: Path, subtitles: Optional[Path] = None) -> None:
+    record = json.loads(_normalize_text(measure.read_text(encoding="utf-8")))
+    raw_text = transcript.read_text(encoding="utf-8")
+    if subtitles is not None:
+        subtitles_data = json.loads(_normalize_text(subtitles.read_text(encoding="utf-8")))
+        segments = parse_subtitle_cue_map(raw_text, subtitles_data)
+    else:
+        segments = parse_transcript(raw_text, transcript.suffix)
     record["segments"] = sorted(segments, key=lambda segment: segment["s"])
     record["transcript_source"] = transcript.name
     if transcript_overrun(record):
@@ -916,7 +1468,7 @@ def attach_transcript(measure: Path, transcript: Path) -> None:
     measure.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
-# ------------------------------------------------------------------ plan
+# --------------------------------------------------------------- profile
 
 
 def spoken_characters(text: str) -> int:
@@ -925,301 +1477,10 @@ def spoken_characters(text: str) -> int:
     return sum(1 for character in text if character.isalnum())
 
 
-def dialogue_characters(text: str) -> int:
-    """The VO share's own count: punctuation included, as the rhythm profile
-    defines it in the write stage."""
-
-    return len(re.sub(r"\s", "", text))
-
-
-def readable_characters(text: str) -> int:
-    """Characters a viewer reads in an on-screen text block, carrier included."""
-
-    return sum(1 for character in re.sub(r"\s", "", text) if not unicodedata.category(character).startswith("P"))
-
-
-def project_pacing(episode_dir: Path) -> Optional[Dict[str, Optional[float]]]:
-    """The project's declared speaking and action rates, when it has them."""
-
-    for folder in (episode_dir, *list(episode_dir.parents)[:3]):
-        config = folder / "short-drama.json"
-        if not config.is_file():
-            continue
-        try:
-            pacing = (json.loads(config.read_text(encoding="utf-8")).get("format") or {}).get("pacing") or {}
-        except (OSError, ValueError):
-            return None
-
-        def rate(name: str) -> Optional[float]:
-            value = pacing.get(name)
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-                return float(value)
-            return None
-
-        action = pacing.get("seconds_per_action_paragraph")
-        if not isinstance(action, (int, float)) or isinstance(action, bool) or action < 0:
-            return None
-        rates = {"characters": rate("spoken_characters_per_second"), "words": rate("spoken_words_per_second"),
-                 "action": float(action), "reading": rate("on_screen_text_characters_per_second")}
-        return rates if rates["characters"] or rates["words"] else None
-    return None
-
-
-def blocks(text: str) -> List[str]:
-    """Screenplay blocks: blank-line separated, comments and heading lines dropped.
-
-    A heading line ends a block, so a scene written straight under its heading
-    keeps its content.
-    """
-
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    text = re.sub(r"(?m)^[ \t]*#.*$", "", text)
-    return [block.strip() for block in re.split(r"\n\s*\n", text) if block.strip()]
-
-
-def _is_word_letter(character: str) -> bool:
-    if not character.isalpha():
-        return False
-    name = unicodedata.name(character, "")
-    return any(script in name for script in WORD_SCRIPTS)
-
-
-def units(text: str) -> List[Tuple[str, bool]]:
-    """Pronounced units in order: a word-script word is one unit, any other
-    pronounced character is one, punctuation and marks are none.
-
-    A run of bare digits is one word in a line that is all words and one unit
-    per digit wherever characters are spoken, as the write stage reads it.
-    """
-
-    text = unicodedata.normalize("NFC", text)
-    found: List[Tuple[str, bool]] = []
-    digit_runs: List[Tuple[int, str]] = []
-    position, length = 0, len(text)
-    while position < length:
-        character = text[position]
-        if _is_word_letter(character) or character.isdigit():
-            end, has_letter = position, False
-            while end < length:
-                current = text[end]
-                if _is_word_letter(current):
-                    has_letter = True
-                elif not (unicodedata.category(current).startswith("M") or current.isdigit() or (
-                        current in WORD_JOINERS and end + 1 < length
-                        and (_is_word_letter(text[end + 1]) or text[end + 1].isdigit()))):
-                    break
-                end += 1
-            if has_letter:
-                found.append((text[position:end].casefold(), True))
-            else:
-                digit_runs.append((len(found), text[position:end]))
-                found.append(("", False))
-            position = end
-            continue
-        if not character.isspace() and unicodedata.category(character)[0] not in "PMZ":
-            found.append((character, False))
-        position += 1
-    has_words = any(word for _, word in found)
-    has_characters = any(unit and not word for unit, word in found)
-    for index, digits in reversed(digit_runs):
-        found[index:index + 1] = ([(digits, True)] if has_words and not has_characters
-                                  else [(digit, False) for digit in digits])
-    return found
-
-
-def voiced_units(text: str) -> Tuple[int, int]:
-    """(characters, words) a speaker pronounces."""
-
-    found = units(text)
-    words = sum(1 for _, word in found if word)
-    return len(found) - words, words
-
-
-def speech_seconds(words: str, pacing: Dict[str, Optional[float]]) -> Optional[float]:
-    """Seconds for one line in the project's own units; None when a unit has no rate."""
-
-    characters, latin = voiced_units(words)
-    by_character, by_word = pacing["characters"], pacing["words"]
-    if (characters and not by_character) or (latin and not by_word):
-        return None
-    return (characters / by_character if characters and by_character else 0.0) + (
-        latin / by_word if latin and by_word else 0.0)
-
-
-def spoken_lines(text: str, speakers: Set[str]) -> List[Tuple[Optional[str], str]]:
-    """Each spoken block as (VO/OS tag, words said), notes and comments removed."""
-
-    lines = []
-    for block in blocks(text):
-        found = cue(block.split("\n", 1)[0], speakers)
-        if found:
-            words = DIRECTION.sub("", " ".join([found.group(3), *block.split("\n")[1:]])).strip()
-            lines.append((found.group(1), words))
-    return lines
-
-
-def beat_text(block: str, speakers: Set[str]) -> str:
-    """What a block puts on screen or in the ear: the words of a line, without
-    its speaker and notes, or the action itself."""
-
-    found = cue(block.split("\n", 1)[0], speakers)
-    if found:
-        return DIRECTION.sub("", " ".join([found.group(3), *block.split("\n")[1:]]))
-    return block
-
-
-def cue(line: str, speakers: Set[str]) -> Optional[Any]:
-    """A dialogue cue whose speaker is known; anything else is action."""
-
-    found = CUE_LINE.match(line.strip())
-    if found and (found.group(1) or found.group(2) in speakers):
-        return found
-    return None
-
-
-def screenplay_speakers(text: str, named: Iterable[str] = ()) -> Set[str]:
-    """Names that are surely speakers, so a colon inside action is not a line.
-
-    A name counts when the creator names it, when it carries a VO/OS tag or a
-    performance note, when it opens two or more blocks, or when it is short
-    enough to be a name (four characters at most) and does not open with a
-    pronoun. ``他写下两个字：军宣。`` stays action; ``检验员：合格。`` is a line.
-    """
-
-    counts: Dict[str, int] = {}
-    speakers = set(named)
-    for block in blocks(text):
-        found = CUE_LINE.match(block.split("\n", 1)[0])
-        if not found:
-            continue
-        name = found.group(2)
-        counts[name] = counts.get(name, 0) + 1
-        head = block.split("：", 1)[0].split(":", 1)[0]
-        if found.group(1) or "（" in head or "(" in head:
-            speakers.add(name)
-    return speakers | {name for name, count in counts.items()
-                       if count >= 2 or (len(name) <= NAME_MAX_CHARACTERS and not name.startswith(PRONOUNS))}
-
-
-def script_timeline(text: str, pacing: Dict[str, Optional[float]],
-                    length: Optional[float] = None, speakers: Optional[Set[str]] = None) -> Optional[Dict[str, Any]]:
-    """Lay the screenplay out in time with the project's own rates.
-
-    Each action paragraph takes the declared seconds; a line takes its speech
-    at the declared rate for its unit (characters or words). On-screen text
-    takes its reading time when the project declares a reading rate; headings
-    and other production tags take no time, as in the write stage's own
-    estimate. Given the storyboard's ``length``, the silent time
-    stretches to fill it and the speaking rate stays as declared. Speech in a
-    unit the project has no rate for leaves the timeline unknown.
-    """
-
-    known = screenplay_speakers(text) if speakers is None else speakers
-    items: List[Any] = []
-    for block in blocks(text):
-        found = cue(block.split("\n", 1)[0], known)
-        if found:
-            words = DIRECTION.sub("", " ".join([found.group(3), *block.split("\n")[1:]])).strip()
-            seconds = speech_seconds(words, pacing)
-            if seconds is None:
-                return None
-            items.append((seconds, words))
-        elif block.startswith(ON_SCREEN_TEXT_TAG):
-            if pacing.get("reading"):
-                body = block[len(ON_SCREEN_TEXT_TAG):]
-                items.append((readable_characters(body) / float(pacing["reading"] or 1.0), None))
-        elif not block.startswith("["):
-            items.append((float(pacing["action"] or 0.0), None))
-    speech = sum(seconds for seconds, words in items if words is not None)
-    silent = sum(seconds for seconds, words in items if words is None)
-    if length and speech > length:
-        # More speech than the storyboard has time for is a plan conflict to
-        # report, not something to squeeze.
-        return {"duration": round(speech + silent, 2), "segments": [], "overflow": round(speech - length, 2)}
-    # Speech that exactly fills the storyboard leaves no time for silence.
-    stretch = (length - speech) / silent if length and silent else 1.0
-    clock = 0.0
-    segments = []
-    for seconds, words in items:
-        if words is None:
-            clock += seconds * stretch
-        else:
-            segments.append({"s": round(clock, 2), "e": round(clock + seconds, 2), "t": words})
-            clock += seconds
-    return {"duration": round(clock, 2), "segments": segments}
-
-
-def paragraphs(text: str, speakers: Set[str]) -> List[str]:
-    """Action and spoken beats; production tags other than VO/OS are not beats.
-
-    A line is compared by its words alone, so two lines that share only a
-    speaker and a delivery note do not read as a replay.
-    """
-
-    return [beat_text(block, speakers) for block in blocks(text)
-            if not block.startswith("[") or block.startswith(("[VO]", "[OS]"))]
-
-
-def plan_episode(episode_dir: Path, named_speakers: Iterable[str] = ()) -> Dict[str, Any]:
-    storyboard = episode_dir / "分镜.md"
-    screenplay = episode_dir / "剧本.md"
-    record: Dict[str, Any] = {
-        "source": episode_dir.name,
-        "episode": episode_number(episode_dir.name),
-        "kind": "plan",
-        "width": None,
-        "height": None,
-        "cuts": None,
-        "shot_seconds": None,
-        "duration": None,
-        "segments": None,
-    }
-    if storyboard.is_file():
-        text = storyboard.read_text(encoding="utf-8")
-        lengths = [float(value) for value in SHOT_DURATION.findall(text)]
-        shots = len(SHOT_HEADING.findall(text))
-        if lengths and len(lengths) == shots:
-            record["shot_seconds"] = lengths
-            record["duration"] = round(sum(lengths), 3)
-            record["duration_source"] = "storyboard"
-        else:
-            record["plan_problem"] = f"分镜.md 有 {shots} 个镜头标题、{len(lengths)} 条时长；对不上就不算镜长"
-    if screenplay.is_file():
-        text = screenplay.read_text(encoding="utf-8")
-        speakers = screenplay_speakers(text, named_speakers)
-        spoken = dialogue = vo = 0
-        for tag, words in spoken_lines(text, speakers):
-            spoken += spoken_characters(words)
-            dialogue += dialogue_characters(words)
-            if tag == "VO":
-                vo += dialogue_characters(words)
-        record["spoken_characters"] = spoken
-        record["dialogue_characters"] = dialogue
-        record["vo_characters"] = vo
-        # A plan's opening and closing beats include action, so a replayed
-        # gesture is caught as well as a replayed line.
-        body = paragraphs(text, speakers)
-        record["opening_text"] = "".join(body[:3])
-        record["closing_text"] = "".join(body[-3:])
-        pacing = project_pacing(episode_dir)
-        if pacing is not None:
-            timeline = script_timeline(text, pacing, record["duration"], speakers)
-            if timeline is None:
-                record["plan_problem"] = "剧本里有项目没声明语速单位的台词（字或词），台词时间不估算"
-                return record
-            if timeline.get("overflow"):
-                record["plan_problem"] = (f"按项目语速，台词比分镜总长多 {timeline['overflow']} 秒；"
-                                          "先在写作或分镜里解决，台词时间不估算")
-                return record
-            if not record["duration"] and timeline["duration"]:
-                record["duration"] = timeline["duration"]
-                record["duration_source"] = "script_estimate"
-            record["segments"] = timeline["segments"]
-            record["timing"] = "script_estimate"
-    return record
-
-
-# --------------------------------------------------------------- profile
+def _normalize_text(text: str) -> str:
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _median(values: Iterable[Optional[float]]) -> Optional[float]:
@@ -1230,7 +1491,6 @@ def _median(values: Iterable[Optional[float]]) -> Optional[float]:
 def episode_numbers(record: Dict[str, Any]) -> Dict[str, Optional[float]]:
     duration = record.get("duration")
     lengths = record.get("shot_seconds") or []
-    segments = record.get("segments") or []
     numbers: Dict[str, Optional[float]] = {
         "duration": duration,
         "shots": len(lengths) or None,
@@ -1259,15 +1519,10 @@ def episode_numbers(record: Dict[str, Any]) -> Dict[str, Optional[float]]:
             tail_after_last_line=round(max(0.0, duration - merged[-1][1]), 2),
             longest_silence=round(max(gaps), 2) if gaps else None,
         )
-    elif duration and record.get("segments") == [] and (record.get("timing") or record.get("transcript_source")):
-        # A timed plan with no lines, or footage whose transcript has no
-        # speech, is known to be silent, not unmeasured, and has to pull the
-        # series medians down rather than drop out.
+    elif duration and record.get("segments") == [] and record.get("transcript_source"):
+        # Footage whose transcript has no speech is known to be silent, not
+        # unmeasured, and pulls the series medians down rather than dropping out.
         numbers.update(speech_share=0.0, chars_per_second=0.0, longest_silence=round(duration, 2))
-    elif record.get("spoken_characters") is not None and duration:
-        numbers.update(chars_per_second=round(record["spoken_characters"] / duration, 2))
-    if record.get("dialogue_characters"):
-        numbers.update(vo_share=round(record["vo_characters"] / record["dialogue_characters"], 2))
     return numbers
 
 
@@ -1280,7 +1535,7 @@ def verified_segments(record: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     duration = record.get("duration")
     segments = record.get("segments") or []
-    if not segments or not duration or record.get("kind") == "plan":
+    if not segments or not duration:
         return list(segments)
     return [{**segment, "e": min(segment["e"], duration)} for segment in segments
             if segment["s"] < duration and segment["e"] <= duration + OVERRUN_TOLERANCE_SECONDS]
@@ -1293,73 +1548,79 @@ def transcript_overrun(record: Dict[str, Any]) -> bool:
                 and max(segment["e"] for segment in segments) > duration + OVERRUN_TOLERANCE_SECONDS)
 
 
-def _shared_run(tail: List[str], head: List[str]) -> int:
-    return SequenceMatcher(None, tail, head, autojunk=False).find_longest_match(0, len(tail), 0, len(head)).size
-
-
-def reprise(previous: Dict[str, Any], following: Dict[str, Any]) -> Optional[int]:
-    """Longest run of units (characters, or words for word scripts) the next
-    opening shares with the previous ending."""
-
-    if previous.get("closing_text") and following.get("opening_text"):
-        return _shared_run([unit for unit, _ in units(previous["closing_text"])],
-                           [unit for unit, _ in units(following["opening_text"])])
-    tail_segments = verified_segments(previous)
-    head_segments = verified_segments(following)
-    if not tail_segments or not head_segments or not previous.get("duration"):
-        return None
-    tail = [unit for unit, _ in units(" ".join(
-        segment["t"] for segment in tail_segments
-        if segment["e"] > previous["duration"] - REPRISE_WINDOW_SECONDS
-    ))]
-    head = [unit for unit, _ in units(" ".join(
-        segment["t"] for segment in head_segments if segment["s"] < REPRISE_WINDOW_SECONDS
-    ))]
-    if not tail or not head:
-        return 0
-    return _shared_run(tail, head)
-
-
 def profile(records: Sequence[Dict[str, Any]], opening: int) -> Dict[str, Any]:
+    unnumbered = [record for record in records if record.get("episode") is None]
     ordered = sorted(
         (record for record in records if record.get("episode") is not None),
-        key=lambda record: record["episode"],
+        key=lambda record: (int(record["episode"]), str(record.get("source") or "")),
     )
-    rows = {record["episode"]: episode_numbers(record) for record in ordered}
-    keys = sorted({key for row in rows.values() for key in row})
+    counts_by_episode: Dict[int, int] = {}
+    for record in ordered:
+        ep = int(record["episode"])
+        counts_by_episode[ep] = counts_by_episode.get(ep, 0) + 1
 
-    def group(selector) -> Dict[str, Any]:
-        chosen = [row for episode, row in rows.items() if selector(episode)]
+    entries: List[Tuple[int, str, Dict[str, Optional[float]]]] = []
+    seen_occurrence: Dict[int, int] = {}
+    duplicate_sources: Dict[int, List[str]] = {}
+    for record in ordered:
+        ep = int(record["episode"])
+        row = episode_numbers(record)
+        if counts_by_episode[ep] == 1:
+            label = str(ep)
+        else:
+            occ = seen_occurrence.get(ep, 0) + 1
+            seen_occurrence[ep] = occ
+            source_name = str(record.get("source") or "")
+            duplicate_sources.setdefault(ep, []).append(source_name or f"#{occ}")
+            label = f"{ep}#{occ}"
+        entries.append((ep, label, row))
+
+    warnings: List[str] = []
+    for ep, names in sorted(duplicate_sources.items()):
+        warnings.append(
+            f"集号 {ep} 重复出现 {len(names)} 次（{', '.join(names)}）；"
+            "已全部保留未覆盖，请核对文件名或集号解析"
+        )
+    guessed = [str(record.get("source") or "未命名") for record in ordered if record.get("episode_guessed")]
+    if guessed:
+        warnings.append(
+            f"有 {len(guessed)} 份记录的集号只是从文件名里的数字猜的（{', '.join(guessed)}），"
+            "文件名写成「第N集」或 EP01 可以免猜"
+        )
+    if unnumbered:
+        names = [str(record.get("source") or "未命名") for record in unnumbered]
+        warnings.append(
+            f"有 {len(unnumbered)} 份记录未识别出集号（{', '.join(names)}），"
+            "未计入按集分组统计；请核对文件名"
+        )
+
+    keys = sorted({key for _, _, row in entries for key in row})
+
+    def group(selector: Callable[[int], bool]) -> Dict[str, Any]:
+        chosen = [row for episode, _, row in entries if selector(episode)]
         return {"episodes": len(chosen), **{key: _median(row.get(key) for row in chosen) for key in keys}}
 
     later: List[float] = [
-        float(row["duration"] or 0) for episode, row in rows.items() if episode > opening and row.get("duration")
+        float(row["duration"] or 0) for episode, _, row in entries if episode > opening and row.get("duration")
     ]
-    regime: Dict[str, Any] = {"opening_durations": [rows[episode]["duration"] for episode in rows if episode <= opening]}
+    regime: Dict[str, Any] = {
+        "opening_durations": [row["duration"] for episode, _, row in entries if episode <= opening]
+    }
     if len(later) >= 5:
         ranked = sorted(later)
         low, high = ranked[len(ranked) // 10], ranked[(9 * len(ranked)) // 10]
         regime.update(later_p10=round(low, 1), later_p90=round(high, 1),
                       later_fixed_length=high - low <= FIXED_LENGTH_SPREAD_SECONDS)
-    pairs = []
-    by_episode = {record["episode"]: record for record in ordered}
-    for episode, record in by_episode.items():
-        following = by_episode.get(episode + 1)
-        if following is None:
-            continue
-        shared = reprise(record, following)
-        if shared is not None:
-            pairs.append(shared >= REPRISE_MIN_SHARED_UNITS)
     sources = sorted({record.get("kind", "footage") for record in ordered})
     return {
         "sources": sources,
         "transcript_overruns": [record["episode"] for record in ordered if transcript_overrun(record)],
+        "warnings": warnings,
         "opening": group(lambda episode: episode <= opening),
         "later": group(lambda episode: episode > opening),
         "all": group(lambda episode: True),
         "length_regime": regime,
-        "reprise_pairs": {"checked": len(pairs), "replayed": sum(pairs)},
-        "per_episode": {str(episode): row for episode, row in rows.items()},
+        "per_episode": {label: row for _, label, row in entries},
     }
 
 
@@ -1368,9 +1629,9 @@ def load_records(paths: Sequence[Path]) -> List[Dict[str, Any]]:
     for path in paths:
         files = sorted(path.glob(f"*{MEASURE_SUFFIX}")) if path.is_dir() else [path]
         for file in files:
-            records.append(json.loads(file.read_text(encoding="utf-8")))
+            records.append(json.loads(_normalize_text(file.read_text(encoding="utf-8"))))
     if not records:
-        raise BreakdownError("没有找到 *.measure.json；先运行 measure 或 plan")
+        raise BreakdownError("没有找到 *.measure.json；先运行 measure")
     return records
 
 
@@ -1379,7 +1640,7 @@ def render_table(profiles: Dict[str, Dict[str, Any]]) -> str:
         ("duration", "集长s"), ("avg_shot", "平均镜长"), ("median_shot", "中位镜长"),
         ("long_shot_share", ">4s镜占比"), ("speech_share", "有声占比"),
         ("chars_per_speech_second", "字/发声秒"), ("chars_per_second", "字/秒"),
-        ("vo_share", "VO占比"), ("first_line_at", "首句s"), ("tail_after_last_line", "末句后s"),
+        ("first_line_at", "首句s"), ("tail_after_last_line", "末句后s"),
         ("longest_silence", "最长静默s"),
     ]
     lines = ["| 系列 | 分组 | 集数 | " + " | ".join(label for _, label in columns) + " |",
@@ -1394,17 +1655,15 @@ def render_table(profiles: Dict[str, Dict[str, Any]]) -> str:
     lines.append("")
     for name, result in profiles.items():
         regime = result["length_regime"]
-        pairs = result["reprise_pairs"]
         fixed = regime.get("later_fixed_length")
         lines.append(
-            f"- {name}：开头几集时长 {regime['opening_durations']}；"
-            + (f"之后 p10–p90 为 {regime['later_p10']}–{regime['later_p90']} 秒"
-               + ("（近似定长）" if fixed else "") + "；" if "later_p10" in regime else "")
-            + (f"相邻集开头重放上一集结尾 {pairs['replayed']}/{pairs['checked']}" if pairs["checked"]
-               else "相邻集开头是否重放上一集结尾：无数据（缺相邻集或缺台词时间）")
-            + ("；计划值，台词时间按项目语速估算" if "plan" in result["sources"] else "")
+            f"- {name}：开头几集时长 {regime['opening_durations']}"
+            + (f"；之后 p10–p90 为 {regime['later_p10']}–{regime['later_p90']} 秒"
+               + ("（近似定长）" if fixed else "") if "later_p10" in regime else "")
             + (f"；转写超出片长的集：{result['transcript_overruns']}，超出部分未计入" if result["transcript_overruns"] else "")
         )
+        for warning in result.get("warnings") or []:
+            lines.append(f"- 注意（{name}）：{warning}")
     return "\n".join(lines) + "\n"
 
 
@@ -1424,12 +1683,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     transcript = sub.add_parser("transcript", help="把带时间的转写挂到已测量的一集上")
     transcript.add_argument("measure", type=Path)
     transcript.add_argument("transcript", type=Path)
-
-    plan = sub.add_parser("plan", help="读项目自己的分镜与剧本，按同一口径记录计划值")
-    plan.add_argument("project", type=Path)
-    plan.add_argument("--out", type=Path, required=True)
-    plan.add_argument("--speaker", action="append", default=[],
-                      help="只出场一次、没有表演注的说话人，可重复；否则「名字：」开头的一次性段落按动作计")
+    transcript.add_argument("--subtitles", type=Path,
+                            help="配 T001/T005-T010 文本映射文件时传入同集 *.subtitles.json，自动合并区间起止时间")
 
     prof = sub.add_parser("profile", help="按系列汇总已测量的集")
     prof.add_argument("series", nargs="+", help="名称=目录，例如 REF-A=输入/对标/REF-A/measure")
@@ -1452,7 +1707,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     shots.add_argument("--out", type=Path, help="默认 <REF-ID>/shots/<集名>/，与 measure 目录同级")
     shots.add_argument("--inner-threshold", type=float, default=DEFAULT_INNER_THRESHOLD,
                        help=f"列镜内候选切点用的低阈值（默认 {DEFAULT_INNER_THRESHOLD:g}；不低于测量阈值时不列）")
-    subs = sub.add_parser("subtitles", help="扫烧录字幕区：每句字幕的出现与消失时间，并各存一张字幕裁图")
+    subs = sub.add_parser("subtitles", help="扫烧录字幕区：每句字幕的出现与消失时间，并存字幕裁图与分页拼版")
     subs.add_argument("videos", nargs="+", type=Path)
     subs.add_argument("--out", type=Path, required=True)
     subs.add_argument("--band", default=",".join(f"{value:g}" for value in DEFAULT_SUBTITLE_BAND),
@@ -1464,9 +1719,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     subs.add_argument("--color", help="字色，六位十六进制（如黄字 FFD400）；给了就按颜色找字形，不再看 --bright")
     subs.add_argument("--color-tolerance", type=int, default=DEFAULT_COLOR_TOLERANCE,
                       help=f"每个通道与字色最多差多少仍算字形（默认 {DEFAULT_COLOR_TOLERANCE}）")
+    subs.add_argument("--min-share", type=float, default=SUBTITLE_MIN_SHARE,
+                      help=f"描边亮像素占裁剪框比例下限（默认 {SUBTITLE_MIN_SHARE:g}；单字仍漏检时可再调低）")
+    subs.add_argument("--change-share", type=float, default=SUBTITLE_CHANGE_SHARE,
+                      help=f"相邻帧字形像素变动超过这个比例算换句（默认 {SUBTITLE_CHANGE_SHARE:g}）")
     subs.add_argument("--audio", type=Path,
                       help="audio 子命令的输出目录；给了就记下有声时间里有字幕的比例 voiced_shown_share")
-    subs.add_argument("--no-crops", action="store_true", help="不存字幕裁图")
+    subs.add_argument("--no-crops", action="store_true", help="不存字幕裁图与字幕拼版")
 
     sheet = sub.add_parser("subtitle-sheet",
                            help="字幕区校准图：描边字最多的几帧叠比例网格，加各高度出现与变化描边字的比例")
@@ -1482,22 +1741,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for video in args.videos:
                 print(measure_video(video, args.out, args.scene_threshold, not args.no_sheet))
         elif args.command == "transcript":
-            attach_transcript(args.measure, args.transcript)
+            attach_transcript(args.measure, args.transcript, args.subtitles)
             print(args.measure)
-        elif args.command == "plan":
-            if (args.project / "分镜.md").is_file() or (args.project / "剧本.md").is_file():
-                episodes = [args.project]
-            else:
-                episodes = sorted(path for path in (args.project / "剧集").glob("*") if path.is_dir())
-            if not episodes:
-                raise BreakdownError(f"{args.project} 既不是一集的目录，{args.project / '剧集'} 下也没有分集目录")
-            args.out.mkdir(parents=True, exist_ok=True)
-            for episode in episodes:
-                target = args.out / f"{episode.name}{MEASURE_SUFFIX}"
-                target.write_text(
-                    json.dumps(plan_episode(episode, args.speaker), ensure_ascii=False, indent=1), encoding="utf-8"
-                )
-                print(target)
         elif args.command == "audio":
             if args.measure is not None and len(args.videos) > 1:
                 raise BreakdownError("--measure 只能配一个视频；多个视频用 --out 指定目录")
@@ -1516,13 +1761,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not 0 <= args.bright <= 255:
                 raise BreakdownError("--bright 要在 0–255 之间")
             if len(band) != 4:
-                raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，例如 0.15,0.86,0.85,0.96")
+                raise BreakdownError("--band 要写成 左,上,右,下 四个 0–1 之间的比例，例如 0.08,0.78,0.92,0.99")
             color = parse_color(args.color) if args.color else None
             if not 0 <= args.color_tolerance <= 255:
                 raise BreakdownError("--color-tolerance 要在 0–255 之间")
             for video in args.videos:
                 print(scan_subtitles(video, args.out, band, args.fps, args.bright, not args.no_crops,
-                                     color, args.color_tolerance, args.audio))
+                                     color, args.color_tolerance, args.audio, args.min_share, args.change_share))
         elif args.command == "subtitle-sheet":
             if not 0 <= args.bright <= 255:
                 raise BreakdownError("--bright 要在 0–255 之间")

@@ -7,7 +7,7 @@ import {
   PRODUCTION_INTENT_JOB_KINDS,
   PRODUCTION_INTENT_SECTIONS,
   validateProductionIntent,
-  type ProductionIntentArgs
+  type ValidatedProductionIntent
 } from "./production-intent.js";
 
 /** set_sequence 落盘文件名：冻结 schema，解析与 UI 展示都按此契约读。 */
@@ -91,13 +91,13 @@ export async function persistProductionSequence(
   return relativePath;
 }
 
-function intentMessage(intent: ProductionIntentArgs, persisted?: string): string {
-  if (intent.action === "track_job") return `已把 ${intent.targetId ?? "生产对象"} 的 ${intent.jobKind ?? "媒体"} 任务同步到 ${intent.episode} 的任务板。`;
+function intentMessage(intent: ValidatedProductionIntent, persisted?: string): string {
+  if (intent.action === "track_job") return `已把 ${intent.targetId} 的 ${intent.jobKind} 任务同步到 ${intent.episode} 的任务板。`;
   if (intent.action === "set_sequence") {
-    const base = `已把 ${String(intent.shotIds?.length ?? 0)} 个镜头的顺序发送到 ${intent.episode} 成片视图。`;
+    const base = `已把 ${String(intent.shotIds.length)} 个镜头的顺序发送到 ${intent.episode} 成片视图。`;
     return persisted === undefined ? base : `${base}已落盘 ${persisted}。`;
   }
-  if (intent.action === "focus_target") return `已请求 ${intent.episode} 生产视图聚焦 ${intent.targetId ?? "目标"}。`;
+  if (intent.action === "focus_target") return `已请求 ${intent.episode} 生产视图聚焦 ${intent.targetId}。`;
   return `已把 ${intent.action} 界面意图发送到 ${intent.episode} 生产工作台。`;
 }
 
@@ -140,7 +140,7 @@ export function createOhStoryProductionTool(deps: ProductionToolDeps = {}): Tool
         if (realm === undefined) {
           return Promise.resolve({ action: intent.action, episode: intent.episode, message: intentMessage(intent) });
         }
-        const persisted = await persistProductionSequence(realm, intent.episode, intent.shotIds ?? [], now);
+        const persisted = await persistProductionSequence(realm, intent.episode, intent.shotIds, now);
         return Promise.resolve({ action: intent.action, episode: intent.episode, message: intentMessage(intent, persisted) });
       }
       return Promise.resolve({ action: intent.action, episode: intent.episode, message: intentMessage(intent) });

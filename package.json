@@ -47,10 +47,9 @@
     "dsh:boundary": "tsx scripts/check-dsh-boundary.ts",
     "verify": "pnpm lint && pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm dsh:boundary && pnpm test:release && pnpm test:upstream-updates && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
     "verify:portable": "pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm test:release && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
-    "verify:release": "pnpm verify && pnpm test:dsh && pnpm test:dsh:rc && pnpm test:dsh:next",
+    "verify:release": "pnpm verify && pnpm test:dsh && pnpm test:dsh:alpha",
     "pack:release": "pnpm --filter @dsh-miaowu/dsh pack --pack-destination release",
-    "test:dsh:rc": "tsx scripts/native-dsh-smoke.ts 0.2.0-rc.2",
-    "test:dsh:next": "tsx scripts/native-dsh-smoke.ts 0.2.2-rc.1"
+    "test:dsh:alpha": "tsx scripts/native-dsh-smoke.ts 0.2.3-alpha.3"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

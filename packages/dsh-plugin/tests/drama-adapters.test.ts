@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  DRAMA_ADAPTER_ALIASES,
   DRAMA_ADAPTER_CONFIG_ENV,
   DRAMA_ADAPTERS,
   comfyuiRunnerPath,
@@ -28,32 +29,74 @@ async function bundledDramaScripts(): Promise<{ readonly path: string; readonly 
   return Promise.all(paths.map(async (path) => ({ path, source: await readFile(join(dramaRoot, path), "utf8") })));
 }
 
+function providerSection(document: string, heading: string): string {
+  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const match = new RegExp(`^## ${escaped}\\r?\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "mu").exec(document);
+  if (match?.[1] === undefined) throw new Error(`Missing provider section: ${heading}`);
+  return match[1];
+}
+
 describe("bundled Drama media adapters", () => {
   it("names the upstream provider adapters plus the plugin-owned ComfyUI adapters", async () => {
     const script = await readFile(join(dramaRoot, "short-drama-produce/scripts/provider_adapters.py"), "utf8");
     const choices = /choices=\(([^)]*)\)/u.exec(script)?.[1]?.match(/"([^"]+)"/gu)?.map((entry) => entry.replaceAll('"', ""));
     const upstream = DRAMA_ADAPTERS.filter((adapter) => !adapter.name.startsWith("comfyui")).map((adapter) => adapter.name);
-    expect(choices?.sort()).toEqual(upstream.sort());
+    expect(choices?.sort()).toEqual([...upstream, ...Object.keys(DRAMA_ADAPTER_ALIASES)].sort());
     expect(DRAMA_ADAPTERS.filter((adapter) => adapter.name.startsWith("comfyui")).map((adapter) => adapter.name).sort()).toEqual(
       ["comfyui", "comfyui-music", "comfyui-video"]
     );
   });
 
-  it("documents each required environment variable in the pinned upstream provider reference", async () => {
+  it("documents each required and optional environment variable in the pinned upstream provider reference", async () => {
     for (const adapter of DRAMA_ADAPTERS) {
-      // ComfyUI adapters are plugin-owned (runner + docs/comfyui.md), not upstream
-      // provider script entries: they carry no upstream reference document.
-      if (adapter.name.startsWith("comfyui")) {
-        expect(adapter.reference).toBeUndefined();
+      // ComfyUI 适配器由插件自带(runner + docs/comfyui.md),不是上游脚本条目,没有上游参考文档。
+      if (adapter.reference === undefined || adapter.referenceHeading === undefined) {
+        expect(adapter.name.startsWith("comfyui")).toBe(true);
         continue;
       }
-      expect(adapter.reference).toBeDefined();
-      const reference = await readFile(join(dramaRoot, adapter.reference as string), "utf8");
-      for (const name of [...adapter.requiredEnv, ...adapter.optionalEnv]) expect(reference, `${adapter.name} ${name}`).toContain(`\`${name}\``);
+      const section = providerSection(await readFile(join(dramaRoot, adapter.reference), "utf8"), adapter.referenceHeading);
+      for (const name of [...adapter.requiredEnv, ...adapter.optionalEnv]) expect(section, `${adapter.name} ${name}`).toContain(`\`${name}\``);
     }
   });
 
-it("registers the ComfyUI adapters with no required credentials and documents their env in the plugin doc", async () => {
+  it("requires and allows exactly the environment each pinned upstream provider section lists", async () => {
+    const envName = /`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`/gu;
+    for (const adapter of DRAMA_ADAPTERS) {
+      if (adapter.reference === undefined || adapter.referenceHeading === undefined) continue;
+      const section = providerSection(await readFile(join(dramaRoot, adapter.reference), "utf8"), adapter.referenceHeading);
+      const requiredLine = /^- \*\*必填环境变量\*\*：([^\r\n]+)/mu.exec(section)?.[1];
+      const optionalLine = /^- \*\*可选环境变量\*\*：([^\r\n]+)/mu.exec(section)?.[1];
+      const combinedLine = /^- \*\*环境变量\*\*：([^\r\n]+)/mu.exec(section)?.[1];
+      // Drama 0.13.0 documents `parameters.model` OR `<PROVIDER>_MODEL` inline on the same bullet;
+      // treat env vars preceded by `parameters.model` 或 as optional (since parameters.model satisfies them).
+      const modelEnv = (line: string | undefined): Set<string> => new Set(
+        [...(line ?? "").matchAll(/`parameters\.model`\s*或\s*`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`/gu)].map((match) => match[1]!)
+      );
+      const requiredModelFallback = modelEnv(requiredLine);
+      const combinedModelFallback = modelEnv(combinedLine);
+      const required = requiredLine === undefined
+        ? [...(combinedLine ?? "").matchAll(/`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`（必填）/gu)].map((match) => match[1]!)
+        : [...requiredLine.matchAll(envName)].map((match) => match[1]!).filter((name) => !requiredModelFallback.has(name));
+      const optional = optionalLine === undefined
+        ? [...[...(combinedLine ?? "").matchAll(/`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`（可选/gu)].map((match) => match[1]!), ...combinedModelFallback]
+        : [...[...optionalLine.matchAll(envName)].map((match) => match[1]!), ...requiredModelFallback];
+      expect(required.sort(), `${adapter.name} required`).toEqual([...adapter.requiredEnv].sort());
+      expect(optional.sort(), `${adapter.name} optional`).toEqual([...adapter.optionalEnv].sort());
+    }
+  });
+
+  it("takes each adapter's timeout and job modality from its pinned upstream provider reference", async () => {
+    for (const adapter of DRAMA_ADAPTERS) {
+      if (adapter.reference === undefined || adapter.referenceHeading === undefined) continue;
+      const section = providerSection(await readFile(join(dramaRoot, adapter.reference), "utf8"), adapter.referenceHeading);
+      const command = /\{"command": \[[^\]]*"([^"]+)"\], "timeout_seconds": (\d+)\}/u.exec(section);
+      expect(command?.slice(1), adapter.name).toEqual([adapter.name, String(adapter.timeoutSeconds)]);
+      const modality = /`modality` 为 `([a-z]+)`/u.exec(section);
+      expect(modality?.[1], adapter.name).toBe(adapter.modality);
+    }
+  });
+
+  it("registers the ComfyUI adapters with no required credentials and documents their env in the plugin doc", async () => {
     const comfyui = DRAMA_ADAPTERS.filter((adapter) => adapter.name.startsWith("comfyui"));
     expect(comfyui.map((adapter) => [adapter.name, adapter.label, adapter.modality, adapter.requiredEnv, adapter.timeoutSeconds])).toEqual([
       ["comfyui", "ComfyUI", "image", [], 600],
@@ -71,32 +114,6 @@ it("registers the ComfyUI adapters with no required credentials and documents th
 
   it("resolves the ComfyUI runner path to the plugin-owned python script", () => {
     expect(comfyuiRunnerPath()).toBe(resolve(import.meta.dirname, "../python/comfyui_runner.py"));
-  });
-
-  it("requires exactly the environment each pinned upstream provider reference lists as required", async () => {
-    const envName = /`([A-Z][A-Z0-9]*_[A-Z0-9_]+)`/gu;
-    for (const adapter of DRAMA_ADAPTERS) {
-      if (adapter.reference === undefined) continue;
-      const reference = await readFile(join(dramaRoot, adapter.reference), "utf8");
-      const requiredSection = /^- \*\*Required environment\*\*:([^\r\n]*(?:\r?\n {2}- [^\r\n]*)*)/mu.exec(reference)?.[1];
-      const environmentLine = /^- \*\*Environment\*\*: ([^\r\n]+)/mu.exec(reference)?.[1];
-      const required = requiredSection === undefined
-        ? [...(environmentLine ?? "").matchAll(/`([A-Z][A-Z0-9]*_[A-Z0-9_]+)` \(required\)/gu)].map((match) => match[1]!)
-        : [...requiredSection.matchAll(envName)].map((match) => match[1]!);
-      expect(required.sort(), adapter.name).toEqual([...adapter.requiredEnv].sort());
-    }
-  });
-
-  it("takes each adapter's timeout and job modality from its pinned upstream provider reference", async () => {
-    for (const adapter of DRAMA_ADAPTERS) {
-      if (adapter.reference === undefined) continue;
-      const reference = await readFile(join(dramaRoot, adapter.reference), "utf8");
-      // Every provider reference opens with the adapter-config entry upstream expects.
-      const command = /\{"command": \[[^\]]*"([^"]+)"\], "timeout_seconds": (\d+)\}/u.exec(reference);
-      expect(command?.slice(1), adapter.name).toEqual([adapter.name, String(adapter.timeoutSeconds)]);
-      const modality = /modality `([a-z]+)`|`([a-z]+)` modality/u.exec(reference);
-      expect(modality?.[1] ?? modality?.[2], adapter.name).toBe(adapter.modality);
-    }
   });
 
   it("registers MiniMax Speech as the tts adapter in the generated config and the Skill summary", () => {
@@ -139,56 +156,89 @@ it("registers the ComfyUI adapters with no required credentials and documents th
     expect(await readFile(custom, "utf8")).toBe(document);
   });
 
-  it("lets upstream reject generic voice bindings and accepts an explicit known-model profile", async () => {
+  it("admits built-in video reference_audio by default while requiring explicit reference_roles on custom adapters", async () => {
     const root = await mkdtemp(join(tmpdir(), "oh-story-adapter-roles-"));
     temporary.push(root);
     const project = join(root, "project");
     await mkdir(project);
-    const generic = join(root, "generic.json");
-    const custom = join(root, "custom.json");
-    await writeFile(generic, JSON.stringify(dramaAdapterConfigDocument(dramaRoot, "python")));
-    await writeFile(custom, JSON.stringify({ adapters: { seedance: {
+    const builtin = join(root, "builtin.json");
+    const customUndeclared = join(root, "custom-undeclared.json");
+    const customDeclared = join(root, "custom-declared.json");
+    await writeFile(builtin, JSON.stringify(dramaAdapterConfigDocument(dramaRoot, "python")));
+    await writeFile(customUndeclared, JSON.stringify({ adapters: { custom: { command: ["python", "adapter.py"], timeout_seconds: 10 } } }));
+    await writeFile(customDeclared, JSON.stringify({ adapters: { custom: {
       command: ["python", "adapter.py"], timeout_seconds: 10, reference_roles: ["reference_audio"]
     } } }));
     const script = String.raw`
 import runpy, sys
 from pathlib import Path
 tool = runpy.run_path(sys.argv[1])
-job = {"adapter": "seedance", "reference_bindings": [{"role": "reference_audio"}]}
-_, _, generic_roles = tool["_load_adapter"](Path(sys.argv[2]), "seedance", Path(sys.argv[4]))
+project = Path(sys.argv[5])
+for builtin_video in ("seedance", "minimax-h3"):
+    _, _, roles, _ = tool["_load_adapter"](Path(sys.argv[2]), builtin_video, project)
+    tool["_require_adapter_roles"]({"adapter": builtin_video, "reference_bindings": [{"role": "reference_audio"}]}, roles)
+for image_adapter in ("openai-image", "gpt-image-2"):
+    _, _, image_roles, _ = tool["_load_adapter"](Path(sys.argv[2]), image_adapter, project)
+    try:
+        tool["_require_adapter_roles"]({"adapter": image_adapter, "reference_bindings": [{"role": "reference_audio"}]}, image_roles)
+    except ValueError as error:
+        assert "reference_audio; nothing was submitted" in str(error), error
+    else:
+        raise AssertionError(f"{image_adapter} admitted reference_audio")
+_, _, undeclared_roles, _ = tool["_load_adapter"](Path(sys.argv[3]), "custom", project)
 try:
-    tool["_require_adapter_roles"](job, generic_roles)
+    tool["_require_adapter_roles"]({"adapter": "custom", "reference_bindings": [{"role": "reference_audio"}]}, undeclared_roles)
 except ValueError as error:
     assert "reference_audio; nothing was submitted" in str(error), error
 else:
-    raise AssertionError("generic generated profile admitted reference_audio")
-_, _, custom_roles = tool["_load_adapter"](Path(sys.argv[3]), "seedance", Path(sys.argv[4]))
-tool["_require_adapter_roles"](job, custom_roles)
-print("generic rejected; explicit profile admitted")
+    raise AssertionError("undeclared custom profile admitted reference_audio")
+_, _, declared_roles, _ = tool["_load_adapter"](Path(sys.argv[4]), "custom", project)
+tool["_require_adapter_roles"]({"adapter": "custom", "reference_bindings": [{"role": "reference_audio"}]}, declared_roles)
+print("builtin video admitted; non-video and undeclared custom rejected; explicit profile admitted")
 `;
     const result = await execFileAsync((await hostPython(DRAMA_PYTHON)).command, ["-B", "-c", script,
-      resolve(dramaRoot, "short-drama-produce/scripts/production_tool.py"), generic, custom, project], { encoding: "utf8" });
-    expect(result.stdout.trim()).toBe("generic rejected; explicit profile admitted");
+      resolve(dramaRoot, "short-drama-produce/scripts/production_tool.py"), builtin, customUndeclared, customDeclared, project], { encoding: "utf8" });
+    expect(result.stdout.trim()).toBe("builtin video admitted; non-video and undeclared custom rejected; explicit profile admitted");
   });
 
-  it("reports presence per adapter without exposing values", () => {
-    const statuses = dramaAdapterStatuses({ OPENAI_API_KEY: "sk-secret", MINIMAX_API_KEY: "mm", MINIMAX_VIDEO_MODEL: "", ARK_API_KEY: "ark" });
-expect(statuses.map((status) => [status.name, status.configured, status.missing, status.costModel])).toEqual([
-      ["gpt-image-2", true, [], "metered-cloud"],
+  it("reports presence per adapter including v0.13.0 optional model/site env hints without exposing values", () => {
+    const statuses = dramaAdapterStatuses({
+      OPENAI_API_KEY: "sk-secret",
+      OPENAI_IMAGE_MODEL: "gpt-image-2.6",
+      MINIMAX_API_KEY: "mm",
+      MINIMAX_VIDEO_MODEL: "",
+      MINIMAX_BASE_URL: "https://api.minimaxi.com/v1",
+      ARK_API_KEY: "ark"
+    });
+    expect(statuses.map((status) => [status.name, status.configured, status.missing, status.costModel])).toEqual([
+      ["openai-image", true, [], "metered-cloud"],
       ["seedance", false, ["SEEDANCE_MODEL"], "metered-cloud"],
-      ["minimax-h3", false, ["MINIMAX_VIDEO_MODEL", "MINIMAX_VIDEO_RESOLUTIONS", "MINIMAX_VIDEO_MIN_DURATION", "MINIMAX_VIDEO_MAX_DURATION"], "metered-cloud"],
+      ["minimax-h3", false, ["MINIMAX_VIDEO_MODEL"], "metered-cloud"],
       ["minimax-music", true, [], "metered-cloud"],
       ["minimax-speech", true, [], "metered-cloud"],
       ["comfyui", true, [], "free-local"],
       ["comfyui-video", true, [], "free-local"],
       ["comfyui-music", true, [], "free-local"]
     ]);
+    const openaiImage = statuses.find((status) => status.name === "openai-image");
+    expect(openaiImage?.optionalEnv).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "OPENAI_IMAGE_MODEL", configured: true }),
+      expect.objectContaining({ name: "OPENAI_BASE_URL", configured: false })
+    ]));
+    const minimaxMusic = statuses.find((status) => status.name === "minimax-music");
+    expect(minimaxMusic?.optionalEnv).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "MINIMAX_MUSIC_MODEL", configured: false }),
+      expect.objectContaining({ name: "MINIMAX_BASE_URL", configured: true })
+    ]));
+    for (const status of statuses.filter((candidate) => candidate.name.startsWith("comfyui"))) {
+      expect(status.optionalEnv).toBeUndefined();
+    }
     expect(JSON.stringify(statuses)).not.toContain("sk-secret");
   });
 
   it("freezes the cost model: comfyui lines are free-local, upstream lines are metered-cloud", () => {
     expect(DRAMA_ADAPTERS.map((adapter) => [adapter.name, adapter.costModel])).toEqual([
-      ["gpt-image-2", "metered-cloud"],
+      ["openai-image", "metered-cloud"],
       ["seedance", "metered-cloud"],
       ["minimax-h3", "metered-cloud"],
       ["minimax-music", "metered-cloud"],
@@ -208,7 +258,7 @@ expect(statuses.map((status) => [status.name, status.configured, status.missing,
     expect(dramaAdapterSummary()).toContain("comfyui (image: 无需凭据)");
     expect(dramaAdapterSummary()).toContain("comfyui-video (video: 无需凭据)");
     expect(dramaAdapterSummary()).toContain("comfyui-music (music: 无需凭据)");
-    expect(dramaAdapterSummary()).toContain("gpt-image-2 (image: OPENAI_API_KEY)");
+    expect(dramaAdapterSummary()).toContain("openai-image (image: OPENAI_API_KEY)");
   });
 
   it("tells the produce Skill where the adapters are registered and which variables each needs", async () => {

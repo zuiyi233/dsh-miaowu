@@ -15,6 +15,8 @@ import {
 } from "./workbench-presence.js";
 import { isParkedAtTail, shouldPinTail, TAIL_UNPARK_WINDOW_MS } from "./workbench-tail.js";
 import { CreativeWorkbench } from "./creative-workbench.js";
+import { resolveVisibleWorkbench, useWorkbenchModes } from "./workbench-modes-store.js";
+import { updateSessionHeroWelcome } from "./workbench-hero-welcome.js";
 
 /** 宿主重排/虚拟化时锚点闪断的宽限:连续 N 次查不到才真正卸载,避免 :has() 瞬间失配。 */
 const BRIDGE_ANCHOR_MISS_LIMIT = 3;
@@ -143,13 +145,16 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
   const settledMutation = useChat((snapshot) => latestSettledMutation(snapshot));
   const settledMutationTurn = useChat((snapshot) => latestSettledMutationTurn(snapshot));
   const liveTurn = useChat((snapshot) => openTurn(snapshot));
-  const workbench = useStore((memory) => memory.workbench);
+  const selectedWorkbench = useStore((memory) => memory.workbench);
   const gamePane = useStore((memory) => memory.gamePane);
   const gameChatOpen = useStore((memory) => memory.gameChatOpen);
   const videoChatOpen = useStore((memory) => memory.videoChatOpen);
   const videoPane = useStore((memory) => memory.videoPane);
   const dramaChatOpen = useStore((memory) => memory.dramaChatOpen);
   const dramaFilesOpen = useStore((memory) => memory.dramaFilesOpen);
+  const storyPane = useStore((memory) => memory.storyPane);
+  const storyFilesOpen = useStore((memory) => memory.storyFilesOpen);
+  const storySidebarCollapsed = useStore((memory) => memory.storySidebarCollapsed);
   const sessionRunning = useSession((snapshot) => snapshot.running);
   const inboxRows = useProjection("inbox", (inbox) => inbox?.["next-turn"]);
   const pendingSubmissions = useSession((snapshot) => snapshot.pendingSubmissions);
@@ -160,6 +165,11 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
   const chat = useChat((snapshot) => snapshot);
   const productionIntents = useMemo(() => settledProductionIntents(chat), [chat]);
   const { workspace, error, loading: workspaceLoading, reload } = useWorkspace(sessionId, sessionRunning);
+  const workbenchModes = useWorkbenchModes(workspace?.cwd);
+  const workbench = resolveVisibleWorkbench(selectedWorkbench, workbenchModes);
+  useLayoutEffect(() => {
+    if (selectedWorkbench !== workbench) actions.setWorkbench(workbench);
+  }, [actions, selectedWorkbench, workbench]);
   const chosenPreference = useStore((memory) => memory.workbenchPreference);
   const creativeProject = hasCreativeProject(workspace);
   // DSH 0.1.7 opens a fresh home straight into a blank Session in its default workspace, so
@@ -175,6 +185,17 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
   );
   const preference = chosenPreference ?? storedPreference;
   const open = resolveWorkbenchOpen(preference, creativeProject);
+  // 空白会话的欢迎引导由 hero 槽位渲染,bridge 只汇报本 Session 是否还该显示它。
+  const startWelcomePrompt = useCallback((prompt: string): boolean => focusProductionChat(prompt), [focusProductionChat]);
+  useLayoutEffect(() => {
+    const suppress = workspaceLoading || workspace === undefined || creativeProject || open;
+    updateSessionHeroWelcome(sessionId, {
+      suppress,
+      workspaceWelcomeGuide: workspace?.welcomeGuide,
+      focusChat: startWelcomePrompt
+    });
+    return () => { updateSessionHeroWelcome(sessionId, undefined); };
+  }, [creativeProject, open, sessionId, startWelcomePrompt, workspace, workspaceLoading]);
   useLayoutEffect(() => {
     const document = marker.current?.ownerDocument;
     if (document === undefined) return;
@@ -182,7 +203,13 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
     // .oh-story-split-surface 卸载、:has() 失配,宿主瞬间弹回官方全宽。
     let missed = 0;
     const locate = (): void => {
-      const anchor = document.querySelector<HTMLElement>(`[data-conversation-content][data-conversation-session="${CSS.escape(sessionId)}"]:not([data-sidebar-chat] *) > [data-conversation-scroll] > [data-slot='conversation.session']`);
+      const session = CSS.escape(sessionId);
+      const anchor = document.querySelector<HTMLElement>(
+        `[data-conversation-content][data-conversation-session="${session}"]:not([data-sidebar-chat] *) > [data-conversation-scroll] > [data-slot='conversation.session']`
+      ) ?? document.querySelector<HTMLElement>(
+        // DSH 0.2.2-rc.5 在 content 与 scroll 之间多包了一层,严格子选择器落空时退回后代匹配。
+        `[data-conversation-content][data-conversation-session="${session}"]:not([data-sidebar-chat] *) [data-conversation-scroll] > [data-slot='conversation.session']`
+      );
       if (anchor !== null) {
         missed = 0;
         setTarget((current) => current === anchor ? current : anchor);
@@ -270,7 +297,9 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       scroller.dataset.ohVideoChat = videoChatOpen ? "open" : "closed";
       scroller.dataset.ohDramaChat = dramaChatOpen ? "open" : "closed";
       scroller.dataset.ohDramaFiles = dramaFilesOpen ? "open" : "closed";
-      const studioPane = workbench === "video" ? videoPane : gamePane;
+      scroller.dataset.ohStoryFiles = storyFilesOpen ? "open" : "closed";
+      scroller.dataset.ohStorySidebar = storySidebarCollapsed ? "collapsed" : "open";
+      const studioPane = workbench === "video" ? videoPane : workbench === "story" ? storyPane : gamePane;
       scroller.dataset.ohStudioPane = studioPane;
       const compactAt = workbench === "game" || workbench === "video" ? 720 : 620;
       const mediumAt = workbench === "game" || workbench === "video" ? 960 : 900;
@@ -341,8 +370,10 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       delete scroller.dataset.ohVideoChat;
       delete scroller.dataset.ohDramaChat;
       delete scroller.dataset.ohDramaFiles;
+      delete scroller.dataset.ohStoryFiles;
+      delete scroller.dataset.ohStorySidebar;
     };
-  }, [dramaChatOpen, dramaFilesOpen, gameChatOpen, gamePane, open, target, videoChatOpen, videoPane, workbench]);
+  }, [dramaChatOpen, dramaFilesOpen, gameChatOpen, gamePane, open, storyFilesOpen, storyPane, storySidebarCollapsed, target, videoChatOpen, videoPane, workbench]);
   return <>
     <span ref={marker} className="oh-story-bridge-marker" aria-hidden />
     {target === undefined ? null : createPortal(<CreativeWorkbench
@@ -357,6 +388,7 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       productionQueue={productionQueue}
       productionIntents={productionIntents}
       workspace={workspace}
+      workbenchModes={workbenchModes}
       error={error}
       workspaceLoading={workspaceLoading}
       reload={reload}

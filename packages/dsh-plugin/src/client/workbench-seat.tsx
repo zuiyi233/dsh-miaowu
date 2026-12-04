@@ -4,8 +4,6 @@ import type { ISessions } from "@deepseek-ai/dsh-api-session-controller/client";
 import type { IConversation } from "@deepseek-ai/dsh-client-ui-conversation/client";
 import type { PropsRenderSlots, PropsRuntime } from "@deepseek-ai/dsh-client-ui-slots";
 import type { ToolCallViewProps } from "@deepseek-ai/dsh-client-ui-tool/client";
-import { useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { OH_STORY_PRODUCTION_TOOL_NAME } from "../production-intent.js";
 import { createWorkbenchStore } from "./workbench-state.js";
 import { CreativeSplitBridge } from "./workbench-bridge.js";
@@ -13,9 +11,9 @@ import { ComfyuiToolView, OH_STORY_COMFYUI_TOOL_NAME } from "./comfyui-toolview.
 import { registerClientFeatures } from "./features/index.js";
 import { registerSettingsFeature } from "./layout/layout-settings.js";
 import { focusChatContext } from "./chat-context.js";
-import styles from "./plugin.css?inline";
-import gameCanvasStyles from "./game-canvas.css?inline";
-import videoStudioStyles from "./video-studio.css?inline";
+import { OnceWorkbenchStylesheet } from "./workbench-stylesheet.js";
+import { HeroWelcomeFrame, setWelcomeGuideController } from "./workbench-hero-welcome.js";
+import { OhStoryPluginConfig, WelcomeGuideController, type WelcomeConfigForm } from "./welcome-guide.js";
 
 export const name = "oh-story";
 export const inject = ["slots", "sessions", "conversation"];
@@ -23,44 +21,14 @@ export const inject = ["slots", "sessions", "conversation"];
 declare module "@deepseek-ai/dsh-client-ui-slots" {
   interface SlotMap {
     "oh-story.workspace": { kind: "single"; scope: "session" };
+    "plugins.bundle.config": { kind: "keyed"; scope: "root"; owner: { readonly view: "summary" | "page" } };
   }
 }
 
 export type WorkbenchSeatProps = PropsRuntime<"shell.overlay"> & PropsRenderSlots<"oh-story.workspace">;
 
-/** The session-scoped workbench cannot mount on a fresh DSH home page. */
-function WorkbenchWelcome() {
-  const marker = useRef<HTMLSpanElement>(null);
-  const [target, setTarget] = useState<HTMLElement>();
-  useLayoutEffect(() => {
-    const document = marker.current?.ownerDocument;
-    if (document === undefined) return;
-    const locate = (): void => {
-      const anchor = document.querySelector<HTMLElement>("[data-conversation-content]:not([data-sidebar-chat] *) > [data-conversation-scroll]");
-      setTarget((current) => current === anchor ? current : anchor ?? undefined);
-    };
-    locate();
-    const observer = new MutationObserver(locate);
-    observer.observe(document.body, { childList: true, subtree: true });
-    return () => { observer.disconnect(); };
-  }, []);
-  return <>
-    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
-    <span ref={marker} className="oh-story-bridge-marker" aria-hidden />
-    {target === undefined ? null : createPortal(<section className="oh-story-welcome" aria-label="Oh Story 使用引导">
-      <h2>Oh Story 已加载</h2>
-      <p>直接在下方输入框说你想写什么，比如「写一篇 8000 字的重生复仇短篇」，或输入 <code>/story</code>、<code>/short-drama</code>、<code>/novel-to-game quick</code>、<code>/video-recap</code>。写出第一个创作文件后，小说、短剧、游戏、视频工作台会自动出现。</p>
-      <ol>
-        <li>不选文件夹也能开始：作品会写进 DSH 自动建立的「默认工作区 / Default workspace」。</li>
-        <li>想放进自己的作品文件夹：点击左侧「工作区 / Workspaces」旁的「添加工作区 / Add workspace」，在系统弹出的文件夹窗口里选择，再在下方「选择工作区 / Choose workspace」中选中它。</li>
-        <li>输入框右下角显示模型名就说明已配置好；没有模型时，在「设置 → 模型」填入 API Key。只查看已有作品无需 API Key。</li>
-      </ol>
-    </section>, target)}
-  </>;
-}
-
 export function WorkbenchSeat({ SessionProvider, renderSlot }: WorkbenchSeatProps) {
-  return <SessionProvider empty={() => <WorkbenchWelcome />}>{renderSlot("oh-story.workspace", {})}</SessionProvider>;
+  return <SessionProvider>{renderSlot("oh-story.workspace", {})}</SessionProvider>;
 }
 
 export function argsOf(block: ToolCallViewProps["block"]): Record<string, unknown> {
@@ -84,7 +52,7 @@ export function RoleToolView({ block, inspect }: ToolCallViewProps) {
   const output = resultOf(block);
   const state = !("kind" in block) ? "running" : block.isError ? "error" : "done";
   return <details className="oh-story-role" data-state={state}>
-    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
+    <OnceWorkbenchStylesheet />
     <summary><span>✦ Role</span><strong>{role}</strong><em>{state === "running" ? "运行中" : state === "error" ? "失败" : "完成"}</em></summary>
     {output !== undefined && <pre>{output}</pre>}
     {inspect !== undefined && <button type="button" onClick={inspect}>在轨迹中检查</button>}
@@ -97,7 +65,7 @@ export function ProductionToolView({ block, inspect }: ToolCallViewProps) {
   const episode = typeof args.episode === "string" ? args.episode : "短剧";
   const state = !("kind" in block) ? "running" : block.isError ? "error" : "done";
   return <details className="oh-story-role" data-state={state}>
-    <style>{[styles, gameCanvasStyles, videoStudioStyles].join("\n")}</style>
+    <OnceWorkbenchStylesheet />
     <summary><span>▦ 生产</span><strong>{episode} · {action}</strong><em>{state === "running" ? "执行中" : state === "error" ? "失败" : "已应用"}</em></summary>
     {resultOf(block) !== undefined && <pre>{resultOf(block)}</pre>}
     {inspect !== undefined && <button type="button" onClick={inspect}>在轨迹中检查</button>}
@@ -105,7 +73,27 @@ export function ProductionToolView({ block, inspect }: ToolCallViewProps) {
 }
 
 /** Register only official DSH surfaces; the split bridge never replaces Chat. */
+interface ConfigFormsService {
+  get(entryId: string): WelcomeConfigForm;
+}
+
 export function apply(context: ClientContext): void {
+  const welcomeController = new WelcomeGuideController();
+  setWelcomeGuideController(welcomeController);
+  void context.inject(["configForms"], (child) => {
+    const configForms = child.get("configForms") as ConfigFormsService | undefined;
+    if (configForms === undefined) return;
+    const form = configForms.get("oh-story");
+    child.effect(() => welcomeController.connectForm(form));
+  });
+  context.slots.inject("plugins.bundle.config", () => context.slots.register({
+    name: "plugins.bundle.config",
+    key: "@dsh-miaowu/dsh"
+  }, ({ view }) => <><OnceWorkbenchStylesheet /><OhStoryPluginConfig view={view} controller={welcomeController} /></>));
+  context.slots.inject("conversation.hero.frame", () => context.slots.register({
+    name: "conversation.hero.frame",
+    id: "oh-story-welcome"
+  }, HeroWelcomeFrame));
   registerClientFeatures();
   registerSettingsFeature();
   context.slots.inject("shell.overlay", () => {

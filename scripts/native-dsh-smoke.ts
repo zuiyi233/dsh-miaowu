@@ -56,7 +56,7 @@ export function payloadMatches(value: unknown, pattern: RegExp): boolean {
 }
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const dshVersion = process.env.DSH_TEST_VERSION ?? process.argv[2] ?? "0.2.2-rc.1";
+const dshVersion = process.env.DSH_TEST_VERSION ?? process.argv[2] ?? "0.2.2-rc.5";
 /** Exact WebSocket route carrying every Typert Remote stream. */
 const REMOTE_STREAM_MUX_PATH = "/api/remote.mux";
 /** ChatFlow may wrap rows in its slot; nested process rows do not belong to the main tail. */
@@ -174,8 +174,8 @@ const analysisFixtureDocs: readonly { readonly path: string; readonly content: s
     content: "# 世界观\n\n## 势力\n\n## 云岚宗\n\n- **纳兰嫣然**：少宗主\n\n## 地理\n\n### 加玛圣城"
   }
 ];
-const roleReference = "story-setup/references/agent-references/writing-craft.md";
-const roleReferenceExcerpt = "贯穿道具：随情节改变意义";
+const roleReference = "story-setup/references/agent-references/flow-drafting.md";
+const roleReferenceExcerpt = "日更批次控制（串行逐章，单轮最多 3 章）";
 const roleSmokePrompt = "ROLE_RUNTIME_SMOKE：必须调用 oh_story_role 的 narrative-writer，并返回子角色结果。";
 const roleChildPrompt = `ROLE_CHILD_SMOKE：必须先调用 oh_story_bundled_reference 读取 ${roleReference}，确认内容包含“${roleReferenceExcerpt}”，再回复指定验证文本。`;
 const roleChildReply = "ROLE_CHILD_RESULT：narrative-writer 子 Agent 已读取打包参考并完成。";
@@ -1015,17 +1015,17 @@ async function main(): Promise<void> {
       "package/lib/index.js", "package/lib/client.js", "package/lib/oh-story/manifest.json", "package/lib/drama/manifest.json",
       "package/lib/novel-to-game/manifest.json",
       "package/lib/video-recap/manifest.json",
-      "package/lib/oh-story/skills/story-setup/references/agent-references/writing-craft.md",
-      "package/lib/oh-story/skills/story-setup/references/agent-references/cross-book-recall.md",
+      "package/lib/oh-story/skills/story-setup/references/agent-references/flow-drafting.md",
+      "package/lib/oh-story/skills/story-setup/references/agent-references/benchmark-style-load.md",
       "package/lib/drama/skills/short-drama/references/creator-documents.md",
       "package/lib/drama/skills/short-drama-breakdown/references/reconstruct.md",
-      "package/lib/drama/skills/short-drama-storyboard/references/comic-keyframe-lexicon.md",
-      "package/lib/novel-to-game/skills/novel-to-game/references/pipeline-contract.md",
-      "package/lib/video-recap/skills/video-recap/scripts/recap.py",
-      "package/lib/video-recap/skills/video-recap/scripts/recap_inspect.py",
+      "package/lib/drama/skills/short-drama-storyboard/references/keyframe-craft.md",
+      "package/lib/novel-to-game/skills/game-build/references/build-brief-contract.md",
+      "package/lib/video-recap/skills/video-recap/scripts/probe.py",
+      "package/lib/video-recap/skills/video-recap/scripts/tts.py",
       "package/python/comfyui_runner.py",
       "package/docs/comfyui.md",
-      "package/lib/video-recap/skills/video-reference/scripts/reference.py"
+      "package/lib/video-recap/skills/video-reference/scripts/analyze_reference.py"
     ]) {
       if (!entries.has(required)) throw new Error(`Plugin tarball is missing ${required}.`);
     }
@@ -1175,7 +1175,7 @@ async function main(): Promise<void> {
       const guides = await firstRunPage.evaluate("[...document.querySelectorAll('.oh-story-welcome, .oh-story-empty')].map((element) => element.getAttribute('aria-label'))");
       throw new Error(`First-launch guide never became visible (found: ${JSON.stringify(guides)})\nBrowser errors: ${JSON.stringify(firstRunErrors)}\n${await firstRunPage.locator("body").ariaSnapshot()}`, { cause: error });
     }
-    if (!/Oh Story 已加载|尚未检测到创作工程/u.test(await firstRunGuide.innerText())) {
+    if (!/Oh Story 已加载|尚未检测到创作工程|Oh Story 创作工作台|自动展开/u.test(await firstRunGuide.innerText())) {
       throw new Error("First launch did not explain how to open the workbench.");
     }
     // Check compact layout on a separate page so resizing does not switch the
@@ -1216,16 +1216,16 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
     const ohStorySkills = catalog.skills.filter((skill) => skill.name === "story" || skill.name.startsWith("story-") || skill.name === "browser-cdp");
     const dramaSkills = catalog.skills.filter((skill) => skill.name === "short-drama" || skill.name.startsWith("short-drama-"));
     const gameSkills = catalog.skills.filter((skill) => [
-      "novel-to-game", "novel-game-analyze", "game-concept", "game-world-design", "game-art-direction", "game-build", "game-qa"
+      "novel-to-game", "novel-game-analyze", "game-design", "game-build", "game-qa"
     ].includes(skill.name));
     const videoSkills = catalog.skills.filter((skill) => [
       "video-recap", "video-reference", "video-understanding", "video-script", "video-cut", "video-voiceover", "video-assemble"
     ].includes(skill.name));
     if (ohStorySkills.length !== 14) throw new Error(`Expected 14 Oh Story Skills, found ${String(ohStorySkills.length)}.`);
     if (dramaSkills.length !== 12) throw new Error(`Expected 12 Drama Skills, found ${String(dramaSkills.length)}.`);
-    if (gameSkills.length !== 7) throw new Error(`Expected 7 NovelToGame Skills, found ${String(gameSkills.length)}.`);
-    if (JSON.stringify(videoSkills.map((skill) => skill.name).sort()) !== JSON.stringify(["video-recap", "video-reference", "video-script"])) {
-      throw new Error(`Expected the three user-invocable video-recap entries, found ${videoSkills.map((skill) => skill.name).join(", ")}.`);
+    if (gameSkills.length !== 5) throw new Error(`Expected 5 NovelToGame Skills, found ${String(gameSkills.length)}.`);
+    if (JSON.stringify(videoSkills.map((skill) => skill.name).sort()) !== JSON.stringify(["video-recap", "video-reference"])) {
+      throw new Error(`Expected the two user-invocable video-recap entries, found ${videoSkills.map((skill) => skill.name).join(", ")}.`);
     }
     // Names alone cannot tell the plugin's bridged Skills from same-named copies found elsewhere.
     const foreignSkills = [...ohStorySkills, ...dramaSkills, ...gameSkills, ...videoSkills]
@@ -1251,7 +1251,23 @@ const bookWorkspace = await rpc<{ readonly workspace: { readonly workspaceId: st
     } catch (error) {
       throw new Error(`First-launch navigation failed: ${String(error)}\nBrowser errors: ${JSON.stringify(firstRunErrors)}\n${await firstRunPage.locator("body").ariaSnapshot()}`, { cause: error });
     }
-    await firstRunPage.getByRole("tablist", { name: "创作工作台" }).waitFor({ state: "visible", timeout: 20_000 });
+    try {
+      await firstRunPage.getByRole("tablist", { name: "创作工作台" }).waitFor({ state: "visible", timeout: 20_000 });
+    } catch (error) {
+      const domProbe = await firstRunPage.evaluate((storySessionId) => ({
+        storySessionId,
+        allSessions: [...document.querySelectorAll("[data-conversation-session]")].map((element) => element.getAttribute("data-conversation-session")),
+        surfaces: [...document.querySelectorAll(".oh-story-split-surface, .oh-story-empty-host, .oh-story-launcher")].map((element) => element.className),
+        contents: [...document.querySelectorAll("[data-conversation-content]")].map((element) => ({
+          attrs: [...element.attributes].map((attribute) => `${attribute.name}=${attribute.value}`).join(" "),
+          scroll: [...(element.querySelector("[data-conversation-scroll]")?.children ?? [])].map((child) => [...child.attributes].map((attribute) => `${attribute.name}=${attribute.value}`).join(" "))
+        }))
+      }), storySession.sessionId);
+      throw new Error(`Story workbench never showed its tabs.
+Browser errors: ${JSON.stringify(firstRunErrors)}
+DOM: ${JSON.stringify(domProbe)}
+${await firstRunPage.locator("body").ariaSnapshot()}`, { cause: error });
+    }
     await firstRunPage.locator(FIRST_RUN_GUIDE_SELECTOR).waitFor({ state: "detached", timeout: 10_000 });
     // DSH 0.1.7 opens a fresh home straight into a blank Session in its default workspace, so the
     // guide belongs to that blank state: it returns with that Session and retires once it starts.

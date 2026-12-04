@@ -4,46 +4,28 @@ import { relative, resolve } from "node:path";
 import { build, transform, type Plugin } from "esbuild";
 
 import { isLocalArtifactPath } from "../packages/dsh-plugin/build-path-policy.js";
+import { matchesExcludedPrefix } from "./asset-sync-utils.js";
+import { dramaPlatformGlue, dramaRoot } from "./drama-assets.js";
+import { ohStoryPlatformGlue, ohStoryRoot } from "./knowledge-assets.js";
+import { novelToGameRoot } from "./novel-to-game-assets.js";
+import { videoRecapPlatformGlue, videoRecapRoot } from "./video-recap-assets.js";
 
 const root = resolve(import.meta.dirname, "..");
 const packageRoot = resolve(root, "packages/dsh-plugin");
 const outputRoot = resolve(packageRoot, "lib");
-const ohStoryRoot = resolve(root, "packages/knowledge/oh-story");
-const dramaRoot = resolve(root, "packages/knowledge/drama");
-const novelToGameRoot = resolve(root, "packages/knowledge/novel-to-game");
-const videoRecapRoot = resolve(root, "packages/knowledge/video-recap");
 const dshMiaowuRoot = resolve(root, "packages/knowledge/dsh-miaowu");
-const platformGlue = [
-  "skills/story/assets/",
-  "skills/story/scripts/dashboard-server.mjs",
-  "skills/browser-cdp/scripts/setup-cdp-chrome.js",
+const ohStoryBundleExcluded = [
   "skills/story-long-scan/scripts/",
   "skills/story-short-scan/scripts/",
-  "skills/story-setup/references/antigravity/",
-  "skills/story-setup/references/codex/",
-  "skills/story-setup/references/generic/",
-  "skills/story-setup/references/openclaw/",
-  "skills/story-setup/references/opencode/",
-  "skills/story-setup/references/reasonix/",
-  "skills/story-setup/references/templates/",
-  "skills/story-setup/references/zcode/",
-  "skills/story-setup/references/deploy-antigravity.md",
-  "skills/story-setup/references/deploy-claude-code.md",
-  "skills/story-setup/references/deploy-codex.md",
-  "skills/story-setup/references/deploy-generic.md",
-  "skills/story-setup/references/deploy-openclaw.md",
-  "skills/story-setup/references/deploy-opencode.md",
-  "skills/story-setup/references/deploy-reasonix.md",
-  "skills/story-setup/references/deploy-zcode.md",
-  "skills/story-setup/scripts/deploy-antigravity-skills.py",
-  "skills/story-setup/scripts/generate-antigravity-agents.mjs",
-  "skills/story-setup/scripts/merge-antigravity-hooks.py",
-  "skills/story-setup/scripts/merge-claude-settings.py",
-  "skills/story-setup/scripts/merge-codex-hooks.py",
-  "skills/story-setup/scripts/copy-path-safety.py",
-  "skills/story-setup/UPGRADING.md"
-] as const;
+  ...ohStoryPlatformGlue
+    .filter((entry) => entry !== "story-long-analyze.zip")
+    .map((entry) => `skills/${entry}`)
+];
+const dramaBundleExcluded = dramaPlatformGlue.map((entry) => `skills/${entry}`);
+const videoRecapBundleExcluded = videoRecapPlatformGlue.map((entry) => `skills/${entry}`);
 
+// Fork panels still import their stylesheets with `?inline`; keep the loader so those
+// modules keep working while the workbench moves to the external stylesheet below.
 const inlineCss: Plugin = {
   name: "inline-css",
   setup(builder) {
@@ -53,7 +35,7 @@ const inlineCss: Plugin = {
     }));
     builder.onLoad({ filter: /.*/, namespace: "inline-css" }, async (args) => {
       // The text loader embeds the stylesheet verbatim, so minify it here: the
-      // browser bundle's 400 KB budget counts every raw comment and indent.
+      // browser bundle's 600 KB budget counts every raw comment and indent.
       const source = await readFile(args.path, "utf8");
       const { code } = await transform(source, { loader: "css", minify: true });
       return { contents: code, loader: "text" };
@@ -63,6 +45,26 @@ const inlineCss: Plugin = {
 
 await rm(outputRoot, { recursive: true, force: true });
 await mkdir(outputRoot, { recursive: true });
+
+// Emit a single minified external stylesheet for the workbench + tool cards so the Host can
+// serve it via `/api/oh-story/workbench.css` instead of inlining the shared styles into
+// `lib/client.js`. Fork panels keep their own `?inline` styles until they migrate too.
+const workbenchCssFiles = [
+  resolve(packageRoot, "src/client/plugin.css"),
+  resolve(packageRoot, "src/client/game-canvas.css"),
+  resolve(packageRoot, "src/client/video-studio.css"),
+  resolve(packageRoot, "src/client/tool-card.css")
+];
+const rawWorkbenchCss = (await Promise.all(workbenchCssFiles.map((file) => readFile(file, "utf8")))).join("\n");
+const minifiedWorkbenchCss = await transform(rawWorkbenchCss, {
+  loader: "css",
+  minify: true,
+  target: ["chrome120", "safari17"]
+});
+if (minifiedWorkbenchCss.code.trim() === "") {
+  throw new Error("Minified workbench.css asset is unexpectedly empty.");
+}
+await writeFile(resolve(outputRoot, "workbench.css"), minifiedWorkbenchCss.code, "utf8");
 
 await build({
   entryPoints: [resolve(packageRoot, "src/index.ts")],
@@ -87,15 +89,11 @@ await build({
   format: "cjs",
   platform: "browser",
   target: ["chrome120", "safari17"],
+  charset: "utf8",
   sourcemap: true,
   treeShaking: true,
   define: { "process.env.NODE_ENV": '"production"' },
-  // Full minification (syntax + whitespace + identifiers) keeps the shipped
-  // client bundle inside the 600 KB release budget as the workbench grows.
-  // Output UTF-8 directly: the default ASCII charset escapes every Chinese
-  // string to \uXXXX, which nearly doubles their byte cost.
   minify: true,
-  charset: "utf8",
   external: ["@deepseek-ai/*", "react", "react/jsx-runtime", "react-dom", "react-dom/client"],
   plugins: [inlineCss],
   banner: { js: "window.__ModuleLoader__.load({id:\"@dsh-miaowu/dsh\",factory:(require)=>{var module={exports:{}};var exports=module.exports;" },
@@ -112,13 +110,17 @@ await cp(ohStoryRoot, resolve(outputRoot, "oh-story"), {
   filter: (source) => {
     const bundledPath = relative(ohStoryRoot, source).replaceAll("\\", "/");
     return !isLocalArtifactPath(ohStoryRoot, source)
-      && !platformGlue.some((entry) => bundledPath === entry.replace(/\/$/u, "") || bundledPath.startsWith(entry));
+      && !matchesExcludedPrefix(bundledPath, ohStoryBundleExcluded);
   }
 });
 
 await cp(dramaRoot, resolve(outputRoot, "drama"), {
   recursive: true,
-  filter: (source) => !isLocalArtifactPath(dramaRoot, source)
+  filter: (source) => {
+    const bundledPath = relative(dramaRoot, source).replaceAll("\\", "/");
+    return !isLocalArtifactPath(dramaRoot, source)
+      && !matchesExcludedPrefix(bundledPath, dramaBundleExcluded);
+  }
 });
 
 await cp(novelToGameRoot, resolve(outputRoot, "novel-to-game"), {
@@ -128,7 +130,11 @@ await cp(novelToGameRoot, resolve(outputRoot, "novel-to-game"), {
 
 await cp(videoRecapRoot, resolve(outputRoot, "video-recap"), {
   recursive: true,
-  filter: (source) => !isLocalArtifactPath(videoRecapRoot, source)
+  filter: (source) => {
+    const bundledPath = relative(videoRecapRoot, source).replaceAll("\\", "/");
+    return !isLocalArtifactPath(videoRecapRoot, source)
+      && !matchesExcludedPrefix(bundledPath, videoRecapBundleExcluded);
+  }
 });
 
 await cp(dshMiaowuRoot, resolve(outputRoot, "dsh-miaowu"), {
@@ -158,20 +164,9 @@ if (!outlineCheck.stdout.includes("story-long-write.outline-contract")) {
 }
 
 for (const excluded of [
-  "oh-story/skills/browser-cdp/scripts/setup-cdp-chrome.js",
-  "oh-story/skills/story-long-scan/scripts",
-  "oh-story/skills/story-short-scan/scripts",
-  "oh-story/skills/story-setup/scripts/copy-path-safety.py",
-  "oh-story/skills/story-setup/scripts/deploy-antigravity-skills.py",
-  "oh-story/skills/story-setup/references/antigravity",
-  "oh-story/skills/story-setup/references/deploy-claude-code.md",
-  "video-recap/skills/video-recap/scripts/dashboard_server.py",
-  "video-recap/skills/video-recap/scripts/dashboard_data.py",
-  "video-recap/skills/video-recap/scripts/dashboard_io.py",
-  "video-recap/skills/video-recap/scripts/dashboard_runs.py",
-  "video-recap/skills/video-recap/scripts/dashboard_templates.py",
-  "video-recap/skills/video-recap/scripts/dashboard",
-  "video-recap/skills/video-recap/assets/dashboard"
+  ...ohStoryBundleExcluded.map((entry) => `oh-story/${entry.replace(/\/$/u, "")}`),
+  ...dramaPlatformGlue.map((entry) => `drama/skills/${entry.replace(/\/$/u, "")}`),
+  ...videoRecapPlatformGlue.map((entry) => `video-recap/skills/${entry.replace(/\/$/u, "")}`)
 ]) {
   const present = await access(resolve(outputRoot, excluded)).then(() => true, () => false);
   if (present) throw new Error(`Release bundle retained excluded platform/scraper code: ${excluded}`);

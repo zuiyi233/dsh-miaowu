@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -608,8 +608,12 @@ test("public npm verification retries missing metadata instead of accepting a nu
   );
 });
 
-test("release workflow publishes only fork tags and keeps immutable isolated publishers", async () => {
-  for (const workflow of ["ci.yml", "real-provider.yml", "release.yml"]) {
+test("all local actions are immutable and the release workflow has isolated publishers", async () => {
+  const workflows = (await readdir(path.join(".github", "workflows")))
+    .filter((name) => name.endsWith(".yml"))
+    .sort();
+  assert.ok(workflows.length >= 4, "expected all repository workflows to be discovered");
+  for (const workflow of workflows) {
     const source = await readFile(path.join(".github", "workflows", workflow), "utf8");
     for (const match of source.matchAll(/^\s*- uses:\s*([^\s#]+)/gm)) {
       assert.match(match[1], /@[a-f0-9]{40}$/i, `${workflow}: ${match[1]} is not full-SHA pinned`);

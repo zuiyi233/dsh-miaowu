@@ -21,11 +21,14 @@ from array import array
 import json
 import math
 import operator
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple, Optional, Sequence, Union
 
@@ -65,6 +68,7 @@ REMOTION_SOURCE_FILES = (
     "src/screen/ScreenText.tsx",
     "src/screen/tokens.ts",
     "src/screen/chrome.tsx",
+    "src/screen/Caption.tsx",
     "src/screen/Card.tsx",
     "src/screen/SystemPanel.tsx",
     "src/screen/TaskPanel.tsx",
@@ -77,17 +81,53 @@ REMOTION_COMPOSITION = "Overlay"
 # machine down mid-render. Raise this only after measuring the host.
 DEFAULT_REMOTION_CONCURRENCY = 2
 SUBTITLE_RENDERERS = ("ffmpeg", "remotion")
+SCREEN_TEXT_MODES = ("auto", "remotion", "ffmpeg", "off")
+FFMPEG_SCREEN_TEXT_STYLES = frozenset({"caption"})
 
 CUT_HEADING = re.compile(r"^##\s+(CUT-[^\s·]+)\s*(?:·\s*(.*))?$")
 MOTION_HEADING = re.compile(r"^##\s+(MOTION-[^\s·]+)")
-FIELD = re.compile(r"^-\s*([^：]+)：\s*(.*)$")
-UNUSED_LINE = re.compile(r"^-\s*未采用镜头：\s*(.*)$")
-# A source line is "MOTION-... · relative/path". The separator is the same
-# middle dot the storyboard uses for reference slots, so the two documents read
-# alike; a plain slash would collide with the path itself. A still cut -- the
-# static 漫剧 route, keyframes and voiceover -- names the storyboard shot or the
-# image prompt its picture answers to instead.
-SOURCE = re.compile(r"^((?:MOTION|SHOT|IMG)-\S+)\s*·\s*(.+?)\s*$")
+GROUP_HEADING = re.compile(r"^##\s+(GROUP-[^\s·]+)")
+MOTION_REFERENCE = re.compile(r"MOTION-[A-Za-z0-9-]+")
+FIELD = re.compile(r"^[ \t　]*[-*+][ \t　]+([^：:\n]+?)[ \t]*[：:][ \t]*(.*)$")
+_EMPHASIZED_COLON_FIELD = re.compile(
+    r"^[ \t　]*[-*+][ \t　]+"
+    r"(?:"
+    r"\*\*\*([^：:\n*]+?)[ \t　]*[：:][ \t　]*\*\*\*"
+    r"|___([^：:\n_]+?)[ \t　]*[：:][ \t　]*___"
+    r"|\*\*([^：:\n*]+?)[ \t　]*[：:][ \t　]*\*\*"
+    r"|__([^：:\n_]+?)[ \t　]*[：:][ \t　]*__"
+    r"|(?<!\*)\*([^：:\n*]+?)[ \t　]*[：:][ \t　]*\*(?!\*)"
+    r"|(?<!_)_([^：:\n_]+?)[ \t　]*[：:][ \t　]*_(?!_)"
+    r")"
+    r"[ \t　]*(.*)$"
+)
+UNUSED_LINE = re.compile(
+    r"^[ \t　]*[-*+][ \t　]+"
+    r"(?:"
+    r"\*\*\*未采用镜头[ \t　]*[：:][ \t　]*\*\*\*"
+    r"|___未采用镜头[ \t　]*[：:][ \t　]*___"
+    r"|\*\*未采用镜头[ \t　]*[：:][ \t　]*\*\*"
+    r"|__未采用镜头[ \t　]*[：:][ \t　]*__"
+    r"|(?<!\*)\*未采用镜头[ \t　]*[：:][ \t　]*\*(?!\*)"
+    r"|(?<!_)_未采用镜头[ \t　]*[：:][ \t　]*_(?!_)"
+    r"|(?:\*\*\*未采用镜头\*\*\*|___未采用镜头___|\*\*未采用镜头\*\*|__未采用镜头__|(?<!\*)\*未采用镜头\*(?!\*)|(?<!_)_未采用镜头_(?!_)|未采用镜头)"
+    r"[ \t　]*[：:]"
+    r")"
+    r"[ \t　]*(.*)$"
+)
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)\r?$", re.MULTILINE)
+_INLINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)([^\r\n]*?)(?<!`)\1(?!`)")
+_COPYABLE_BLOCK_RE = re.compile(
+    r"^###[ \t\u3000]+(?:可复制提示词|首帧提示词|尾帧提示词)[ \t\u3000]*\r?$",
+    re.MULTILINE,
+)
+_COPYABLE_END_RE = re.compile(r"^#{1,6}[ \t\u3000]+", re.MULTILINE)
+# A source line is "MOTION-... · relative/path" (or "GROUP-... · relative/path").
+# The separator is the same middle dot the storyboard uses for reference slots,
+# so the two documents read alike; a plain slash would collide with the path
+# itself. A still cut -- the static 漫剧 route, keyframes and voiceover -- names
+# the storyboard shot or the image prompt its picture answers to instead.
+SOURCE = re.compile(r"^((?:MOTION|GROUP|SHOT|IMG)-\S+)\s*·\s*(.+?)\s*$")
 IMAGE_DOCUMENT = "图片提示词.md"
 IMAGE_HEADING = re.compile(r"^##\s+(IMG-[^\s·]+)")
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
@@ -125,8 +165,12 @@ STILL_AUDIO = (48000, "stereo")
 VOICE_FIELD = re.compile(r"^配音(?:\s*(\d+))?$")
 VOICE = re.compile(r"^\s*(-?[0-9]+(?:\.[0-9]+)?)\s+(.+?)\s*$")
 VOICE_OVERRUN = 0.05
-# A sound line's trailing 「（起点：<秒>；增益：<dB>）」, either or both, in any order.
-SOUND_OPTIONS = re.compile(r"[（(]\s*((?:起点|增益)[：:][^（）()]*)[）)]\s*$")
+VOICE_OVERLAP_NOTICE = 0.50
+ASPECT_RATIO_TOLERANCE = 0.03
+# A sound line's trailing 「（起点：<秒>；增益：<dB>；叠音）」, in any order.
+SOUND_OPTIONS = re.compile(
+    r"[（(]\s*((?:(?:起点|增益)[：:]|叠音(?=\s*(?:[；;）)]|$)))[^（）()]*)[）)]\s*$"
+)
 SOUND_OPTION = re.compile(r"^(起点|增益)[：:]\s*([+-]?[0-9]+(?:\.[0-9]+)?)\s*(dB)?$", re.I)
 # What counts as audible in a voice file: a 20 ms window within this many dB of
 # its loudest window. TTS pads each line with a breath of silence at both ends;
@@ -135,11 +179,35 @@ SOUND_OPTION = re.compile(r"^(起点|增益)[：:]\s*([+-]?[0-9]+(?:\.[0-9]+)?)\
 AUDIBLE_RANGE_DB = 40.0
 AUDIBLE_WINDOW = 0.02
 AUDIBLE_RATE = 8000
-SUBTITLE_WINDOW = re.compile(r"^\s*([0-9.]+)\s*[-–~]\s*([0-9.]+)\s*$")
+# BEGIN SHARED: time_range
+# A time range in 剪辑单.md: any dash an input method produces (`-–—－−~～`)
+# separates the two seconds, and each side is one plain decimal -- `2`, `0.5`
+# or `.5` -- so `1..5` is refused instead of crashing float().
+RANGE_DASH = r"[-–—－−~～]"
+SECONDS = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_INLINE_CUE_RE = re.compile(rf"^\s*({SECONDS})\s*{RANGE_DASH}\s*({SECONDS})\s+(.+?)\s*$")
+
+
+def inline_subtitle_timing(value: str) -> tuple[float, float, str] | None:
+    """`0.20-1.40 台词` on an unnumbered `字幕：` line -> (start, end, text).
+
+    Both ends must be written as decimals: a line of dialogue that opens with a
+    range -- `3-5 天内交货`, `3.5-5 折` -- is dialogue, not timing.
+    """
+    found = _INLINE_CUE_RE.match(value)
+    if found is None or "." not in found.group(1) or "." not in found.group(2):
+        return None
+    return float(found.group(1)), float(found.group(2)), found.group(3)
+# END SHARED: time_range
+_RANGE_DASH = RANGE_DASH
+_SECONDS = SECONDS
+SUBTITLE_WINDOW = re.compile(rf"^\s*({_SECONDS})\s*{_RANGE_DASH}\s*({_SECONDS})\s*$")
 # One shot can carry several lines: an exchange of three is one shot, not three.
 # Numbered fields keep them ordered and let each one state its own window.
 SUBTITLE_FIELD = re.compile(r"^字幕(?:\s*(\d+))?$")
-SUBTITLE_CUE = re.compile(r"^\s*([0-9.]+)\s*[-–~]\s*([0-9.]+)\s+(.+?)\s*$")
+SUBTITLE_CUE = re.compile(
+    rf"^\s*({_SECONDS})\s*{_RANGE_DASH}\s*({_SECONDS})\s+(.+?)\s*$"
+)
 # Burned subtitles follow GY/T 288 and short-drama practice: no closing
 # punctuation, a pause inside a line shows as a full-width space, and ？ ！ stay
 # because they change how the line reads. Only the burned text changes: the cut
@@ -153,25 +221,413 @@ SUBTITLE_END_MARKS = "".join(
 )
 # One line on screen: a longer line is split at its pauses into cues shown one
 # after another, each given a share of the window by its character count.
+# CJK lines cap at 12 visible characters; space-delimited Latin/English lines
+# wrap on word boundaries at 40 characters so words are never chopped mid-word.
 SUBTITLE_MAX_VISIBLE = 12
+SUBTITLE_MAX_LATIN = 40
+# Scripts written without spaces between words; any other letters wrap on spaces.
+# Scripts that separate words with spaces. Only a line written entirely in
+# these wraps on word boundaries; anything else -- CJK, kana, Hangul, Thai, Lao,
+# Khmer, Myanmar, or a script not listed -- keeps the per-character split, which
+# always respects the line limit.
+_SPACED_SCRIPTS = (
+    "LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "GEORGIAN", "HEBREW", "ARABIC",
+    "DEVANAGARI", "BENGALI", "GURMUKHI", "GUJARATI", "TAMIL", "TELUGU", "KANNADA",
+    "MALAYALAM",
+)
 # 「字幕：… （重点：词｜词）」 marks words to highlight; they must occur in the line.
 SUBTITLE_KEYWORDS = re.compile(r"[（(]重点[：:]\s*(.+?)\s*[）)]\s*$")
 # Colour by who is speaking, read from 剧本.md rather than written again here:
-# `[VO] 系统：` is the system voice, any other `[VO]` an inner or narrating voice.
-SPOKEN_LINE = re.compile(
-    r"^\s*(?:\[(VO|OS)\]\s*)?([^\s：:\[\]（(]+)(?:[（(][^）)]*[）)])?\s*[：:]\s*(.+?)\s*$"
+# `[VO] 系统：` / `[VO] System:` is the system voice, any other `[VO]` an inner or narrating voice.
+# BEGIN SHARED: dialogue
+# 剧本.md dialogue, as `short-drama-write/references/screenplay-format.md` §3.2
+# defines it: `角色名（可选提示）：台词`. A Chinese screenplay puts a full-width
+# `：` after the speaker; a half-width `:` is dialogue only for a declared or
+# recurring speaker, and inside a `[VO]` / `[OS]` line. Every reader -- the write
+# skill's estimate, the cross-document checker, the dashboard and the edit
+# tool -- reads speakers through this one grammar.
+DIALOGUE_WS = r"[ \t　]"
+MAX_SPEAKER_LENGTH = 40
+VOICED_TAGS = frozenset({"VO", "OS"})
+PRODUCTION_TAGS = ("VO", "OS", "SFX", "画面文字", "连续性", "转场")
+# A clock (`07:30`) or a URL scheme is never a speaker.
+NOT_SPEAKER_PREFIX = (
+    r"(?!\d{1,2}[:：]\d{2}(?:\D|$))"
+    r"(?![A-Za-z][A-Za-z0-9+.-]*://)"
+    r"(?!(?:https?|ftp|mailto|file|ws|wss):(?://|\s|$))"
 )
-SYSTEM_SPEAKER = "系统"
-# The same values as the Remotion layer's `src/screen/tokens.ts`.
-SUBTITLE_COLOURS = {"line": "#FFFFFF", "vo": "#9FE8FF", "system": "#3FE0FF"}
-SUBTITLE_KEYWORD_COLOUR = "#FFD400"
+SPEAKER_TOKEN = r"[^\s：:（）()\[\]#，。！？；,!?;—]+"
+SPEAKER_LABEL = (
+    rf"(?=.{{1,{MAX_SPEAKER_LENGTH}}}(?:{DIALOGUE_WS}*[（(]|：|:))"
+    rf"{SPEAKER_TOKEN}(?: {SPEAKER_TOKEN}){{0,3}}"
+)
+OPTIONAL_CUE = (
+    rf"(?:{DIALOGUE_WS}*(?:（(?P<cue_fw>[^（）\r\n]+)）|\((?P<cue_hw>[^()\r\n]+)\)))?"
+)
+OPTIONAL_CUE_UNNAMED = rf"(?:{DIALOGUE_WS}*(?:（[^（）\r\n]+）|\([^()\r\n]+\)))?"
+# Any speaker, full-width colon: dialogue when the speaker is declared, otherwise
+# a colon-led phrase the write owner must sort out (`第二格：…`).
+FULLWIDTH_DIALOGUE_RE = re.compile(
+    rf"^{NOT_SPEAKER_PREFIX}(?P<speaker>{SPEAKER_LABEL}){OPTIONAL_CUE}："
+    rf"{DIALOGUE_WS}*(?P<text>\S[\s\S]*)$"
+)
+# Either colon: a declared speaker's line, or the body of a `[VO]` / `[OS]` tag.
+DIALOGUE_LINE_RE = re.compile(
+    rf"^{NOT_SPEAKER_PREFIX}(?P<speaker>{SPEAKER_LABEL}){OPTIONAL_CUE}[：:]"
+    rf"{DIALOGUE_WS}*(?P<text>\S[\s\S]*)$"
+)
+ASCII_DIALOGUE_HEAD_RE = re.compile(
+    rf"^{NOT_SPEAKER_PREFIX}{SPEAKER_LABEL}{OPTIONAL_CUE_UNNAMED}:{DIALOGUE_WS}*\S"
+)
+PRODUCTION_TAG_RE = re.compile(
+    r"^\[(?P<tag>VO|OS|SFX|画面文字|连续性|转场)\]\s*(?P<body>\S[\s\S]*)$"
+)
+ANY_TAG_RE = re.compile(r"^\[(?P<tag>[^\]\r\n]+)\]")
+MALFORMED_TAG_RE = re.compile(r"^\[(?:VO|OS|SFX|画面文字|连续性|转场)(?:\s|：|:)")
+# `人物：` declares the cast, before the first scene or right under a scene heading.
+CAST_LINE_RE = re.compile(
+    rf"^{DIALOGUE_WS}*(?:[-*+]{DIALOGUE_WS}+)?(?:人物{DIALOGUE_WS}*[：:]|"
+    rf"(?P<m>\*\*\*|___|\*\*|__|\*|_)人物(?:{DIALOGUE_WS}*(?P=m){DIALOGUE_WS}*[：:]"
+    rf"|{DIALOGUE_WS}*[：:]{DIALOGUE_WS}*(?P=m))"
+    rf"){DIALOGUE_WS}*(?P<body>.*)$"
+)
+CAST_PLACEHOLDERS = frozenset(
+    {
+        "无", "暂无", "待定", "待补", "待确认", "待填", "填写", "未定", "略", "空", "未知",
+        "tbd", "todo", "tba", "none", "null", "n/a", "na", "nil",
+    }
+)
+DIALOGUE_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+CLOCK_PREFIX_RE = re.compile(r"^\d{1,2}[:：]\d{2}(?=\D|$)")
+URL_SCHEME_NON_SPEAKER_RE = re.compile(r"^(?:https?|ftp|mailto|file|ws|wss)$", re.IGNORECASE)
+BARE_INTEGER_RE = re.compile(r"^(?:[0０]+|[1-9１-９]\d*)$")
+DISQUALIFYING_SPEAKER_PUNCT_RE = re.compile(r"[，。！？；、,;!?”“’‘\"—…《》<>\[\]【】]")
+
+
+def is_placeholder_cast_token(token: str) -> bool:
+    return (
+        not token
+        or token.lower() in CAST_PLACEHOLDERS
+        or token.startswith(("【", "[", "<", "〈", "《", "{"))
+        or token.endswith(("】", "]", ">", "〉", "》", "}"))
+        or (token.startswith("__") and token.endswith("__"))
+        or re.fullmatch(r"[-–—.~…？?＊*＿_]+", token) is not None
+    )
+
+
+def parse_cast_speakers(raw_body: str) -> set[str]:
+    """Valid speaker names from a `人物：` declaration body."""
+    cleaned = DIALOGUE_COMMENT_RE.sub("", raw_body).strip()
+    previous: Optional[str] = None
+    while previous != cleaned:
+        previous = cleaned
+        cleaned = re.sub(r"（[^（）]*）|\([^()]*\)", "", cleaned)
+    cleaned = re.sub(
+        r"[。．；;，,、\s]+$", "", re.sub(r"(?i)\bn\s*/\s*a\b", "", cleaned)
+    ).strip()
+    if not cleaned or is_placeholder_cast_token(cleaned):
+        return set()
+    speakers: set[str] = set()
+    # Only explicit list separators split the cast: a space may sit inside one
+    # name (陈 默, Dr. Lin), so guessing from spacing splits or merges wrongly.
+    for raw_item in re.split(r"[、，,；;｜|/]+", cleaned):
+        normalized = " ".join(re.sub(r"[。．]+$", "", raw_item.strip()).strip().split())
+        if (
+            not is_placeholder_cast_token(normalized)
+            and len(normalized) <= MAX_SPEAKER_LENGTH
+            and FULLWIDTH_DIALOGUE_RE.fullmatch(f"{normalized}：占位") is not None
+        ):
+            speakers.add(normalized)
+    return speakers
+
+
+def is_latin_speaker_phrase(name: str) -> bool:
+    tokens = name.split()
+    if not (1 <= len(tokens) <= 4 and len(name) <= MAX_SPEAKER_LENGTH):
+        return False
+    has_latin = False
+    for ch in name:
+        if ch.isspace() or ch in ".-'’" or (ch.isascii() and ch.isdigit()):
+            continue
+        if ch.isalpha() and "LATIN" in unicodedata.name(ch, ""):
+            has_latin = True
+            continue
+        return False
+    return has_latin
+
+
+def is_plausible_auto_speaker(candidate: str, occurrences: int) -> bool:
+    """Structural-only speaker filter when no `人物：` is declared."""
+    name = " ".join(candidate.split())
+    if (
+        not name
+        or len(name) > MAX_SPEAKER_LENGTH
+        or name.startswith(("[", "【"))
+        or CLOCK_PREFIX_RE.match(name) is not None
+        or URL_SCHEME_NON_SPEAKER_RE.fullmatch(name) is not None
+        or BARE_INTEGER_RE.fullmatch(name) is not None
+        or DISQUALIFYING_SPEAKER_PUNCT_RE.search(name) is not None
+    ):
+        return False
+    if occurrences >= 2 or is_latin_speaker_phrase(name):
+        return True
+    return 1 <= len(re.sub(r"[\s.\-·・]", "", name)) <= 6
+
+
+def _starts_another_block(line: str) -> bool:
+    return (
+        DIALOGUE_LINE_RE.fullmatch(line) is not None
+        or ASCII_DIALOGUE_HEAD_RE.match(line) is not None
+        or PRODUCTION_TAG_RE.fullmatch(line) is not None
+        or ANY_TAG_RE.match(line) is not None
+        or MALFORMED_TAG_RE.match(line) is not None
+    )
+
+
+def discover_speakers(paragraphs: Iterable[str]) -> frozenset[str]:
+    """Speakers of a screenplay with no `人物：`, from its in-scene paragraphs.
+
+    A name counts once it opens a line with a full-width colon or a `[VO]` /
+    `[OS]` line, or opens two lines with any colon -- and still looks like a name.
+    """
+    counts: dict[str, int] = {}
+    strong: dict[str, int] = {}
+
+    def record(raw: str, is_strong: bool) -> None:
+        name = " ".join(raw.split())
+        counts[name] = counts.get(name, 0) + 1
+        if is_strong:
+            strong[name] = strong.get(name, 0) + 1
+
+    for raw in paragraphs:
+        paragraph = DIALOGUE_COMMENT_RE.sub("", raw).strip()
+        lines = [line.strip() for line in paragraph.splitlines() if line.strip()]
+        if len(lines) > 1 and any(_starts_another_block(line) for line in lines[1:]):
+            continue
+        tag = PRODUCTION_TAG_RE.fullmatch(paragraph)
+        if tag and tag.group("tag") in VOICED_TAGS:
+            voice = DIALOGUE_LINE_RE.fullmatch(tag.group("body"))
+            if voice:
+                record(voice.group("speaker"), True)
+        elif not (tag or ANY_TAG_RE.match(paragraph) or MALFORMED_TAG_RE.match(paragraph)):
+            fullwidth = FULLWIDTH_DIALOGUE_RE.fullmatch(paragraph)
+            if fullwidth is not None:
+                record(fullwidth.group("speaker"), True)
+            else:
+                either = DIALOGUE_LINE_RE.fullmatch(paragraph)
+                if either is not None:
+                    record(either.group("speaker"), False)
+
+    return frozenset(
+        name
+        for name, count in counts.items()
+        if (strong.get(name, 0) >= 1 or count >= 2) and is_plausible_auto_speaker(name, count)
+    )
+
+
+def spoken_line(
+    paragraph: str, speakers: Iterable[str]
+) -> Optional[tuple[str, re.Match[str]]]:
+    """`(tag, match)` when the paragraph is a spoken line, else None.
+
+    `tag` is `VO`, `OS` or `""`; the match carries `speaker`, `cue_fw` / `cue_hw`
+    and `text`. `[VO]` / `[OS]` lines speak whoever they name; a plain line only
+    when its speaker is one of `speakers`. A paragraph whose later line opens
+    another block lacks a separator and is not a spoken line.
+    """
+    active = frozenset(speakers)
+    text = DIALOGUE_COMMENT_RE.sub("", paragraph).strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if len(lines) > 1:
+        for line in lines[1:]:
+            later = DIALOGUE_LINE_RE.fullmatch(line)
+            if (later is not None and later.group("speaker") in active) or (
+                FULLWIDTH_DIALOGUE_RE.fullmatch(line) is not None
+                or ASCII_DIALOGUE_HEAD_RE.match(line) is not None
+                or PRODUCTION_TAG_RE.fullmatch(line) is not None
+                or ANY_TAG_RE.match(line) is not None
+                or MALFORMED_TAG_RE.match(line) is not None
+            ):
+                return None
+    tag = PRODUCTION_TAG_RE.fullmatch(text)
+    if tag is not None:
+        if tag.group("tag") not in VOICED_TAGS:
+            return None
+        voice = DIALOGUE_LINE_RE.fullmatch(tag.group("body"))
+        return (tag.group("tag"), voice) if voice is not None else None
+    if ANY_TAG_RE.match(text) or MALFORMED_TAG_RE.match(text):
+        return None
+    plain = DIALOGUE_LINE_RE.fullmatch(text)
+    if plain is not None and plain.group("speaker") in active:
+        return ("", plain)
+    return None
+
+
+# `[VO]` / `[OS]` belong at the head of the line. Written after the speaker
+# (`系统音（冰冷机械音）[VO]：…`, `林晚[OS]：…`) the line matches no dialogue
+# grammar and would silently read as action.
+MISPLACED_VOICE_TAG_RE = re.compile(
+    rf"^{NOT_SPEAKER_PREFIX}(?P<speaker>{SPEAKER_LABEL}){OPTIONAL_CUE}"
+    rf"{DIALOGUE_WS}*\[(?P<tag>VO|OS)\]{OPTIONAL_CUE_UNNAMED}{DIALOGUE_WS}*[：:]"
+)
+
+
+def misplaced_voice_tag(paragraph: str) -> Optional[str]:
+    """The `VO` / `OS` tag written after the speaker's name, or None.
+
+    Checks the paragraph's first line; a correct line-leading tag never matches.
+    """
+    text = DIALOGUE_COMMENT_RE.sub("", paragraph).strip()
+    first = text.splitlines()[0].strip() if text else ""
+    if not first or ANY_TAG_RE.match(first):
+        return None
+    found = MISPLACED_VOICE_TAG_RE.match(first)
+    return found.group("tag") if found is not None else None
+
+
+# A fenced example in 剧本.md is not screenplay. The opener follows CommonMark:
+# up to three spaces of indent, three or more backticks or tildes, and a
+# backtick fence whose info string contains a backtick is not a fence.
+SCREENPLAY_FENCE_OPEN_RE = re.compile(r"^[ \t\u3000]{0,3}(`{3,}|~{3,})([^\r\n]*)$")
+
+
+def fence_open(line_text: str) -> Optional[tuple[str, int]]:
+    """The fence character and length if `line_text` opens a fenced block."""
+    match = SCREENPLAY_FENCE_OPEN_RE.match(line_text)
+    if match is None or (match.group(1)[0] == "`" and "`" in match.group(2)):
+        return None
+    return match.group(1)[0], len(match.group(1))
+
+
+def fence_close(line_text: str, fence_char: str, min_length: int) -> bool:
+    """Whether `line_text` closes a fence opened with `fence_char` × `min_length`."""
+    return (
+        re.match(
+            rf"^[ \t\u3000]{{0,3}}{re.escape(fence_char)}{{{min_length},}}[ \t\u3000]*$",
+            line_text,
+        )
+        is not None
+    )
+
+
+WORD_SCRIPTS = ("LATIN", "CYRILLIC", "GREEK")
+WORD_JOINERS = frozenset("'’-")
+_VOICED_CJK_PUNCT_RE = re.compile(r"[，。！？、；：「」『』《》【】￥…]")
+_VOICED_NUMERIC_CUE_RE = re.compile(r"[$€£¢%/!?.]")
+
+
+def strip_comments_and_format_chars(text: str) -> str:
+    return "".join(
+        ch for ch in DIALOGUE_COMMENT_RE.sub("", text) if unicodedata.category(ch) != "Cf"
+    )
+
+
+def spoken_characters(line: str) -> int:
+    """Characters on the page that are spoken: no whitespace, comments or directions.
+
+    This is the `dialogue_characters` the estimate reports and the dashboard
+    shows; `voiced_units` below is what pacing prices (punctuation is silent).
+    """
+    return len(
+        re.sub(r"\s", "", re.sub(r"（[^）]*）|\([^)]*\)", "", strip_comments_and_format_chars(line)))
+    )
+
+
+def is_word_letter(character: str) -> bool:
+    return character.isalpha() and any(
+        script in unicodedata.name(character, "") for script in WORD_SCRIPTS
+    )
+
+
+def voiced_units(line: str, *, prefer_words: bool = False) -> tuple[int, int]:
+    """What a speaker actually pronounces, as (characters, words).
+
+    Directions in brackets, whitespace, punctuation and symbols are silent;
+    Latin, Cyrillic and Greek count as words, everything else per character.
+    """
+    cleaned = strip_comments_and_format_chars(line)
+    text = "".join(
+        ch
+        for ch in unicodedata.normalize("NFC", re.sub(r"（[^）]*）|\([^)]*\)", "", cleaned))
+        if unicodedata.category(ch) != "Cf"
+    )
+    characters = words = 0
+    digit_runs: list[int] = []
+    position, length = 0, len(text)
+    while position < length:
+        character = text[position]
+        if is_word_letter(character) or character.isdigit():
+            end, has_letter, digits = position, False, 0
+            while end < length:
+                current = text[end]
+                if is_word_letter(current):
+                    has_letter = True
+                elif unicodedata.category(current).startswith("M"):
+                    pass
+                elif current.isdigit():
+                    digits += 1
+                elif (
+                    not has_letter
+                    and digits > 0
+                    and current in ".,"
+                    and end + 1 < length
+                    and text[end + 1].isdigit()
+                ):
+                    pass
+                elif not (
+                    current in WORD_JOINERS
+                    and end + 1 < length
+                    and (is_word_letter(text[end + 1]) or text[end + 1].isdigit())
+                ):
+                    break
+                end += 1
+            if has_letter:
+                words += 1
+            else:
+                digit_runs.append(digits)
+            position = end
+            continue
+        if not character.isspace() and unicodedata.category(character)[0] not in "PMSC":
+            characters += 1
+        position += 1
+    if (words and not characters) or (
+        not words
+        and not characters
+        and digit_runs
+        and _VOICED_CJK_PUNCT_RE.search(text) is None
+        and (prefer_words or _VOICED_NUMERIC_CUE_RE.search(text) is not None)
+    ):
+        words += len(digit_runs)
+    else:
+        characters += sum(digit_runs)
+    return characters, words
+# END SHARED: dialogue
+# A line that opens a spoken block: the shared speaker grammar, either colon,
+# optionally inside `[VO]` / `[OS]`. Only `[VO]` matters for colour, so a plain
+# colon-led line just starts a new block here.
+SPOKEN_BLOCK_HEAD = re.compile(
+    rf"^(?:\[(VO|OS)\]{DIALOGUE_WS}*)?{NOT_SPEAKER_PREFIX}({SPEAKER_LABEL})"
+    rf"{OPTIONAL_CUE_UNNAMED}[：:]{DIALOGUE_WS}*(.*)$"
+)
+NON_SPOKEN_TAG_LINE = re.compile(r"^\s*\[(?!(?:VO|OS)\])[^\]\r\n]+\]")
+# The system voice is a speaker whose name ends in 系统 / System (签到系统,
+# AI SYSTEM), not any name that merely contains it (系统管理员老王 is a person).
+_SYSTEM_SPEAKER = re.compile(r"(?:系统|(?<![A-Za-z])system)$", re.I)
 # Text the picture had to leave blank -- a system panel, a countdown, follower
 # counts on a monitor -- because video models garble it. It is drawn here, over
 # the finished picture, and every item must come from a [画面文字] line.
 SCREEN_TEXT_FIELD = re.compile(r"^画面文字(?:\s*(\d+))?$")
-SCREEN_TEXT_STYLES = {"卡片": "card", "系统面板": "system", "任务面板": "task", "角标": "corner"}
+SCREEN_TEXT_STYLES = {
+    "字卡": "caption",
+    "卡片": "card",
+    "系统面板": "system",
+    "任务面板": "task",
+    "角标": "corner",
+}
 SCREEN_TEXT = re.compile(
-    r"^\s*([0-9.]+)\s*[-–~]\s*([0-9.]+)\s+(" + "|".join(SCREEN_TEXT_STYLES) + r")\s+(.+?)\s*$"
+    rf"^\s*({_SECONDS})\s*{_RANGE_DASH}\s*({_SECONDS})\s+("
+    + "|".join(SCREEN_TEXT_STYLES)
+    + r")\s+(.+?)\s*$"
 )
 SCREEN_TEXT_ITEM_SEPARATOR = "｜"
 COUNTDOWN = re.compile(r"[（(]倒计时[：:]\s*([0-9]+(?:\.[0-9]+)?|接续)\s*[）)]\s*$")
@@ -179,9 +635,17 @@ COUNTDOWN_STYLES = {"任务面板", "角标"}
 # 「现金 10 万（传说）」: an item's rarity sets its colour. Unmarked items are 稀有.
 RARITY = re.compile(r"[（(](传说|史诗|稀有)[）)]$")
 RARITY_STYLES = {"系统面板", "任务面板"}
-# The three panels share the top of the frame; the chip has its own corner.
-SCREEN_TEXT_SLOTS = {"卡片": "面板", "系统面板": "面板", "任务面板": "面板", "角标": "角标"}
+# Caption and the three panels share the main upper-frame slot; the chip has its own corner.
+SCREEN_TEXT_SLOTS = {
+    "字卡": "面板",
+    "卡片": "面板",
+    "系统面板": "面板",
+    "任务面板": "面板",
+    "角标": "角标",
+}
 SCREENPLAY_SCREEN_TEXT = re.compile(r"^\s*\[画面文字\]\s*(.+?)\s*$", re.MULTILINE)
+SCREENPLAY_SCENE_HEADING = re.compile(r"^##\s+(?:[A-Za-z0-9]+-)*SC[0-9]+\b(.*)$", re.MULTILINE)
+PROGRESS_ITEM = re.compile(r"^\s*([0-9][0-9,]*)\s*[/／]\s*([0-9][0-9,]*)\s*$")
 # Two pieces of the same screen text that meet at a cut are one piece on
 # screen: a chip that persists across five shots must not re-enter five times.
 SCREEN_TEXT_JOIN_GAP = 0.05
@@ -217,6 +681,7 @@ SHOT_HEADING = re.compile(r"^##\s+(SHOT-[^\s·]+)")
 SHOT_REFERENCE = re.compile(r"SHOT-[A-Za-z0-9-]+")
 # The same scene-id shape the cross-document checker accepts, season prefix included.
 SCENE_ID = re.compile(r"(?:[A-Za-z0-9]+-)+SC[0-9]+")
+QUOTED_SPAN = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"')
 # verify reads the delivered film at this size in grey, one value per pixel.
 FRAME_PROBE_SIZE = (90, 160)
 # A frame is suspect when it differs from both neighbours by more than this
@@ -250,7 +715,6 @@ TOLERANCE = 0.005
 # ffmpeg's `noise` strength runs to 100, which is snow, not grain. The useful
 # band for a finished film is single digits; the cap keeps a typo from shipping
 # a broken-signal look that measures perfectly fine.
-GRAIN_LIMIT = 20.0
 
 
 class EditError(Exception):
@@ -350,10 +814,17 @@ class Cut(NamedTuple):
     move: Optional[CameraMove] = None
     voices: tuple[Voice, ...] = ()
     bed: Optional[Bed] = None
+    # 「重放：<叙事理由>」 explicitly permits reusing overlapping source video frames.
+    replay: Optional[str] = None
+    # Per-voice 「（叠音）」 flags aligned with `voices`, keeping `Voice` a 4-tuple.
+    voice_overlaps: tuple[bool, ...] = ()
 
     @property
     def still(self) -> bool:
-        return not self.motion.startswith("MOTION-")
+        return not self.motion.startswith(("MOTION-", "GROUP-"))
+
+
+DEFAULT_TRUE_PEAK_DBTP = -1.5
 
 
 class Delivery(NamedTuple):
@@ -365,6 +836,7 @@ class Delivery(NamedTuple):
     grain: Optional[float]
     # 「接镜匹配：无」 turns the automatic within-scene match off.
     shot_match: bool = True
+    true_peak_dbtp: float = DEFAULT_TRUE_PEAK_DBTP
 
 
 class ChannelStats(NamedTuple):
@@ -382,10 +854,304 @@ class ShotMatch(NamedTuple):
 
 
 def _seconds(raw: str, *, field: str, line: int) -> float:
-    try:
-        return float(raw.strip())
-    except ValueError as error:
-        raise EditError(f"{CUT_LIST_NAME}:{line}: {field} 不是秒数: {raw!r}") from error
+    # The shared seconds grammar: `3`, `3.00`, `.5`. float() alone would also
+    # take `nan`, `inf` and `1_0`.
+    if re.fullmatch(SECONDS, raw.strip()) is None:
+        raise EditError(f"{CUT_LIST_NAME}:{line}: {field} 不是秒数: {raw!r}")
+    return float(raw.strip())
+
+
+def _strip_field_emphasis(key: str) -> str:
+    """Strip balanced outer Markdown emphasis (`**...**`, `__...__`, `*...*`, `_..._`)."""
+
+    cleaned = key.strip()
+    while True:
+        for marker in ("**", "__", "*", "_"):
+            if (
+                len(cleaned) > 2 * len(marker)
+                and cleaned.startswith(marker)
+                and cleaned.endswith(marker)
+            ):
+                inner = cleaned[len(marker) : -len(marker)].strip()
+                if inner and marker not in inner:
+                    cleaned = inner
+                    break
+        else:
+            return cleaned
+
+
+def _match_field(raw: str) -> Optional[tuple[str, str]]:
+    """Match a bullet field line, accepting emphasis around either `key` or `key：`."""
+
+    emph = _EMPHASIZED_COLON_FIELD.match(raw)
+    if emph:
+        key = next(group for group in emph.groups()[:-1] if group is not None)
+        return key.strip(), emph.groups()[-1].strip()
+    plain = FIELD.match(raw)
+    if plain:
+        return _strip_field_emphasis(plain.group(1)), plain.group(2).strip()
+    return None
+
+
+def _normalize_markdown_text(text: str) -> str:
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _line_opens_multiline_comment(line: str) -> bool:
+    idx = 0
+    while True:
+        open_at = line.find("<!--", idx)
+        if open_at == -1:
+            return False
+        close_at = line.find("-->", open_at + 4)
+        if close_at == -1:
+            return True
+        idx = close_at + 3
+
+
+def _copyable_protected_end(text: str, heading_end: int) -> int:
+    length = len(text)
+    cursor = heading_end
+    if cursor < length and text[cursor] == "\r":
+        cursor += 1
+    if cursor < length and text[cursor] == "\n":
+        cursor += 1
+    last_quote_end: Optional[int] = None
+    while cursor < length:
+        nl = text.find("\n", cursor)
+        line_end = length if nl == -1 else nl + 1
+        raw_line = text[cursor:line_end].rstrip("\r\n")
+        if _COPYABLE_END_RE.match(raw_line):
+            break
+        if raw_line.lstrip(" \t\u3000").startswith(">"):
+            last_quote_end = line_end
+        elif _line_opens_multiline_comment(raw_line):
+            break
+        cursor = line_end
+    return last_quote_end if last_quote_end is not None else heading_end
+
+
+def _strip_html_comments(text: str, *, preserve_copyable: bool = False) -> str:
+    """Strip HTML comments outside Markdown code spans/fences while keeping line numbers."""
+
+    if "<!--" not in text:
+        return text
+    out: list[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        comment_open = text.find("<!--", pos)
+        if comment_open == -1:
+            out.append(text[pos:])
+            break
+        protected_start: Optional[int] = None
+        protected_end: Optional[int] = None
+
+        fence = _FENCE_OPEN_RE.search(text, pos)
+        while (
+            fence is not None
+            and fence.start() < comment_open
+            and fence.group(1)[0] == "`"
+            and "`" in fence.group(2)
+        ):
+            fence = _FENCE_OPEN_RE.search(text, fence.end())
+        if fence is not None and fence.start() < comment_open:
+            marker = fence.group(1)
+            after_open = text.find("\n", fence.end())
+            if after_open == -1:
+                protected_start, protected_end = fence.start(), length
+            else:
+                close_re = re.compile(
+                    rf"^[ \t]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*\r?$",
+                    re.MULTILINE,
+                )
+                close = close_re.search(text, after_open + 1)
+                protected_start = fence.start()
+                protected_end = length if close is None else close.end()
+
+        if preserve_copyable:
+            copy_block = _COPYABLE_BLOCK_RE.search(text, pos)
+            if (
+                copy_block is not None
+                and copy_block.start() < comment_open
+                and (protected_start is None or copy_block.start() < protected_start)
+            ):
+                protected_start = copy_block.start()
+                protected_end = _copyable_protected_end(text, copy_block.end())
+
+        inline_code = _INLINE_CODE_RE.search(text, pos)
+        if (
+            inline_code is not None
+            and inline_code.start() < comment_open
+            and (protected_start is None or inline_code.start() < protected_start)
+        ):
+            protected_start = inline_code.start()
+            protected_end = inline_code.end()
+
+        if protected_start is not None and protected_end is not None:
+            out.append(text[pos:protected_end])
+            pos = protected_end
+            continue
+
+        out.append(text[pos:comment_open])
+        comment_close = text.find("-->", comment_open + 4)
+        if comment_close == -1:
+            out.append("\n" * text[comment_open:].count("\n"))
+            pos = length
+            break
+        comment_end = comment_close + 3
+        out.append("\n" * text[comment_open:comment_end].count("\n"))
+        pos = comment_end
+    return "".join(out)
+
+
+def _read_markdown(path: Path, *, preserve_copyable: bool = False) -> str:
+    return _strip_html_comments(
+        _normalize_markdown_text(path.read_text(encoding="utf-8")),
+        preserve_copyable=preserve_copyable,
+    )
+
+
+# BEGIN SHARED: delivery_spec
+# The 交付规格 lines of 剪辑单.md, read the same way by the edit tool (which
+# renders from them and refuses what it cannot read) and the dashboard (which
+# shows them and leaves an unreadable value blank). Each reader raises
+# ValueError with the creator-facing reason; the caller decides what to do.
+GRAIN_LIMIT = 20.0
+LOUDNESS_RANGE_LUFS = (-70.0, -5.0)
+TRUE_PEAK_RANGE_DBTP = (-9.0, 0.0)
+_MINUS_SIGNS = str.maketrans({"−": "-", "－": "-", "﹣": "-", "＋": "+"})
+_SPEC_SECONDS = re.compile(r"(?:约|大约)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:s|秒|sec)?", re.I)
+_SPEC_MINUTES = re.compile(
+    r"(?:约|大约)?\s*([0-9]+)\s*(?:分钟?|min)\s*(?:([0-9]+(?:\.[0-9]+)?)\s*(?:s|秒)?)?", re.I
+)
+_SPEC_CLOCK = re.compile(r"(?:约|大约)?\s*([0-9]+)[:：]([0-5][0-9](?:\.[0-9]+)?)")
+_SPEC_NUMBER = r"[+-]?[0-9]+(?:\.[0-9]+)?"
+# A unit is followed by anything but another Latin letter: `-1 dBTP上限` reads,
+# `\b` would not (a CJK character is a word character to `re`). A `± 1`
+# tolerance after the target is allowed and not used.
+_UNIT_END = r"(?![A-Za-z])"
+_TOLERANCE = r"(?:\s*±\s*[0-9]+(?:\.[0-9]+)?)?"
+
+
+def strip_parentheticals(value: str) -> str:
+    """The text outside （…） / (…) notes, nested brackets included."""
+    out: list[str] = []
+    depth = 0
+    for ch in value:
+        if ch in {"（", "("}:
+            depth += 1
+        elif ch in {"）", ")"} and depth > 0:
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def spec_value(value: str) -> str:
+    """A delivery value with its notes removed and every minus sign made ASCII."""
+    return strip_parentheticals(value).translate(_MINUS_SIGNS).strip()
+
+
+def parse_spec_seconds(value: str) -> float:
+    """`90`, `90 秒`, `约 90s`, `1分30秒`, `1:30` -> seconds; anything else is refused."""
+    text = spec_value(value)
+    found = _SPEC_SECONDS.fullmatch(text)
+    if found:
+        return float(found.group(1))
+    found = _SPEC_MINUTES.fullmatch(text)
+    if found:
+        return int(found.group(1)) * 60 + float(found.group(2) or 0)
+    found = _SPEC_CLOCK.fullmatch(text)
+    if found:
+        return int(found.group(1)) * 60 + float(found.group(2))
+    raise ValueError(
+        f"看不懂成片目标时长「{value.strip()}」；写成秒数（如 90 秒）、分秒（如 1分30秒）或 1:30"
+    )
+
+
+def _search_first(pattern: str, texts: tuple[str, ...]) -> re.Match[str] | None:
+    for text in texts:
+        found = re.search(pattern, text, re.I)
+        if found:
+            return found
+    return None
+
+
+def read_delivery_field(name: str, value: str) -> dict[str, Any]:
+    """What one 交付规格 field sets: keys among target / lufs / true_peak / burn /
+    grain / shot_match / frame / fps. An unrelated field sets nothing."""
+    if name == "成片目标时长":
+        return {"target": parse_spec_seconds(value)}
+    if name == "交付响度":
+        value = value.translate(_MINUS_SIGNS)
+        # Body text first: a number in a （…） note is a remark, not the target.
+        texts = (strip_parentheticals(value), value)
+        found: dict[str, Any] = {}
+        peak = _search_first(rf"({_SPEC_NUMBER}){_TOLERANCE}\s*dBTP{_UNIT_END}", texts)
+        if peak:
+            parsed_peak = float(peak.group(1))
+            low, high = TRUE_PEAK_RANGE_DBTP
+            if not low <= parsed_peak <= high:
+                raise ValueError(
+                    f"交付响度的真峰 {parsed_peak:g} dBTP 超出允许范围（{low:g} 到 {high:g} dBTP）"
+                )
+            found["true_peak"] = parsed_peak
+        lufs = _search_first(rf"({_SPEC_NUMBER}){_TOLERANCE}\s*LUFS{_UNIT_END}", texts)
+        if lufs:
+            loudness = float(lufs.group(1))
+        else:
+            outside = re.sub(
+                rf"{_SPEC_NUMBER}{_TOLERANCE}\s*dBTP{_UNIT_END}", " ", texts[0], flags=re.I
+            )
+            bare = re.search(_SPEC_NUMBER, outside)
+            if bare is None:
+                raise ValueError(f"看不懂交付响度「{value.strip()}」；写成如 -16 LUFS")
+            loudness = float(bare.group(0))
+        low, high = LOUDNESS_RANGE_LUFS
+        if not low <= loudness <= high:
+            raise ValueError(
+                f"交付响度 {loudness:g} LUFS 超出 {low:g} 到 {high:g} LUFS；检查负号是否写对"
+            )
+        found["lufs"] = loudness
+        return found
+    if name == "字幕":
+        return {"burn": spec_value(value) != "无" and "不烧" not in value}
+    if name == "颗粒":
+        if spec_value(value) in {"无", "不加"}:
+            return {"grain": None}
+        amount_text = re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", spec_value(value))
+        if amount_text is None:
+            raise ValueError(f"看不懂颗粒「{value.strip()}」；写 0–{GRAIN_LIMIT:g} 的数字或「无」")
+        amount = float(amount_text.group(0))
+        if not 0.0 <= amount <= GRAIN_LIMIT:
+            raise ValueError(
+                f"颗粒 {amount} 超出 0–{GRAIN_LIMIT:g}；这一档以上不再像胶片，像信号故障"
+            )
+        return {"grain": amount or None}
+    if name == "接镜匹配":
+        return {"shot_match": spec_value(value) not in {"无", "关"}}
+    if name == "画幅与帧率":
+        result: dict[str, Any] = {}
+        size = re.search(r"([0-9]{2,5})\s*[×xX*]\s*([0-9]{2,5})", value)
+        if size:
+            width, height = int(size.group(1)), int(size.group(2))
+            if width <= 0 or height <= 0:
+                raise ValueError(f"画幅「{size.group(0)}」的宽高必须大于 0")
+            result["frame"] = (width, height)
+        rate = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:fps|帧)", value, re.I)
+        if rate:
+            fps = float(rate.group(1))
+            if fps <= 0:
+                raise ValueError(f"帧率「{rate.group(0)}」必须大于 0")
+            result["fps"] = fps
+        if not result:
+            raise ValueError(f"看不懂画幅与帧率「{value.strip()}」；写成如 1080×1920 · 24fps")
+        return result
+    return {}
+# END SHARED: delivery_spec
 
 
 def _parse_delivery(lines: Sequence[str]) -> Delivery:
@@ -396,48 +1162,49 @@ def _parse_delivery(lines: Sequence[str]) -> Delivery:
     fps: Optional[float] = None
     grain: Optional[float] = None
     shot_match = True
+    true_peak = DEFAULT_TRUE_PEAK_DBTP
     for raw in lines:
-        match = FIELD.match(raw)
-        if not match:
+        matched = _match_field(raw)
+        if matched is None:
             continue
-        name, value = match.group(1).strip(), match.group(2).strip()
-        if name == "成片目标时长":
-            found = re.search(r"[0-9]+(?:\.[0-9]+)?", value)
-            if found:
-                target = float(found.group(0))
-        elif name == "交付响度":
-            found = re.search(r"-?[0-9]+(?:\.[0-9]+)?", value)
-            if found:
-                loudness = float(found.group(0))
-        elif name == "字幕":
-            burn = "无" != value.strip() and "不烧" not in value
-        elif name == "颗粒":
-            # Grain belongs to the delivery spec rather than to a cut, for the
-            # same reason loudness does: applied per cut it would become one
-            # more thing that differs between segments, which is the defect it
-            # is here to cover.
-            if value.strip() in {"无", "不加"}:
-                grain = None
-            else:
-                found = re.search(r"[0-9]+(?:\.[0-9]+)?", value)
-                if found:
-                    amount = float(found.group(0))
-                    if not 0.0 <= amount <= GRAIN_LIMIT:
-                        raise EditError(
-                            f"{CUT_LIST_NAME}: 颗粒 {amount} 超出 0–{GRAIN_LIMIT:g}；"
-                            "这一档以上不再像胶片，像信号故障"
-                        )
-                    grain = amount or None
-        elif name == "接镜匹配":
-            shot_match = value.strip() not in {"无", "关"}
-        elif name == "画幅与帧率":
-            size = re.search(r"([0-9]{2,5})\s*[×x*]\s*([0-9]{2,5})", value)
-            if size:
-                frame_size = (int(size.group(1)), int(size.group(2)))
-            rate = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*fps", value, re.I)
-            if rate:
-                fps = float(rate.group(1))
-    return Delivery(target, loudness, burn, frame_size, fps, grain, shot_match)
+        try:
+            found = read_delivery_field(*matched)
+        except ValueError as exc:
+            raise EditError(f"{CUT_LIST_NAME}: {exc}") from None
+        target = found.get("target", target)
+        loudness = found.get("lufs", loudness)
+        true_peak = found.get("true_peak", true_peak)
+        burn = found.get("burn", burn)
+        grain = found.get("grain", grain)
+        shot_match = found.get("shot_match", shot_match)
+        frame_size = found.get("frame", frame_size)
+        fps = found.get("fps", fps)
+    return Delivery(target, loudness, burn, frame_size, fps, grain, shot_match, true_peak)
+
+
+def _split_unused_items(raw: str) -> list[str]:
+    trimmed = raw.strip()
+    if trimmed.endswith("。"):
+        trimmed = trimmed[:-1].strip()
+    if not trimmed or re.fullmatch(r"无(?:[（(][^）)\n]*[）)])?", trimmed):
+        return []
+    items: list[str] = []
+    start = 0
+    depth = 0
+    for index, ch in enumerate(trimmed):
+        if ch in {"（", "("}:
+            depth += 1
+        elif ch in {"）", ")"} and depth > 0:
+            depth -= 1
+        elif ch in {"；", ";"} and depth == 0:
+            piece = trimmed[start:index].strip()
+            if piece:
+                items.append(piece)
+            start = index + 1
+    tail = trimmed[start:].strip()
+    if tail:
+        items.append(tail)
+    return items
 
 
 def parse_cut_list(path: Path) -> tuple[Delivery, list[Cut], list[str]]:
@@ -445,7 +1212,7 @@ def parse_cut_list(path: Path) -> tuple[Delivery, list[Cut], list[str]]:
 
     if not path.is_file():
         raise EditError(f"没有 {path}")
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = _read_markdown(path).splitlines()
     preamble: list[str] = []
     unused: list[str] = []
     cuts: list[Cut] = []
@@ -474,17 +1241,19 @@ def parse_cut_list(path: Path) -> tuple[Delivery, list[Cut], list[str]]:
         if current is None:
             unused_match = UNUSED_LINE.match(raw)
             if unused_match:
-                unused.extend(
-                    item.strip() for item in unused_match.group(1).split("；") if item.strip()
-                )
+                unused.extend(_split_unused_items(unused_match.group(1)))
+            else:
+                preamble_field = _match_field(raw)
+                if preamble_field is not None and preamble_field[0] == "未采用镜头":
+                    unused.extend(_split_unused_items(preamble_field[1]))
             preamble.append(raw)
             continue
-        field = FIELD.match(raw)
-        if field:
-            name = field.group(1).strip()
+        field = _match_field(raw)
+        if field is not None:
+            name, value = field
             if name in current["fields"]:
                 raise EditError(_repeated_field(name, current["cut_id"], number))
-            current["fields"][name] = (field.group(2).strip(), number)
+            current["fields"][name] = (value, number)
     close(current)
     return _parse_delivery(preamble), cuts, unused
 
@@ -517,14 +1286,15 @@ def _finish_cut(pending: dict[str, Any]) -> Cut:
     if not source:
         raise EditError(
             f"{CUT_LIST_NAME}:{source_line}: {cut_id} 的来源要写成 "
-            f"「MOTION-... · 项目相对路径」，静帧写「SHOT-... · 图片路径」或「IMG-... · 图片路径」，"
+            f"「MOTION-... · 项目相对路径」或「GROUP-... · 项目相对路径」，"
+            f"静帧写「SHOT-... · 图片路径」或「IMG-... · 图片路径」，"
             f"当前是 {source_raw!r}"
         )
-    still = not source.group(1).startswith("MOTION-")
+    still = not source.group(1).startswith(("MOTION-", "GROUP-"))
     if still != (Path(source.group(2)).suffix.lower() in IMAGE_SUFFIXES):
         raise EditError(
             f"{CUT_LIST_NAME}:{source_line}: {cut_id} 的来源 {source.group(1)} 与文件类型不符；"
-            "视频素材写 MOTION-...，静帧（" + "/".join(sorted(IMAGE_SUFFIXES))
+            "视频素材写 MOTION-... 或 GROUP-...，静帧（" + "/".join(sorted(IMAGE_SUFFIXES))
             + "）写 SHOT-... 或 IMG-..."
         )
     start_raw, start_line = required("入点")
@@ -553,6 +1323,15 @@ def _finish_cut(pending: dict[str, Any]) -> Cut:
                     "只认「亮度 <数>」「饱和 <数>」「色温 <数>」，不需要校正时写「无」，"
                     f"连自动接镜也不要时写「{PICTURE_UNTOUCHED}」"
                 )
+    replay: Optional[str] = None
+    if "重放" in fields:
+        replay_raw, replay_where = fields["重放"]
+        cleaned_replay = replay_raw.strip()
+        if not cleaned_replay:
+            raise EditError(f"{CUT_LIST_NAME}:{replay_where}: {cut_id} 的「重放」必须写明叙事理由")
+        if cleaned_replay != "无":
+            replay = cleaned_replay
+    voices, voice_overlaps = _parse_voices(fields, cut_id=cut_id, line=line)
     return Cut(
         cut_id=cut_id,
         title=pending["title"],
@@ -568,8 +1347,10 @@ def _finish_cut(pending: dict[str, Any]) -> Cut:
         sound_effects=_parse_sound_effects(fields, cut_id=cut_id, line=line),
         untouched=untouched,
         move=_parse_move(fields, cut_id=cut_id, still=still),
-        voices=_parse_voices(fields, cut_id=cut_id, line=line),
+        voices=voices,
         bed=_parse_bed(fields, cut_id=cut_id),
+        replay=replay,
+        voice_overlaps=voice_overlaps,
     )
 
 
@@ -579,7 +1360,7 @@ def _parse_bed(fields: dict[str, tuple[str, int]], *, cut_id: str) -> Optional[B
     raw = fields.get(BED_FIELD)
     if raw is None:
         return None
-    value, gain, offset = _sound_options(raw[0], BED_FIELD, cut_id=cut_id, where=raw[1])
+    value, gain, offset, _ = _sound_options(raw[0], BED_FIELD, cut_id=cut_id, where=raw[1])
     found = BED.match(value)
     # A bed has a start, not a window: it runs until the next 环境声 line.
     if not found or SUBTITLE_CUE.match(value):
@@ -667,6 +1448,12 @@ def _field_entries(
     return True, numbered
 
 
+def _normalize_screen_item_numbers(text: str) -> str:
+    """Normalize full-width numeric slashes so progress bars and mono digits match."""
+
+    return re.sub(r"([0-9][0-9,]*\s*)／(?=\s*[0-9])", r"\1/", text)
+
+
 def _parse_screen_texts(
     fields: dict[str, tuple[str, int]], *, cut_id: str, line: int
 ) -> tuple[ScreenText, ...]:
@@ -703,7 +1490,8 @@ def _parse_screen_texts(
                     f"{CUT_LIST_NAME}:{where}: {cut_id} 的「画面文字 {index}」是{style}，"
                     f"稀有度只用在{'或'.join(sorted(RARITY_STYLES))}上"
                 )
-            items.append(item[: rare.start()].strip() if rare else item)
+            cleaned = item[: rare.start()].strip() if rare else item
+            items.append(_normalize_screen_item_numbers(cleaned))
             rarities.append(rare.group(1) if rare else None)
         if not all(items):
             raise EditError(
@@ -735,20 +1523,35 @@ def _parse_screen_texts(
 
 
 def _sound_options(
-    value: str, label: str, *, cut_id: str, where: int
-) -> tuple[str, float, float]:
-    """Split 「（起点：<秒>；增益：<dB>）」 off a sound line: (rest, dB, 起点 seconds)."""
+    value: str,
+    label: str,
+    *,
+    cut_id: str,
+    where: int,
+    allow_overlap: bool = False,
+) -> tuple[str, float, float, bool]:
+    """Split 「（起点：<秒>；增益：<dB>；叠音）」 off a sound line: (rest, dB, 起点, 叠音)."""
 
     stated = SOUND_OPTIONS.search(value)
     if not stated:
-        return value, 0.0, 0.0
+        return value, 0.0, 0.0, False
     options: dict[str, float] = {}
+    overlap = False
     for part in re.split(r"[；;]", stated.group(1)):
-        found = SOUND_OPTION.match(part.strip())
+        token = part.strip()
+        if allow_overlap and token == "叠音" and not overlap:
+            overlap = True
+            continue
+        found = SOUND_OPTION.match(token)
         if not found or found.group(1) in options or (found.group(3) and found.group(1) != "增益"):
+            allowed_desc = (
+                "「起点：<秒>」「增益：<dB>」和「叠音」"
+                if allow_overlap
+                else "「起点：<秒>」和「增益：<dB>」"
+            )
             raise EditError(
-                f"{CUT_LIST_NAME}:{where}: {cut_id} 的「{label}」括号里只写「起点：<秒>」"
-                f"和「增益：<dB>」，各至多一次，用「；」分隔，当前是 {part.strip()!r}"
+                f"{CUT_LIST_NAME}:{where}: {cut_id} 的「{label}」括号里只写{allowed_desc}"
+                f"，各至多一次，用「；」分隔，当前是 {token!r}"
             )
         options[found.group(1)] = float(found.group(2))
     gain, offset = options.get("增益", 0.0), options.get("起点", 0.0)
@@ -760,7 +1563,7 @@ def _sound_options(
         )
     if offset < 0:
         raise EditError(f"{CUT_LIST_NAME}:{where}: {cut_id} 的「{label}」起点不能为负")
-    return value[: stated.start()], gain, offset
+    return value[: stated.start()], gain, offset, overlap
 
 
 def _parse_sound_effects(
@@ -773,7 +1576,7 @@ def _parse_sound_effects(
     for index, value, where in entries:
         if value.strip() == "无":
             continue
-        value, gain, offset = _sound_options(value, f"音效 {index}", cut_id=cut_id, where=where)
+        value, gain, offset, _ = _sound_options(value, f"音效 {index}", cut_id=cut_id, where=where)
         found = SUBTITLE_CUE.match(value)
         if not found:
             raise EditError(
@@ -788,15 +1591,18 @@ def _parse_sound_effects(
 
 def _parse_voices(
     fields: dict[str, tuple[str, int]], *, cut_id: str, line: int
-) -> tuple[Voice, ...]:
-    """Read 「配音 N：<起> <文件>（起点：<秒>；增益：<dB>）」 lines. The file plays to its end."""
+) -> tuple[tuple[Voice, ...], tuple[bool, ...]]:
+    """Read 「配音 N：<起> <文件>（起点：<秒>；增益：<dB>；叠音）」 lines."""
 
     _, entries = _field_entries(fields, VOICE_FIELD, "配音", cut_id=cut_id, line=line)
     voices: list[Voice] = []
+    overlaps: list[bool] = []
     for index, value, where in entries:
         if value.strip() == "无":
             continue
-        value, gain, offset = _sound_options(value, f"配音 {index}", cut_id=cut_id, where=where)
+        value, gain, offset, overlap = _sound_options(
+            value, f"配音 {index}", cut_id=cut_id, where=where, allow_overlap=True
+        )
         found = VOICE.match(value)
         if not found:
             raise EditError(
@@ -804,7 +1610,8 @@ def _parse_voices(
                 "「<起> <项目相对路径>」，从起点放到文件结束"
             )
         voices.append(Voice(float(found.group(1)), found.group(2), gain, offset))
-    return tuple(voices)
+        overlaps.append(overlap)
+    return tuple(voices), tuple(overlaps)
 
 
 def _parse_subtitles(
@@ -821,6 +1628,7 @@ def _parse_subtitles(
     is_numbered, entries = _field_entries(
         fields, SUBTITLE_FIELD, "字幕", cut_id=cut_id, line=line
     )
+    window_raw = fields.get("字幕时间")
 
     def keywords(value: str, where: int) -> tuple[str, tuple[str, ...]]:
         marked = SUBTITLE_KEYWORDS.search(value)
@@ -840,6 +1648,11 @@ def _parse_subtitles(
         return text, words
 
     if is_numbered:
+        if window_raw is not None:
+            raise EditError(
+                f"{CUT_LIST_NAME}:{window_raw[1]}: {cut_id} 已使用编号「字幕 N」自带时间，"
+                "不能再同时写「字幕时间」"
+            )
         cues: list[Subtitle] = []
         for index, value, where in entries:
             found = SUBTITLE_CUE.match(value)
@@ -858,9 +1671,26 @@ def _parse_subtitles(
         return tuple(cues)
 
     if not entries or entries[0][1].strip() == "无":
+        if window_raw is not None and window_raw[0].strip() not in {"", "无"}:
+            raise EditError(
+                f"{CUT_LIST_NAME}:{window_raw[1]}: {cut_id} 写了「字幕时间」，"
+                "但缺少有效的「字幕」台词"
+            )
         return ()
-    text, words = keywords(entries[0][1], entries[0][2])
-    window_raw = fields.get("字幕时间")
+    raw_value, where = entries[0][1], entries[0][2]
+    # Unnumbered `字幕：` inline timing (shared rule, the dashboard reads it the
+    # same way); check notes a line that only opens like a range. Numbered
+    # `字幕 N` always parses via SUBTITLE_CUE above.
+    inline_cue = inline_subtitle_timing(raw_value)
+    if inline_cue is not None:
+        if window_raw is not None:
+            raise EditError(
+                f"{CUT_LIST_NAME}:{where}: {cut_id} 同时在「字幕」行内和「字幕时间」写了起止时间；"
+                "单句定时请只保留一种写法"
+            )
+        text, words = keywords(inline_cue[2], where)
+        return ((inline_cue[0], inline_cue[1], text, words),)
+    text, words = keywords(raw_value, where)
     if window_raw is None:
         return ((None, None, text, words),)
     found = SUBTITLE_WINDOW.match(window_raw[0])
@@ -872,17 +1702,50 @@ def _parse_subtitles(
 
 
 def _which(name: str) -> Optional[str]:
-    return shutil.which(name)
+    found = shutil.which(name)
+    if found is None and name in {"ffmpeg", "ffprobe"} and os.environ.get("PATH", ""):
+        for folder in (
+            Path.home() / ".local" / "bin",
+            Path("/opt/homebrew/bin"),
+            Path("/usr/local/bin"),
+        ):
+            candidate = shutil.which(name, path=str(folder))
+            if candidate is not None:
+                return candidate
+    return found
 
 
 def _require(name: str) -> str:
     found = _which(name)
     if found is None:
         raise EditError(
-            f"PATH 上没有 {name}。本阶段要渲染和测量真实媒体，没有它就没有可报告的事实；"
-            "先安装 ffmpeg，不用别的手段近似。"
+            f"PATH 上找不到 {name}，请先安装 ffmpeg（含 ffprobe）后再运行。"
         )
     return found
+
+
+def _has_ffmpeg_filter(ffmpeg: str, name: str) -> bool:
+    result = subprocess.run(
+        [ffmpeg, "-hide_banner", "-filters"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return False
+    return (
+        re.search(rf"^\s*[A-Z.]+\s+{re.escape(name)}\s+", result.stdout, re.MULTILINE)
+        is not None
+    )
+
+
+def _ffmpeg_filter_path(path: Path) -> str:
+    """Two-pass FFmpeg filtergraph escaping for an unquoted `filename=...` option."""
+
+    escaped = str(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    for char in ("\\", "'", "[", "]", ",", ";"):
+        escaped = escaped.replace(char, "\\" + char)
+    return escaped
 
 
 def probe_duration(media: Path) -> float:
@@ -894,7 +1757,14 @@ def probe_duration(media: Path) -> float:
     )
     if result.returncode != 0:
         raise EditError(f"ffprobe 读不出时长: {media} ({result.stderr.strip()})")
-    return float(result.stdout.strip())
+    raw = result.stdout.strip()
+    try:
+        duration = float(raw)
+    except (TypeError, ValueError) as error:
+        raise EditError(f"ffprobe 读不出时长: {media} ({raw!r})") from error
+    if not math.isfinite(duration) or duration <= 0:
+        raise EditError(f"ffprobe 读不出时长: {media} ({raw!r})")
+    return duration
 
 
 def probe_stream(media: Path) -> dict[str, Any]:
@@ -907,30 +1777,103 @@ def probe_stream(media: Path) -> dict[str, Any]:
     )
     if result.returncode != 0:
         raise EditError(f"ffprobe 读不出流信息: {media} ({result.stderr.strip()})")
-    document = json.loads(result.stdout)
-    stream = (document.get("streams") or [{}])[0]
-    rate = stream.get("r_frame_rate", "0/1")
+    try:
+        document = json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise EditError(f"ffprobe 返回了损坏的 JSON: {media}") from error
+    streams = document.get("streams") or []
+    if not streams or not isinstance(streams[0], dict):
+        raise EditError(f"ffprobe 找不到视频流: {media}")
+    stream = streams[0]
+    width = stream.get("width")
+    height = stream.get("height")
+    if (
+        not isinstance(width, int)
+        or isinstance(width, bool)
+        or not isinstance(height, int)
+        or isinstance(height, bool)
+        or width <= 0
+        or height <= 0
+    ):
+        raise EditError(f"ffprobe 读不出画面宽高: {media}")
+    rate = str(stream.get("r_frame_rate") or "0/1")
     numerator, _, denominator = rate.partition("/")
-    fps = float(numerator) / float(denominator) if float(denominator or 0) else 0.0
+    try:
+        fps = float(numerator) / float(denominator) if float(denominator or 0) else 0.0
+    except ValueError:
+        fps = 0.0
+    is_still = media.suffix.lower() in IMAGE_SUFFIXES
+    raw_duration = (document.get("format") or {}).get("duration")
+    if is_still and raw_duration in (None, "", "N/A"):
+        duration = 0.0
+    else:
+        if raw_duration is None:
+            raise EditError(f"ffprobe 读不出时长: {media} ({raw_duration!r})")
+        try:
+            duration = float(raw_duration)
+        except (TypeError, ValueError) as error:
+            raise EditError(
+                f"ffprobe 读不出时长: {media} ({raw_duration!r})"
+            ) from error
+        if not math.isfinite(duration) or (duration <= 0 and not is_still):
+            raise EditError(f"ffprobe 读不出时长: {media} ({raw_duration!r})")
     return {
-        "width": stream.get("width"),
-        "height": stream.get("height"),
+        "width": width,
+        "height": height,
         "fps": round(fps, 3),
-        "duration": float(document.get("format", {}).get("duration", 0.0)),
+        "duration": duration,
     }
+
+
+def _parse_excused_item(note: str) -> Optional[tuple[str, str]]:
+    """Parse one `ID（理由：...）` item with balanced outer parens and non-empty reason."""
+
+    cleaned = note.strip()
+    match = re.match(r"^((?:MOTION|GROUP|SHOT|IMG)-[\w-]+)\s*([（(])(.*)$", cleaned, re.DOTALL)
+    if not match:
+        return None
+    tail = match.group(2) + match.group(3)
+    depth = 0
+    for index, ch in enumerate(tail):
+        if ch in {"（", "("}:
+            depth += 1
+        elif ch in {"）", ")"}:
+            depth -= 1
+            if depth < 0:
+                return None
+            if depth == 0 and index != len(tail) - 1:
+                return None
+    if depth != 0:
+        return None
+    inner = tail[1:-1].strip()
+    reason_match = re.match(r"^理由[：:]\s*(.+)$", inner, re.DOTALL)
+    if not reason_match or not reason_match.group(1).strip():
+        return None
+    return match.group(1), reason_match.group(1).strip()
 
 
 def _excused(unused: Sequence[str]) -> set[str]:
     """IDs listed under 「未采用镜头」 with a non-empty reason."""
 
-    excused = set()
+    excused: set[str] = set()
     for note in unused:
-        match = re.fullmatch(
-            r"((?:MOTION|SHOT|IMG)-[\w-]+)\s*[（(]理由[：:]\s*(.+?)[）)]", note.strip()
-        )
-        if match and match.group(2).strip():
-            excused.add(match.group(1))
+        parsed = _parse_excused_item(note)
+        if parsed is not None:
+            excused.add(parsed[0])
     return excused
+
+
+def _malformed_unused(unused: Sequence[str]) -> list[str]:
+    """Items under 「未采用镜头」 that fail `ID（理由：...）` syntax."""
+
+    malformed: list[str] = []
+    for note in unused:
+        cleaned = note.strip()
+        if not cleaned or re.fullmatch(r"无(?:[（(][^）)\n]*[）)])?", cleaned):
+            continue
+        if _parse_excused_item(cleaned) is None:
+            malformed.append(cleaned)
+    return malformed
 
 
 def probe_audio(media: Path) -> Optional[tuple[int, str]]:
@@ -974,9 +1917,10 @@ def _headings(path: Path, heading: re.Pattern[str]) -> Optional[set[str]]:
 
     if not path.is_file():
         return None
+    cleaned = _read_markdown(path, preserve_copyable=True)
     return {
         match.group(1)
-        for match in map(heading.match, path.read_text(encoding="utf-8").splitlines())
+        for match in map(heading.match, cleaned.splitlines())
         if match
     }
 
@@ -993,16 +1937,30 @@ def _motion_shots(episode: Path) -> dict[str, str]:
     }
 
 
-def _source_findings(episode: Path, cuts: Sequence[Cut], unused: Sequence[str]) -> list[str]:
-    """Each source ID exists in its document, and each shot is in the film or excused.
+def _group_members(episode: Path) -> dict[str, tuple[str, ...]]:
+    """`{GROUP-...: (MOTION-..., ...)}` from each delivery group's 「成员」 line."""
 
-    Video prompts are held to coverage when the list has a video cut, storyboard
-    shots when it has a SHOT- still. Across the two, a shot counts once however
-    it reached the film: a MOTION whose storyboard shot went in as a still is
-    accounted for, and so is a SHOT whose MOTION was used or excused.
-    """
+    fields = _heading_fields(episode / MOTION_DOCUMENT, GROUP_HEADING, "成员")
+    return {
+        group: tuple(dict.fromkeys(MOTION_REFERENCE.findall(value)))
+        for group, value in fields.items()
+    }
+
+
+def _source_checks(
+    episode: Path, cuts: Sequence[Cut], unused: Sequence[str], *, partial: bool = False
+) -> tuple[list[str], list[str]]:
+    """Each source ID exists in its document, and each shot is in the film or excused."""
 
     findings: list[str] = []
+    notices: list[str] = []
+    for bad in _malformed_unused(unused):
+        findings.append(
+            f"{CUT_LIST_NAME}: 「未采用镜头」条目格式无效"
+            f"（需写成「<MOTION/GROUP/SHOT/IMG-...>（理由：…）」并用分号分隔）：{bad}"
+        )
+
+    excused_ids = _excused(unused)
     documents = (
         ("MOTION-", MOTION_DOCUMENT, MOTION_HEADING),
         ("SHOT-", STORYBOARD_DOCUMENT, SHOT_HEADING),
@@ -1011,11 +1969,15 @@ def _source_findings(episode: Path, cuts: Sequence[Cut], unused: Sequence[str]) 
     known: dict[str, Optional[set[str]]] = {}
     for prefix, name, heading in documents:
         using = [cut for cut in cuts if cut.motion.startswith(prefix)]
-        declared = known[prefix] = _headings(episode / name, heading) if using else None
-        if not using:
+        load_doc = bool(using) or (
+            prefix == "MOTION-" and any(cut.motion.startswith("GROUP-") for cut in cuts)
+        )
+        declared = known[prefix] = _headings(episode / name, heading) if load_doc else None
+        if not load_doc:
             continue
         if declared is None:
-            findings.append(f"没有 {episode / name}，来源 {prefix[:-1]} 无法核对")
+            source_label = "GROUP" if prefix == "MOTION-" and not using else prefix[:-1]
+            findings.append(f"没有 {episode / name}，来源 {source_label} 无法核对")
             continue
         findings.extend(
             f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的来源 "
@@ -1023,19 +1985,56 @@ def _source_findings(episode: Path, cuts: Sequence[Cut], unused: Sequence[str]) 
             for cut in using if cut.motion not in declared
         )
 
+    using_groups = [cut for cut in cuts if cut.motion.startswith("GROUP-")]
+    excused_groups = sorted(gid for gid in excused_ids if gid.startswith("GROUP-"))
+    if using_groups or excused_groups:
+        declared_groups = _headings(episode / MOTION_DOCUMENT, GROUP_HEADING)
+        if declared_groups is None:
+            if not any(
+                f"没有 {episode / MOTION_DOCUMENT}" in item for item in findings
+            ):
+                findings.append(
+                    f"没有 {episode / MOTION_DOCUMENT}，来源 GROUP 无法核对"
+                )
+        else:
+            findings.extend(
+                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的来源 "
+                f"{cut.motion} 不在《{MOTION_DOCUMENT}》中"
+                for cut in using_groups if cut.motion not in declared_groups
+            )
+            findings.extend(
+                f"{CUT_LIST_NAME}: 「未采用镜头」中的 {gid} 不在《{MOTION_DOCUMENT}》中"
+                for gid in excused_groups if gid not in declared_groups
+            )
+
     shot_of = _motion_shots(episode)
+    group_members = _group_members(episode)
     used = {cut.motion for cut in cuts}
+    active_groups = {gid for gid in (used | excused_ids) if gid.startswith("GROUP-")}
+    group_accounted_motions = {
+        member for gid in active_groups for member in group_members.get(gid, ())
+    }
     motions, shots = known["MOTION-"], known["SHOT-"]
+    omitted_sink = notices if partial else findings
     if motions is not None:
-        findings.extend(_unaccounted_shots(
-            motions, cuts, unused, accounted={m for m in motions if shot_of.get(m) in used},
+        omitted_sink.extend(_unaccounted_shots(
+            motions,
+            cuts,
+            unused,
+            accounted={m for m in motions if shot_of.get(m) in used} | group_accounted_motions,
         ))
     if shots is not None:
-        findings.extend(_unaccounted_shots(
-            shots, cuts, unused,
-            accounted={shot_of[m] for m in used | _excused(unused) if m in shot_of},
+        omitted_sink.extend(_unaccounted_shots(
+            shots,
+            cuts,
+            unused,
+            accounted={
+                shot_of[m]
+                for m in (used | excused_ids | group_accounted_motions)
+                if m in shot_of
+            },
         ))
-    return findings
+    return findings, notices
 
 
 def probe_audible(media: Path) -> Audible:
@@ -1093,31 +2092,47 @@ def _voice_sounds(episode: Path, project_root: Path, cuts: Sequence[Cut]) -> dic
     return sounds
 
 
+def _voice_spans_with_flags(
+    cuts: Sequence[Cut], sounds: dict[str, Audible], lengths: Sequence[float]
+) -> list[tuple[float, float, Cut, Voice, bool]]:
+    spans: list[tuple[float, float, Cut, Voice, bool]] = []
+    for cut, cursor, length in _timeline(cuts, lengths):
+        flags = list(cut.voice_overlaps) + [False] * max(0, len(cut.voices) - len(cut.voice_overlaps))
+        for voice, allow_overlap in zip(cut.voices, flags):
+            sound = sounds[voice.path]
+            zero = _at(cut, cursor, length, voice.start) - voice.offset
+            spans.append((
+                zero + max(sound.head, voice.offset),
+                zero + sound.tail,
+                cut,
+                voice,
+                allow_overlap,
+            ))
+    return sorted(spans, key=lambda span: span[0])
+
+
 def _voice_spans(
     cuts: Sequence[Cut], sounds: dict[str, Audible], lengths: Sequence[float]
 ) -> list[tuple[float, float, Cut, Voice]]:
     """Each voice line's audible span in film seconds, cuts laid end to end at `lengths`."""
 
-    spans: list[tuple[float, float, Cut, Voice]] = []
-    for cut, cursor, length in _timeline(cuts, lengths):
-        for voice in cut.voices:
-            sound = sounds[voice.path]
-            # Where the file's own second zero lands on the film.
-            zero = _at(cut, cursor, length, voice.start) - voice.offset
-            spans.append((zero + max(sound.head, voice.offset), zero + sound.tail, cut, voice))
-    return sorted(spans, key=lambda span: span[0])
+    return [
+        (start, end, cut, voice)
+        for start, end, cut, voice, _ in _voice_spans_with_flags(cuts, sounds, lengths)
+    ]
 
 
-def _voice_findings(
+def _voice_checks(
     cuts: Sequence[Cut], sounds: dict[str, Audible], lengths: Sequence[float]
-) -> list[str]:
-    """A voice line is heard inside the film and never over another line, across cuts too."""
+) -> tuple[list[str], list[str]]:
+    """Check voice lines against film end and overlaps; short/explicit overlaps become notices."""
 
     total = sum(lengths)
     findings: list[str] = []
-    latest: Optional[tuple[float, float, Cut, Voice]] = None
-    for span in _voice_spans(cuts, sounds, lengths):
-        start, end, cut, voice = span
+    notices: list[str] = []
+    latest: Optional[tuple[float, float, Cut, Voice, bool]] = None
+    for span in _voice_spans_with_flags(cuts, sounds, lengths):
+        start, end, cut, voice, allow_overlap = span
         where = f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id}"
         if end <= start:
             findings.append(f"{where} 的配音 {voice.path} 起点 {voice.offset:g} 秒之后没有声音")
@@ -1128,13 +2143,18 @@ def _voice_findings(
                 f"超出成片结尾 {total:.2f}；加长末几段或提前起点"
             )
         if latest is not None and start < latest[1] - TOLERANCE:
-            findings.append(
+            overlap_seconds = latest[1] - start
+            message = (
                 f"{where} 的配音 {voice.path}（成片 {start:.2f} 秒开口）压在 {latest[2].cut_id} 的"
                 f"配音 {latest[3].path} 上（说到 {latest[1]:.2f} 秒）"
             )
+            if allow_overlap or latest[4] or overlap_seconds < VOICE_OVERLAP_NOTICE - TOLERANCE:
+                notices.append(message)
+            else:
+                findings.append(message)
         if latest is None or end > latest[1]:
             latest = span
-    return findings
+    return findings, notices
 
 
 def _subtitle_findings(cuts: Sequence[Cut], lengths: Sequence[float]) -> list[str]:
@@ -1164,7 +2184,23 @@ def _subtitle_findings(cuts: Sequence[Cut], lengths: Sequence[float]) -> list[st
     return findings
 
 
-def check_cuts(
+def _same_aspect_ratio(size_a: tuple[Any, Any], size_b: tuple[Any, Any]) -> bool:
+    w1, h1 = size_a
+    w2, h2 = size_b
+    if not (
+        isinstance(w1, (int, float))
+        and isinstance(h1, (int, float))
+        and isinstance(w2, (int, float))
+        and isinstance(h2, (int, float))
+    ):
+        return False
+    if w1 <= 0 or h1 <= 0 or w2 <= 0 or h2 <= 0:
+        return False
+    lhs, rhs = float(w1) * float(h2), float(w2) * float(h1)
+    return abs(lhs - rhs) <= ASPECT_RATIO_TOLERANCE * max(lhs, rhs)
+
+
+def _inspect_cuts(
     episode: Path,
     cuts: Sequence[Cut],
     project_root: Path,
@@ -1173,20 +2209,19 @@ def check_cuts(
     unused: Sequence[str] = (),
     delivery: Optional[Delivery] = None,
     listen: Optional[bool] = None,
-) -> list[str]:
-    """Every mechanical cross-check the cut list can be held to. Returns findings.
-
-    `probe` reads media with ffprobe; `listen` (default: `probe`) decodes voice
-    files with ffmpeg to find where they are audible.
-    """
+    partial: bool = False,
+    plan_only: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Run all mechanical checks and return (blocking_findings, non_blocking_notices)."""
 
     if listen is None:
         listen = probe
 
     findings: list[str] = []
+    notices: list[str] = []
     if not cuts:
         findings.append(f"{CUT_LIST_NAME}: 没有 CUT 条目")
-        return findings
+        return findings, notices
 
     seen: set[str] = set()
     for cut in cuts:
@@ -1194,9 +2229,18 @@ def check_cuts(
             findings.append(f"{CUT_LIST_NAME}:{cut.line_number}: CUT ID 重复: {cut.cut_id}")
         seen.add(cut.cut_id)
 
-    findings.extend(_source_findings(episode, cuts, unused))
-    # Stills are drawn at the delivery frame; video in the same film must match it.
+    source_findings, source_notices = _source_checks(episode, cuts, unused, partial=partial)
+    findings.extend(source_findings)
+    notices.extend(source_notices)
+
     spec: Optional[tuple[Any, Any, float]] = None
+    if delivery is not None and delivery.frame_size is not None and any(
+        side % 2 for side in delivery.frame_size
+    ):
+        findings.append(
+            f"{CUT_LIST_NAME}: 交付画幅 {delivery.frame_size[0]}×{delivery.frame_size[1]} "
+            "有奇数边；编码成 4:2:0 时宽高都要是偶数"
+        )
     if any(cut.still for cut in cuts):
         if delivery is None or delivery.frame_size is None or delivery.fps is None:
             findings.append(
@@ -1205,16 +2249,13 @@ def check_cuts(
             )
         else:
             spec = (*delivery.frame_size, round(delivery.fps, 3))
-            if any(side % 2 for side in delivery.frame_size):
-                findings.append(
-                    f"{CUT_LIST_NAME}: 交付画幅 {delivery.frame_size[0]}×{delivery.frame_size[1]} "
-                    "有奇数边；静帧按它编码成 4:2:0，宽高都要是偶数"
-                )
+    elif delivery is not None and delivery.frame_size is not None and delivery.fps is not None:
+        spec = (*delivery.frame_size, round(delivery.fps, 3))
 
     screenplay = ""
     screenplay_path = episode / SCREENPLAY_DOCUMENT
     if screenplay_path.is_file():
-        screenplay = screenplay_path.read_text(encoding="utf-8")
+        screenplay = _read_markdown(screenplay_path)
 
     media_format: Optional[tuple[Any, Any, float]] = None
     voiced = True
@@ -1236,16 +2277,22 @@ def check_cuts(
                 f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 是静帧，入点必须是 0.00，"
                 "出点等于时长"
             )
-        if cut.still and cut.declared < STILL_MINIMUM - TOLERANCE:
-            findings.append(
-                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 是静帧，时长 "
-                f"{cut.declared:.2f} 短于 {STILL_MINIMUM:.2f} 秒"
-            )
-        media = _resolve_media(episode, project_root, cut.media)
+        media, media_status = _inspect_media_path(episode, project_root, cut.media)
         if media is None:
-            findings.append(
-                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材不存在或不在项目目录内: {cut.media}"
-            )
+            if plan_only and media_status == "missing":
+                notices.append(
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材尚未生成"
+                    f"（--plan-only 纸面预检）: {cut.media}"
+                )
+            elif plan_only:
+                findings.append(
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材路径不安全或不在项目目录内: "
+                    f"{cut.media}"
+                )
+            else:
+                findings.append(
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材不存在或不在项目目录内: {cut.media}"
+                )
         elif probe and cut.still:
             try:
                 probe_stream(media)
@@ -1254,29 +2301,68 @@ def check_cuts(
                     f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的图片读不出: {error}"
                 )
         elif probe:
-            stream = probe_stream(media)
-            available = stream["duration"]
-            current_format = (stream["width"], stream["height"], stream["fps"])
-            if media_format is None:
-                media_format = current_format
-            elif current_format != media_format:
+            try:
+                stream = probe_stream(media)
+            except EditError as error:
                 findings.append(
-                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的画幅或帧率 "
-                    f"{current_format} 与首段 {media_format} 不一致；"
-                    "先在外部统一素材规格，再更新来源路径与入出点"
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的视频读不出: {error}"
                 )
-            if spec is not None and current_format != spec:
-                findings.append(
-                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的画幅或帧率 "
-                    f"{current_format} 与交付规格 {spec} 不一致；静帧按交付规格出画，"
-                    "同一条片里的视频段须与之相同"
+            else:
+                available = float(stream.get("duration", 0.0))
+                current_format: tuple[Any, Any, float] = (
+                    stream.get("width"),
+                    stream.get("height"),
+                    float(stream.get("fps") or 0.0),
                 )
-            if cut.end > available + TOLERANCE:
-                findings.append(
-                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 出点 {cut.end:.2f} "
-                    f"超过素材实际时长 {available:.2f}"
+                if media_format is None:
+                    media_format = current_format
+                    if (delivery is None or delivery.frame_size is None) and (
+                        isinstance(current_format[0], int)
+                        and isinstance(current_format[1], int)
+                        and (current_format[0] % 2 or current_format[1] % 2)
+                    ):
+                        findings.append(
+                            f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材画幅 "
+                            f"{current_format[0]}×{current_format[1]} 有奇数边；"
+                            "编码成 4:2:0 时宽高都要是偶数"
+                        )
+                if spec is not None:
+                    target_format: tuple[Any, Any, float] = spec
+                    target_label = f"交付规格 {spec}"
+                elif delivery is not None and delivery.frame_size is not None:
+                    target_format = (*delivery.frame_size, media_format[2])
+                    target_label = f"交付规格 {delivery.frame_size[0]}×{delivery.frame_size[1]}"
+                elif delivery is not None and delivery.fps is not None:
+                    target_format = (media_format[0], media_format[1], round(delivery.fps, 3))
+                    target_label = f"交付规格 {delivery.fps:g}fps"
+                else:
+                    target_format = media_format
+                    target_label = f"首段 {media_format}"
+                if current_format != target_format:
+                    if _same_aspect_ratio(current_format[:2], target_format[:2]):
+                        notices.append(
+                            f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的分辨率或帧率 "
+                            f"{current_format} 与{target_label} 不同（同宽高比）；"
+                            "render 会自动缩放并统一帧率"
+                        )
+                    else:
+                        findings.append(
+                            f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的画幅宽高比 "
+                            f"{current_format} 与{target_label} 不一致；"
+                            "先在外部裁切或留边统一画幅"
+                        )
+                if cut.end > available + TOLERANCE:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 出点 {cut.end:.2f} "
+                        f"超过素材实际时长 {available:.2f}"
+                    )
+        for start, _, text, _ in cut.subtitles:
+            if start is None and len(cut.subtitles) == 1 and SUBTITLE_CUE.match(text):
+                notices.append(
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的字幕以数字区间开头，"
+                    "已按台词原文处理；若要定时，两端都写成小数（如 0.20-1.50）"
+                    "或改用「字幕时间」"
                 )
-        for _, _, text, _ in cut.subtitles:
             if screenplay and _normalize(text) not in _normalize(screenplay):
                 findings.append(
                     f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的字幕在《"
@@ -1288,32 +2374,78 @@ def check_cuts(
                     f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效时间超出本段区间"
                     f": {effect.start:g}-{effect.end:g}"
                 )
-            effect_media = _resolve_media(episode, project_root, effect.path)
+            effect_media, effect_status = _inspect_media_path(episode, project_root, effect.path)
             if effect_media is None:
-                findings.append(
-                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效文件不存在或不在项目目录内: "
-                    f"{effect.path}"
-                )
-            elif probe and effect.offset > 0:
-                try:
-                    available_sound = probe_duration(effect_media)
-                    if effect.offset >= available_sound:
+                if plan_only and effect_status == "missing":
+                    notices.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效文件尚未生成"
+                        f"（--plan-only 纸面预检）: {effect.path}"
+                    )
+                elif plan_only:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效文件路径不安全或不在项目目录内: "
+                        f"{effect.path}"
+                    )
+                else:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效文件不存在或不在项目目录内: "
+                        f"{effect.path}"
+                    )
+            elif probe:
+                if probe_audio(effect_media) is None:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效文件没有音轨: "
+                        f"{effect.path}"
+                    )
+                else:
+                    try:
+                        available_sound = probe_duration(effect_media)
+                        if effect.offset > 0 and effect.offset >= available_sound:
+                            findings.append(
+                                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效起点 "
+                                f"{effect.offset:g} 必须小于 {effect.path} 的实际时长 {available_sound:g}"
+                            )
+                    except EditError as error:
                         findings.append(
-                            f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效起点 "
-                            f"{effect.offset:g} 必须小于 {effect.path} 的实际时长 {available_sound:g}"
+                            f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效读不出: {error}"
                         )
-                except EditError as error:
-                    findings.append(f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的音效读不出: {error}")
         for voice in cut.voices:
-            if _resolve_media(episode, project_root, voice.path) is None:
+            voice_media, voice_status = _inspect_media_path(episode, project_root, voice.path)
+            if voice_media is None:
                 voiced = False
-                findings.append(
-                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的配音文件不存在或不在项目目录内: "
-                    f"{voice.path}"
-                )
+                if plan_only and voice_status == "missing":
+                    notices.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的配音文件尚未生成"
+                        f"（--plan-only 纸面预检）: {voice.path}"
+                    )
+                elif plan_only:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的配音文件路径不安全或不在项目目录内: "
+                        f"{voice.path}"
+                    )
+                else:
+                    findings.append(
+                        f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的配音文件不存在或不在项目目录内: "
+                        f"{voice.path}"
+                    )
 
     # The film's rate: the spec's, else the one the probe loop read off the video.
     fps = delivery.fps if delivery is not None and delivery.fps else (media_format or (0, 0, 0.0))[2]
+    still_hard_min = round(2.0 / (fps or 24.0), 3)
+    for cut in cuts:
+        if not cut.still:
+            continue
+        if cut.declared < still_hard_min - TOLERANCE:
+            findings.append(
+                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 是静帧，时长 "
+                f"{cut.declared:.2f} 短于 2 帧硬下限 {still_hard_min:.2f} 秒"
+            )
+        elif cut.declared < STILL_MINIMUM - TOLERANCE:
+            notices.append(
+                f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 是静帧，时长 "
+                f"{cut.declared:.2f} 短于 {STILL_MINIMUM:.2f} 秒（快闪静帧提醒复核）"
+            )
+
     lengths = _film_spans(cuts, fps)
     for index, cut in enumerate(cuts):
         where = f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id}"
@@ -1330,8 +2462,32 @@ def check_cuts(
                 findings.append(
                     f"{where} 的环境声起点 {cut.bed.start:g} 要在 {earliest:g}（上一段开头）到本段结尾之间"
                 )
-            if cut.bed.path is not None and _resolve_media(episode, project_root, cut.bed.path) is None:
-                findings.append(f"{where} 的环境声文件不存在或不在项目目录内: {cut.bed.path}")
+            if cut.bed.path is not None:
+                bed_media, bed_status = _inspect_media_path(episode, project_root, cut.bed.path)
+                if bed_media is None:
+                    if plan_only and bed_status == "missing":
+                        notices.append(
+                            f"{where} 的环境声文件尚未生成（--plan-only 纸面预检）: {cut.bed.path}"
+                        )
+                    elif plan_only:
+                        findings.append(
+                            f"{where} 的环境声文件路径不安全或不在项目目录内: {cut.bed.path}"
+                        )
+                    else:
+                        findings.append(f"{where} 的环境声文件不存在或不在项目目录内: {cut.bed.path}")
+                elif probe:
+                    if probe_audio(bed_media) is None:
+                        findings.append(f"{where} 的环境声文件没有音轨: {cut.bed.path}")
+                    else:
+                        try:
+                            available_bed = probe_duration(bed_media)
+                            if cut.bed.offset > 0 and cut.bed.offset >= available_bed:
+                                findings.append(
+                                    f"{where} 的环境声起点 {cut.bed.offset:g} 必须小于 "
+                                    f"{cut.bed.path} 的实际时长 {available_bed:g}"
+                                )
+                        except EditError as error:
+                            findings.append(f"{where} 的环境声读不出: {error}")
         for voice in cut.voices:
             # A J-cut reaches back at most to the previous cut's start.
             earliest = -lengths[index - 1] if index else 0.0
@@ -1343,25 +2499,168 @@ def check_cuts(
     findings.extend(_subtitle_findings(cuts, lengths))
     if listen and voiced and any(cut.voices for cut in cuts):
         try:
-            findings.extend(_voice_findings(cuts, _voice_sounds(episode, project_root, cuts), lengths))
+            voice_findings, voice_notices = _voice_checks(
+                cuts, _voice_sounds(episode, project_root, cuts), lengths
+            )
+            findings.extend(voice_findings)
+            notices.extend(voice_notices)
         except EditError as error:
             findings.append(f"{CUT_LIST_NAME}: {error}")
 
     findings.extend(_screen_text_findings(cuts, screenplay))
-    findings.extend(_overlap_findings(cuts))
-    findings.extend(_stale_window_findings(episode, project_root, cuts))
-    return findings
+    findings.extend(_overlap_findings(cuts, episode, project_root))
+    notices.extend(_stale_window_findings(episode, project_root, cuts))
+    notices.extend(move_notices(cuts, _scene_keys(episode, cuts), lengths))
+    notices.extend(_soft_timing_notices(cuts, delivery, partial=partial))
+    return findings, notices
+
+
+def _soft_timing_notices(
+    cuts: Sequence[Cut],
+    delivery: Optional[Delivery],
+    *,
+    partial: bool = False,
+) -> list[str]:
+    """Soft-gate heuristics for target-duration drift and cramped subtitle windows."""
+
+    notices: list[str] = []
+    total_declared = sum(cut.end - cut.start for cut in cuts)
+    if (
+        not partial
+        and delivery is not None
+        and delivery.target_seconds is not None
+        and delivery.target_seconds > 0
+        and abs(total_declared - delivery.target_seconds)
+        > max(5.0, delivery.target_seconds * 0.15)
+    ):
+        notices.append(
+            f"{CUT_LIST_NAME}: 各段时长之和 {total_declared:.2f} 秒与目标时长 "
+            f"{delivery.target_seconds:.2f} 秒相差 {total_declared - delivery.target_seconds:+.2f} 秒；"
+            "如为参考区间可忽略，硬性时长交付请复核节奏与取舍"
+        )
+    for cut in cuts:
+        for window_start, window_end, text, _ in cut.subtitles:
+            if window_start is None or window_end is None:
+                continue
+            window_dur = window_end - window_start
+            if window_dur <= 0:
+                continue
+            shown = _display_line(text)
+            if not shown:
+                continue
+            min_readable = (
+                len(shown) * 0.025
+                if _is_latin_subtitle(shown)
+                else _visible(shown) * 0.08
+            )
+            if min_readable > 0 and window_dur < min_readable - TOLERANCE:
+                notices.append(
+                    f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的字幕时间窗偏短"
+                    f"（{window_dur:.2f} 秒显示「{shown}」），请复核观众是否来得及读完"
+                )
+    return notices
+
+
+def check_cuts(
+    episode: Path,
+    cuts: Sequence[Cut],
+    project_root: Path,
+    *,
+    probe: bool,
+    unused: Sequence[str] = (),
+    delivery: Optional[Delivery] = None,
+    listen: Optional[bool] = None,
+    partial: bool = False,
+    plan_only: bool = False,
+) -> list[str]:
+    """Every mechanical cross-check the cut list can be held to. Returns findings."""
+
+    return _inspect_cuts(
+        episode,
+        cuts,
+        project_root,
+        probe=probe,
+        unused=unused,
+        delivery=delivery,
+        listen=listen,
+        partial=partial,
+        plan_only=plan_only,
+    )[0]
+
+
+def collect_notices(
+    episode: Path,
+    cuts: Sequence[Cut],
+    project_root: Path,
+    *,
+    probe: bool = False,
+    unused: Sequence[str] = (),
+    delivery: Optional[Delivery] = None,
+    listen: Optional[bool] = None,
+    partial: bool = False,
+    plan_only: bool = False,
+) -> list[str]:
+    """Collect non-blocking notices (short stills, short/tagged voice overlap, stale mtime, etc.)."""
+
+    return _inspect_cuts(
+        episode,
+        cuts,
+        project_root,
+        probe=probe,
+        unused=unused,
+        delivery=delivery,
+        listen=listen,
+        partial=partial,
+        plan_only=plan_only,
+    )[1]
+
+
+def _item_matches_screenplay(
+    item: str,
+    style: str,
+    sources: Sequence[str],
+    scene_headings: Sequence[str],
+) -> bool:
+    norm = _normalize(item)
+    if not norm:
+        return False
+    if any(norm in source for source in sources):
+        return True
+    if style == "任务面板":
+        progress = PROGRESS_ITEM.match(item)
+        if progress and all(
+            any(_normalize(part) in source for source in sources)
+            for part in progress.groups()
+        ):
+            return True
+    if style == "字卡":
+        if any(norm in heading for heading in scene_headings):
+            return True
+        parts = [
+            _normalize(part)
+            for part in re.split(r"[·・\s　/／｜]+", item)
+            if _normalize(part)
+        ]
+        if parts and any(all(part in heading for part in parts) for heading in scene_headings):
+            return True
+    return False
 
 
 def _screen_text_findings(cuts: Sequence[Cut], screenplay: str) -> list[str]:
-    """Screen text is held to 剧本.md's [画面文字] lines, the way subtitles are to dialogue.
+    """Screen text is held to 剧本.md's [画面文字] lines (and scene headings for 字卡).
 
     Without a screenplay the check is skipped exactly as the subtitle one is;
-    with one, a screenplay that declares no screen text traces nothing.
+    with one, a screenplay that declares no matching source rejects invented text.
     """
 
     findings: list[str] = []
-    sources = [_normalize(body) for body in SCREENPLAY_SCREEN_TEXT.findall(screenplay)]
+    cleaned_screenplay = (
+        _strip_html_comments(_normalize_markdown_text(screenplay)) if screenplay else ""
+    )
+    sources = [_normalize(body) for body in SCREENPLAY_SCREEN_TEXT.findall(cleaned_screenplay)]
+    scene_headings = [
+        _normalize(tail) for tail in SCREENPLAY_SCENE_HEADING.findall(cleaned_screenplay)
+    ]
     counting = False
     for cut in cuts:
         span = cut.end - cut.start
@@ -1373,10 +2672,15 @@ def _screen_text_findings(cuts: Sequence[Cut], screenplay: str) -> list[str]:
                 )
             if screenplay:
                 for item in text.items:
-                    if not any(_normalize(item) in source for source in sources):
+                    if not _item_matches_screenplay(item, text.style, sources, scene_headings):
+                        origin = (
+                            "「[画面文字]」或场头时间地点"
+                            if text.style == "字卡"
+                            else "「[画面文字]」行"
+                        )
                         findings.append(
                             f"{where} 的画面文字在《{SCREENPLAY_DOCUMENT}》的"
-                            f"「[画面文字]」行里找不到: {item}"
+                            f"{origin}里找不到: {item}"
                         )
             if text.resume and not counting:
                 findings.append(
@@ -1414,8 +2718,14 @@ def _stale_window_findings(
         )
         if not timed:
             continue
-        # A still's timings were measured on its voice files, not on the picture.
-        written = [voice.path for voice in cut.voices] + ([] if cut.still else [cut.media])
+        # A still's timings were measured on its voice/offset-effect files, not on the picture.
+        written = list(
+            dict.fromkeys(
+                [voice.path for voice in cut.voices]
+                + [effect.path for effect in cut.sound_effects if effect.offset > 0]
+                + ([] if cut.still else [cut.media])
+            )
+        )
         for relative in written:
             media = _resolve_media(episode, project_root, relative)
             if media is None:
@@ -1427,36 +2737,141 @@ def _stale_window_findings(
             if changed > authored + 1.0:
                 findings.append(
                     f"{CUT_LIST_NAME}:{cut.line_number}: {cut.cut_id} 的素材比剪辑单新"
-                    f"（{relative}）；这一段的字幕、画面文字与音效时间是按旧素材反推的，"
-                    "重出之后必须重测再改，不能沿用"
+                    f"（{relative}）；正式交付前请重测并核对字幕、画面文字与声音时间窗是否仍对齐"
                 )
     return findings
 
 
-def _overlap_findings(cuts: Sequence[Cut]) -> list[str]:
-    """Two cuts drawn from one file must not reuse the same frames (EDT-06)."""
+def _overlap_findings(
+    cuts: Sequence[Cut],
+    episode: Optional[Path] = None,
+    project_root: Optional[Path] = None,
+) -> list[str]:
+    """Two cuts drawn from one file must not reuse the same frames unless marked 重放 (EDT-06)."""
 
     findings: list[str] = []
     by_media: dict[str, list[Cut]] = {}
     for cut in cuts:
         # A keyframe reused in a shot/reverse-shot is a choice, not repeated footage.
-        if not cut.still:
-            by_media.setdefault(cut.media, []).append(cut)
-    for media, group in by_media.items():
-        ordered = sorted(group, key=lambda item: item.start)
-        for earlier, later in zip(ordered, ordered[1:]):
-            if later.start < earlier.end - TOLERANCE:
-                findings.append(
-                    f"{CUT_LIST_NAME}: {earlier.cut_id} 与 {later.cut_id} 在同一素材 "
-                    f"{media} 上区间重叠（{later.start:.2f} < {earlier.end:.2f}）"
-                )
+        if cut.still:
+            continue
+        resolved = (
+            _resolve_media(episode, project_root, cut.media)
+            if episode is not None and project_root is not None
+            else None
+        )
+        media_key = str(resolved) if resolved is not None else cut.media
+        earlier_cuts = by_media.setdefault(media_key, [])
+        if not cut.replay:
+            for earlier in earlier_cuts:
+                if max(earlier.start, cut.start) < min(earlier.end, cut.end) - TOLERANCE:
+                    first, second = (
+                        (earlier, cut) if earlier.start <= cut.start else (cut, earlier)
+                    )
+                    findings.append(
+                        f"{CUT_LIST_NAME}: {first.cut_id} 与 {second.cut_id} 在同一素材 "
+                        f"{cut.media} 上区间重叠（{second.start:.2f} < {first.end:.2f}）"
+                    )
+                    break
+        earlier_cuts.append(cut)
     return findings
 
 
 def _normalize(text: str) -> str:
-    """Compare dialogue ignoring punctuation and whitespace, never ignoring characters."""
+    """Compare dialogue and screen text ignoring punctuation and spacing.
 
-    return re.sub(r"[\s，。！？、；：…—·\-“”‘’\"'()（）]", "", text)
+    NFKC folds full- and half-width forms together; punctuation and separators
+    are then dropped by their Unicode category, so `?` and `？`, `「」` and
+    Markdown emphasis such as `**` never decide a match. `～` folds to `~`, a
+    math symbol that Chinese dialogue uses as punctuation, so it is dropped
+    too. Every other symbol is content: screen text that is only `✓`, `→` or
+    an emoji must still match the screenplay's own `✓`.
+    """
+
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(
+        char
+        for char in folded
+        if not char.isspace() and char != "~" and unicodedata.category(char)[0] not in "PZ"
+    )
+
+
+def _is_within_root(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def _lexical_within_root(base_resolved: Path, relative: str, root: Path) -> bool:
+    """Return True if walking `relative` from `base_resolved` stays lexically inside `root`."""
+
+    current = base_resolved
+    for part in Path(relative).parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if current == root:
+                return False
+            current = current.parent
+            if not _is_within_root(current, root):
+                return False
+            continue
+        current = current / part
+    return _is_within_root(current, root)
+
+
+def _has_symlink_component(base_resolved: Path, relative: str) -> bool:
+    """Return True if any traversed path segment under `base_resolved` is a symlink."""
+
+    current = base_resolved
+    parts = Path(relative).parts
+    for index, part in enumerate(parts):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        current = current / part
+        if current.is_symlink():
+            return True
+        if not current.exists() and ".." not in parts[index + 1 :]:
+            break
+    return False
+
+
+def _inspect_media_path(
+    episode: Path, project_root: Path, relative: str
+) -> tuple[Optional[Path], str]:
+    """Classify a media path against episode and project roots as 'ok', 'missing', or 'unsafe'."""
+
+    cleaned = relative.strip()
+    if (
+        not cleaned
+        or "\x00" in cleaned
+        or Path(cleaned).is_absolute()
+        or cleaned.startswith(("/", "\\"))
+        or re.match(r"^[A-Za-z]:", cleaned) is not None
+    ):
+        return None, "unsafe"
+    root = project_root.resolve()
+    bases: list[Path] = []
+    for base in (episode, project_root):
+        resolved_base = base.resolve()
+        if resolved_base not in bases and _is_within_root(resolved_base, root):
+            bases.append(resolved_base)
+    valid_missing = False
+    for base_resolved in bases:
+        if not _lexical_within_root(base_resolved, cleaned, root):
+            continue
+        if _has_symlink_component(base_resolved, cleaned):
+            return None, "unsafe"
+        candidate = (base_resolved / cleaned).resolve()
+        if not _is_within_root(candidate, root):
+            continue
+        if candidate.is_file():
+            return candidate, "ok"
+        if candidate.exists():
+            return None, "unsafe"
+        valid_missing = True
+    return (None, "missing") if valid_missing else (None, "unsafe")
 
 
 def _resolve_media(episode: Path, project_root: Path, relative: str) -> Optional[Path]:
@@ -1466,12 +2881,8 @@ def _resolve_media(episode: Path, project_root: Path, relative: str) -> Optional
     treated as absent: the cut list describes this project's material only.
     """
 
-    root = project_root.resolve()
-    for base in (episode, project_root):
-        candidate = (base / relative).resolve()
-        if candidate.is_file() and (candidate == root or root in candidate.parents):
-            return candidate
-    return None
+    path, _ = _inspect_media_path(episode, project_root, relative)
+    return path
 
 
 def render(
@@ -1482,11 +2893,53 @@ def render(
     *,
     burn_subtitles: bool,
     renderer: str = "ffmpeg",
+    screen_text_mode: str = "auto",
     remotion_workspace: Path = DEFAULT_REMOTION_WORKSPACE,
     remotion_concurrency: int = DEFAULT_REMOTION_CONCURRENCY,
+    overlay_renderer: Optional[str] = None,
 ) -> dict[str, Any]:
     ffmpeg = _require("ffmpeg")
     _require("ffprobe")
+    external_cmd = overlay_renderer.strip() if overlay_renderer is not None else None
+    if overlay_renderer is not None and not external_cmd:
+        raise EditError("--overlay-renderer 不能为空")
+    screen_text_route, auto_fallback = _resolve_screen_text_route(
+        cuts,
+        screen_text_mode=screen_text_mode,
+        renderer=renderer,
+        remotion_workspace=remotion_workspace,
+        overlay_renderer=external_cmd,
+    )
+    needs_remotion_subtitles = (
+        external_cmd is None
+        and burn_subtitles
+        and renderer == "remotion"
+        and any(cut.subtitles for cut in cuts)
+    )
+    if (
+        remotion_workspace != DEFAULT_REMOTION_WORKSPACE
+        or needs_remotion_subtitles
+        or screen_text_route == "remotion"
+    ):
+        _validate_remotion_workspace(remotion_workspace, project_root=project_root)
+    needs_ffmpeg_subtitles = (
+        burn_subtitles and renderer != "remotion" and any(cut.subtitles for cut in cuts)
+    )
+    needs_ffmpeg_screen_text = screen_text_route == "ffmpeg"
+    if (needs_ffmpeg_subtitles or needs_ffmpeg_screen_text) and not _has_ffmpeg_filter(
+        ffmpeg, "ass"
+    ):
+        if needs_ffmpeg_subtitles:
+            raise EditError(
+                "当前 ffmpeg 未编译 libass（缺少 ass 字幕滤镜），无法用默认路线压制字幕；"
+                "请安装带 libass 的 ffmpeg（如 macOS 上安装 ffmpeg-full），"
+                "或改传 --subtitles remotion / --no-subtitles。"
+            )
+        raise EditError(
+            "当前 ffmpeg 未编译 libass（缺少 ass 滤镜），无法用 ffmpeg 路线压制字卡；"
+            "请安装带 libass 的 ffmpeg（如 macOS 上安装 ffmpeg-full），"
+            "或改传 --screen-text-mode remotion / --screen-text-mode off。"
+        )
     output_root = episode / OUTPUT_DIRECTORY
     segments_root = output_root / SEGMENT_DIRECTORY
     segments_root.mkdir(parents=True, exist_ok=True)
@@ -1501,12 +2954,31 @@ def render(
             )
         return _channel_stats(ffmpeg, media, cut.start, cut.end - cut.start)
 
+    probed_streams: dict[Path, dict[str, Any]] = {}
+
+    def get_stream(path: Path) -> dict[str, Any]:
+        if path not in probed_streams:
+            probed_streams[path] = probe_stream(path)
+        return probed_streams[path]
+
     scenes = _scene_keys(episode, cuts)
     pictures, auto = _picture_plan(cuts, scenes, measure, enabled=delivery.shot_match)
     silence = _silent_track(episode, project_root, cuts, delivery)
     sounds = _voice_sounds(episode, project_root, cuts)
     fps = _film_fps(episode, project_root, cuts, delivery, probe=True)
     spans = _film_spans(cuts, fps)
+    target_size: Optional[tuple[int, int]] = delivery.frame_size
+    if target_size is None:
+        for cut in cuts:
+            if cut.still:
+                continue
+            first_media = _resolve_media(episode, project_root, cut.media)
+            if first_media is not None:
+                first_stream = get_stream(first_media)
+                first_w, first_h = first_stream.get("width"), first_stream.get("height")
+                if isinstance(first_w, int) and isinstance(first_h, int) and first_w > 0 and first_h > 0:
+                    target_size = (first_w, first_h)
+                break
 
     eases = _move_ease(cuts, scenes)
     segments: list[Path] = []
@@ -1518,11 +2990,30 @@ def render(
         if cut.still:
             command = _still_command(ffmpeg, media, cut, delivery, silence, match, length, ease)
         else:
+            clip_stream = get_stream(media)
+            clip_w, clip_h = clip_stream.get("width"), clip_stream.get("height")
+            clip_fps = clip_stream.get("fps")
+            clip_duration = float(clip_stream.get("duration") or 0.0)
             # Read enough source for the whole frames the film gives this cut.
             span = max(cut.end - cut.start, length)
+            input_span = span
+            if fps:
+                source_step = (
+                    1.0 / float(clip_fps)
+                    if isinstance(clip_fps, (int, float)) and clip_fps > 0
+                    else 1.0 / fps
+                )
+                margin = max(0.25, 2.0 / fps, 2.0 * source_step)
+                if clip_duration > cut.start:
+                    input_span = max(
+                        span,
+                        min(span + margin, clip_duration - cut.start + source_step),
+                    )
+                else:
+                    input_span = span + margin
             command = [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", f"{cut.start:.3f}", "-t", f"{span:.3f}", "-i", str(media),
+                "-ss", f"{cut.start:.3f}", "-t", f"{input_span:.3f}", "-i", str(media),
             ]
             if probe_audio(media) is None:
                 rate, layout = silence
@@ -1530,8 +3021,26 @@ def render(
                     "-f", "lavfi", "-t", f"{span:.3f}", "-i", f"anullsrc=r={rate}:cl={layout}",
                     "-map", "0:v", "-map", "1:a",
                 ]
+            vf_stages: list[str] = []
+            if (
+                target_size is not None
+                and isinstance(clip_w, int)
+                and isinstance(clip_h, int)
+                and (clip_w, clip_h) != target_size
+            ):
+                tw, th = target_size
+                vf_stages.append(
+                    f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,"
+                    f"crop={tw}:{th},setsar=1"
+                )
+            elif target_size is not None:
+                vf_stages.append("setsar=1")
+            if fps:
+                vf_stages.append(f"fps={fps:g}")
             if match:
-                command += ["-vf", match]
+                vf_stages.append(match)
+            if vf_stages:
+                command += ["-vf", ",".join(vf_stages)]
             if fps:
                 command += ["-frames:v", str(round(length * fps)), "-t", f"{length:.6f}"]
         command += [
@@ -1553,7 +3062,11 @@ def render(
     with tempfile.TemporaryDirectory() as scratch:
         listing = Path(scratch) / "segments.txt"
         listing.write_text(
-            "".join(f"file '{segment.as_posix()}'\n" for segment in segments), encoding="utf-8"
+            "".join(
+                f"file '{segment.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
+                for segment in segments
+            ),
+            encoding="utf-8",
         )
         joined = output_root / "成片-未混音.mp4"
         # Pictures are stream-copied, but sound is not: every AAC segment opens
@@ -1575,7 +3088,11 @@ def render(
                   "-c:a", "pcm_s16le", str(piece)])
             pieces.append(piece)
         sound_listing.write_text(
-            "".join(f"file '{piece.as_posix()}'\n" for piece in pieces), encoding="utf-8"
+            "".join(
+                f"file '{piece.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n"
+                for piece in pieces
+            ),
+            encoding="utf-8",
         )
         _run([ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
               "-i", str(picture_track),
@@ -1601,8 +3118,10 @@ def render(
             joined = mixed
 
         filters: list[str] = []
+        render_notices: list[str] = []
         subtitle_path = None
         styled_path = None
+        screen_text_ass_path = None
         overlay_path = None
         cues = (
             _display_cues(_subtitle_cues(cuts, spans), _screenplay_text(episode))
@@ -1610,30 +3129,56 @@ def render(
             else []
         )
         layers = _screen_text_layers(cuts, spans)
-        canvas = probe_stream(segments[0]) if cues or layers else {}
+        active_layers = [] if screen_text_route == "off" else layers
+        canvas = probe_stream(segments[0]) if cues or active_layers else {}
         if cues:
             subtitle_path = output_root / "字幕.srt"
             subtitle_path.write_text(_build_srt(cues), encoding="utf-8")
-        # Screen text has no ffmpeg route: panels, glow and a live countdown are
-        # layout, not subtitle styling. So it always goes through the Remotion
-        # pass, and on the ffmpeg subtitle route that pass carries no cues.
-        remotion_cues = cues if renderer == "remotion" else []
-        if remotion_cues or layers:
-            overlay_path = _render_remotion_overlay(
-                output_root, remotion_cues, layers, canvas, sum(spans), remotion_workspace,
-                concurrency=remotion_concurrency,
-                needed_for="画面文字" if layers else "字幕",
+        if screen_text_route == "off" and layers:
+            render_notices.append(
+                f"已按 --screen-text-mode off 跳过 {len(layers)} 条画面文字叠层"
             )
+        elif auto_fallback and active_layers:
+            render_notices.append(
+                "未检测到可用的 Remotion 运行环境，已自动改用 ffmpeg ASS 兜底渲染字卡"
+                "（复杂面板需安装 Remotion，跳过叠层可传 --screen-text-mode off）"
+            )
+        # Complex screen-text styles (panels, countdowns, badges) go through
+        # Remotion or an external `--overlay-renderer`; plain 字卡 can also
+        # render via ffmpeg ASS without Node.js.
+        overlay_cues = cues if renderer == "remotion" else []
+        overlay_layers = active_layers if screen_text_route in {"remotion", "external"} else []
+        used_external_overlay = False
+        if overlay_cues or overlay_layers:
+            if external_cmd is not None:
+                overlay_path = _render_external_overlay(
+                    external_cmd, output_root, overlay_cues, overlay_layers, canvas, sum(spans)
+                )
+                used_external_overlay = True
+            else:
+                overlay_path = _render_remotion_overlay(
+                    output_root, overlay_cues, overlay_layers, canvas, sum(spans),
+                    remotion_workspace,
+                    concurrency=remotion_concurrency,
+                    needed_for="画面文字" if overlay_layers else "字幕",
+                    project_root=project_root,
+                )
+        if active_layers and screen_text_route == "ffmpeg":
+            screen_text_ass = _build_screen_text_ass(
+                active_layers, canvas.get("width") or 1080, canvas.get("height") or 1920
+            )
+            screen_text_ass_path = output_root / "画面文字.ass"
+            screen_text_ass_path.write_text(screen_text_ass, encoding="utf-8")
+            staged_screen_text = Path(scratch) / "screen_text.ass"
+            staged_screen_text.write_text(screen_text_ass, encoding="utf-8")
+            filters.append(f"ass=filename={_ffmpeg_filter_path(staged_screen_text)}")
         if cues and renderer != "remotion":
+            ass_text = _build_ass(cues, canvas["width"] or 1080, canvas["height"] or 1920)
             styled = styled_path = output_root / "字幕.ass"
-            styled.write_text(
-                _build_ass(cues, canvas["width"] or 1080, canvas["height"] or 1920),
-                encoding="utf-8",
-            )
-            escaped = (
-                str(styled).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
-            )
-            filters.append(f"ass='{escaped}'")
+            styled.write_text(ass_text, encoding="utf-8")
+            staged_ass = Path(scratch) / "subtitles.ass"
+            staged_ass.write_text(ass_text, encoding="utf-8")
+            filters.append(f"ass=filename={_ffmpeg_filter_path(staged_ass)}")
 
         # Grain goes on last, over the whole assembled film, so one texture sits
         # across every cut. `t` makes it move frame to frame — static noise reads
@@ -1649,10 +3194,7 @@ def render(
         final = output_root / "成片.mp4"
         command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(joined)]
         if overlay_path is not None:
-            # VP8 carries its alpha as WebM block additions, so the decoder has
-            # to be named: the default one drops it and the overlay arrives as
-            # an opaque black rectangle.
-            command += ["-c:v", "libvpx", "-i", str(overlay_path)]
+            command += _overlay_input_args(overlay_path, external=used_external_overlay)
             # ffmpeg-route subtitles and grain follow the composite, so the
             # subtitle sits above the screen text and one grain covers both.
             chain = ",".join(["[0:v][1:v]overlay=0:0:format=auto", *filters])
@@ -1668,21 +3210,36 @@ def render(
         else:
             command += ["-c:v", "copy"]
         if delivery.loudness_lufs is not None:
-            command += ["-af", _loudnorm_filter(ffmpeg, joined, delivery.loudness_lufs)]
-            command += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            loudnorm = _loudnorm_filter(
+                ffmpeg, joined, delivery.loudness_lufs, delivery.true_peak_dbtp
+            )
+            if loudnorm is not None:
+                command += ["-af", loudnorm, "-c:a", "aac", "-b:a", "192k", "-ar", "48000"]
+            else:
+                command += ["-c:a", "copy"]
+                render_notices.append(
+                    "整片音轨为静音（loudnorm 实测为 -inf），已跳过两遍响度标准化"
+                )
         else:
             command += ["-c:a", "copy"]
         command.append(str(final))
         _run(command)
 
-    return {
+    subtitle_renderer_label: Optional[str] = None
+    if subtitle_path:
+        subtitle_renderer_label = (
+            "external" if used_external_overlay and renderer == "remotion" else renderer
+        )
+    report: dict[str, Any] = {
         "成片": str(final),
         "分段": [str(segment) for segment in segments],
         "字幕": str(subtitle_path) if subtitle_path else None,
         "压制字幕": str(styled_path) if styled_path else None,
+        "压制画面文字": str(screen_text_ass_path) if screen_text_ass_path else None,
         "叠层": str(overlay_path) if overlay_path else None,
-        "字幕渲染": renderer if subtitle_path else None,
-        "画面文字": len(layers),
+        "字幕渲染": subtitle_renderer_label,
+        "画面文字": len(active_layers),
+        "画面文字渲染": screen_text_route,
         "音效": sum(len(cut.sound_effects) for cut in cuts),
         "配音": sum(len(cut.voices) for cut in cuts),
         "环境声": len(_placed_beds(cuts, spans)),
@@ -1691,6 +3248,9 @@ def render(
         "段数": len(segments),
         "各段时长之和": round(sum(cut.end - cut.start for cut in cuts), 2),
     }
+    if render_notices:
+        report["提醒"] = render_notices
+    return report
 
 
 def _silent_track(
@@ -1885,7 +3445,7 @@ def _heading_fields(path: Path, heading: re.Pattern[str], field: str) -> dict[st
         return {}
     found: dict[str, str] = {}
     current: Optional[str] = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
+    for raw in _read_markdown(path, preserve_copyable=True).splitlines():
         match = heading.match(raw)
         if match:
             current = match.group(1)
@@ -1893,26 +3453,68 @@ def _heading_fields(path: Path, heading: re.Pattern[str], field: str) -> dict[st
         if raw.startswith("## "):
             current = None
             continue
-        line = FIELD.match(raw)
-        if current and line and line.group(1).strip() == field:
-            found.setdefault(current, line.group(2).strip())
+        line = _match_field(raw)
+        if current and line is not None and line[0] == field:
+            found.setdefault(current, line[1])
     return found
+
+
+# BEGIN SHARED: scene_source
+# A `来源` field opens with the scene id this shot carries, or several joined by
+# 、/，; a quote or note after them is prose about the shot. Only that opening
+# list names sources, so 「紧接 EP001-SC001 的争吵」 does not add a scene. The
+# checker, the dashboard and the edit tool read it this way.
+SOURCE_SCENE_ID_PATTERN = r"(?:[A-Za-z0-9]+-)+SC[0-9]+"
+LEADING_SOURCE_SCENES_RE = re.compile(
+    rf"{SOURCE_SCENE_ID_PATTERN}(?:[ \t　]*[、,，][ \t　]*{SOURCE_SCENE_ID_PATTERN})*"
+    r"(?![A-Za-z0-9-])"
+)
+
+
+def leading_source_scenes(value: str) -> tuple[str, ...]:
+    """The scene ids a `来源` value opens with, in order; () if it opens with none."""
+    leading = LEADING_SOURCE_SCENES_RE.match(value.strip())
+    if leading is None:
+        return ()
+    return tuple(dict.fromkeys(re.findall(SOURCE_SCENE_ID_PATTERN, leading.group(0))))
+# END SHARED: scene_source
+
+
+def _shot_scenes(shot: Optional[str], sources: dict[str, str]) -> tuple[str, ...]:
+    """The scene ids the shot's `来源` opens with; a note naming another scene is prose."""
+    if not shot:
+        return ()
+    return leading_source_scenes(sources.get(shot, ""))
 
 
 def _scene_keys(episode: Path, cuts: Sequence[Cut]) -> list[Optional[tuple[str, ...]]]:
     """Each cut's scene: MOTION → its 分镜 SHOT → the scene IDs that SHOT's 来源 names.
 
-    A SHOT- still starts at the SHOT. A shot drawing on two scenes keys on both,
-    so it matches neither neighbour. None where the chain breaks (an IMG- still
-    names no shot); such a cut is never matched.
+    A GROUP- video cut resolves to the shared scene key when all its member
+    MOTION entries resolve to the same single scene (None if multi-scene or
+    unresolved). A SHOT- still starts at the SHOT. A shot drawing on two scenes
+    keys on both, so it matches neither neighbour. None where the chain breaks.
     """
 
     shots = _motion_shots(episode)
+    groups = _group_members(episode)
     sources = _heading_fields(episode / STORYBOARD_DOCUMENT, SHOT_HEADING, "来源")
     keys: list[Optional[tuple[str, ...]]] = []
     for cut in cuts:
+        if cut.motion.startswith("GROUP-"):
+            members = groups.get(cut.motion, ())
+            if not members:
+                keys.append(None)
+                continue
+            member_scenes = [_shot_scenes(shots.get(member), sources) for member in members]
+            first = member_scenes[0]
+            if len(first) == 1 and all(scene == first for scene in member_scenes):
+                keys.append(first)
+            else:
+                keys.append(None)
+            continue
         shot = cut.motion if cut.motion.startswith("SHOT-") else shots.get(cut.motion)
-        scenes = tuple(SCENE_ID.findall(sources.get(shot, ""))) if shot else ()
+        scenes = _shot_scenes(shot, sources)
         keys.append(scenes or None)
     return keys
 
@@ -1941,11 +3543,13 @@ def move_notices(
             continue
         pair = f"{before.cut_id}（{before.move.kind} 约 {first:.1f}%/秒）→ {after.cut_id}（{after.move.kind} 约 {second:.1f}%/秒）"
         if CAMERA_OPPOSITES[before.move.kind] == after.move.kind:
-            notices.append(f"{pair}：同一场里镜头来回反向，切过去像晃了一下；改成同向，或让其中一段固定")
+            notices.append(
+                f"{pair}：同一场相邻镜头运镜方向相反，请复核切点是否出现顿挫，按需评估是否改为同向或固定"
+            )
         elif max(first, second) > (1 + CAMERA_SPEED_NOTICE) * min(first, second):
             notices.append(
-                f"{pair}：同一场里运镜速度差了 {max(first, second) / min(first, second) - 1:.0%}，"
-                "切过去像换了一台机器；同一场用一个速度，写成「%/秒」最省事"
+                f"{pair}：同一场相邻运镜速度相差 {max(first, second) / min(first, second) - 1:.0%}，"
+                "请复核切点速度衔接，需要连贯推进时可考虑统一「%/秒」速度"
             )
     return notices
 
@@ -2117,14 +3721,18 @@ def _rgb_stats(raw: bytes) -> ChannelStats:
     return ChannelStats(tuple(means), tuple(spreads))
 
 
-def _loudnorm_filter(ffmpeg: str, media: Path, target: float) -> str:
+def _loudnorm_filter(
+    ffmpeg: str, media: Path, target: float, true_peak: float = DEFAULT_TRUE_PEAK_DBTP
+) -> Optional[str]:
     """Measure EBU R128 before normalization; verify the encoded output afterward.
 
     FFmpeg can fall back to dynamic processing when linear gain would exceed
     the peak or loudness-range target. Two passes do not guarantee target LUFS.
+    Returns None when the track is completely silent (`-inf`), because pass-2
+    `loudnorm` rejects non-finite numbers and silence cannot be normalized.
     """
 
-    common = f"I={target}:TP=-1.5:LRA=11"
+    common = f"I={target}:TP={true_peak:g}:LRA=11"
     result = subprocess.run(
         [ffmpeg, "-hide_banner", "-nostats", "-i", str(media),
          "-af", f"loudnorm={common}:print_format=json", "-f", "null", "-"],
@@ -2138,6 +3746,14 @@ def _loudnorm_filter(ffmpeg: str, media: Path, target: float) -> str:
             "loudnorm 第一遍没有返回可用的测量结果，无法做两遍响度标准化；"
             "检查成片音轨是否为空"
         )
+    try:
+        parsed = {key: float(measured[key]) for key in required}
+    except (TypeError, ValueError) as error:
+        raise EditError(
+            "loudnorm 第一遍返回的测量值无法解析为数字，无法做两遍响度标准化"
+        ) from error
+    if not all(math.isfinite(value) for value in parsed.values()):
+        return None
     return (
         f"loudnorm={common}:measured_I={measured['input_i']}"
         f":measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}"
@@ -2146,7 +3762,66 @@ def _loudnorm_filter(ffmpeg: str, media: Path, target: float) -> str:
     )
 
 
-def _sync_remotion_workspace(workspace: Path) -> Path:
+def _validate_remotion_workspace(
+    workspace: Path, *, project_root: Optional[Path] = None
+) -> Path:
+    lexical = Path(os.path.abspath(workspace.expanduser()))
+    darwin_root_links = (
+        {Path("/var"), Path("/tmp"), Path("/etc")}  # noqa: S108  # macOS system root symlinks
+        if sys.platform == "darwin"
+        else set()
+    )
+    current = Path(lexical.anchor)
+    for part in lexical.parts[1:]:
+        current = current / part
+        if current in darwin_root_links:
+            continue
+        if current.is_symlink():
+            raise EditError(f"Remotion 工作区路径不能包含符号链接: {current}")
+    resolved = lexical.resolve()
+    source_resolved = REMOTION_SOURCE.resolve()
+    if (
+        resolved == source_resolved
+        or source_resolved in resolved.parents
+        or resolved in source_resolved.parents
+    ):
+        raise EditError(f"Remotion 工作区不能位于技能源码目录或其父目录内: {workspace}")
+    if project_root is not None:
+        proj_resolved = project_root.expanduser().resolve()
+        if (
+            resolved == proj_resolved
+            or proj_resolved in resolved.parents
+            or resolved in proj_resolved.parents
+        ):
+            raise EditError(f"Remotion 工作区必须在项目目录之外: {workspace}")
+    if resolved.exists():
+        if not resolved.is_dir():
+            raise EditError(f"Remotion 工作区不是目录: {workspace}")
+        nm_root = (resolved / "node_modules").resolve() if (resolved / "node_modules").exists() else None
+        if (resolved / "node_modules").is_symlink():
+            raise EditError(f"Remotion 工作区不能包含符号链接: {resolved / 'node_modules'}")
+        for walk_root, dirnames, filenames in os.walk(resolved, followlinks=False):
+            parent = Path(walk_root)
+            in_node_modules = (
+                nm_root is not None
+                and (parent == nm_root or nm_root in parent.parents)
+            )
+            for entry_name in (*dirnames, *filenames):
+                candidate = parent / entry_name
+                if not candidate.is_symlink():
+                    continue
+                if not in_node_modules:
+                    raise EditError(f"Remotion 工作区不能包含符号链接: {candidate}")
+                assert nm_root is not None
+                target_resolved = candidate.resolve()
+                if target_resolved != nm_root and nm_root not in target_resolved.parents:
+                    raise EditError(f"Remotion 工作区内的符号链接越出 node_modules: {candidate}")
+    return resolved
+
+
+def _sync_remotion_workspace(
+    workspace: Path, *, project_root: Optional[Path] = None
+) -> Path:
     """Copy the shipped composition into a runnable workspace outside the project.
 
     Editing the composition means editing the skill's own source; the workspace
@@ -2154,13 +3829,16 @@ def _sync_remotion_workspace(workspace: Path) -> Path:
     never be quietly lost, and `node_modules` never lands inside the repository.
     """
 
-    workspace = workspace.expanduser().resolve()
+    workspace = _validate_remotion_workspace(workspace, project_root=project_root)
     for name in REMOTION_SOURCE_FILES:
         source = REMOTION_SOURCE / name
         if not source.is_file():
             raise EditError(f"技能里缺少 Remotion 源文件: {name}")
-        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, workspace / name)
+        destination = workspace / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_symlink():
+            raise EditError(f"Remotion 工作区不能包含符号链接: {destination}")
+        shutil.copyfile(source, destination)
     return workspace
 
 
@@ -2214,6 +3892,183 @@ def _missing_remotion_packages(workspace: Path) -> list[str]:
     )
 
 
+def _remotion_available(workspace: Path) -> bool:
+    """True when `npx` is on PATH and every shipped Remotion dependency is installed."""
+
+    if _which("npx") is None:
+        return False
+    source_manifest = REMOTION_SOURCE / "package.json"
+    if not source_manifest.is_file():
+        return False
+    try:
+        manifest = json.loads(source_manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    dependencies = manifest.get("dependencies", {})
+    if not isinstance(dependencies, dict):
+        return False
+    resolved = workspace.expanduser()
+    return all(
+        (resolved / "node_modules" / name / "package.json").is_file()
+        for name in dependencies
+    )
+
+
+def _resolve_screen_text_route(
+    cuts: Sequence[Cut],
+    *,
+    screen_text_mode: str,
+    renderer: str,
+    remotion_workspace: Path,
+    overlay_renderer: Optional[str] = None,
+) -> tuple[Optional[str], bool]:
+    """Choose how screen text is rendered: (route, fell_back_from_auto).
+
+    Plain ``字卡`` can fall back to ffmpeg ASS when Remotion/Node is absent or
+    when ``--screen-text-mode ffmpeg`` is passed. Complex styles (``卡片``,
+    ``系统面板``, ``任务面板``, ``角标``) still require Remotion (or an explicit
+    ``--overlay-renderer``) unless skipped via ``--screen-text-mode off``.
+    """
+
+    if screen_text_mode not in SCREEN_TEXT_MODES:
+        raise EditError(
+            f"不支持的画面文字渲染模式: {screen_text_mode!r}；"
+            f"可选值：{' / '.join(SCREEN_TEXT_MODES)}"
+        )
+    styles = {
+        SCREEN_TEXT_STYLES[text.style]
+        for cut in cuts
+        for text in cut.screen_texts
+    }
+    if not styles:
+        return None, False
+    if screen_text_mode == "off":
+        return "off", False
+    if screen_text_mode == "ffmpeg":
+        unsupported = sorted(
+            label
+            for label, key in SCREEN_TEXT_STYLES.items()
+            if key in styles - FFMPEG_SCREEN_TEXT_STYLES
+        )
+        if unsupported:
+            raise EditError(
+                "--screen-text-mode ffmpeg 仅支持无框「字卡」；"
+                f"当前剪辑单包含 {'、'.join(unsupported)}，"
+                "需改用 Remotion（--screen-text-mode remotion / auto）"
+                "或传 --screen-text-mode off 跳过画面文字叠层。"
+            )
+        return "ffmpeg", False
+    if overlay_renderer:
+        return "external", False
+    if screen_text_mode == "remotion":
+        return "remotion", False
+    unsupported = sorted(
+        label
+        for label, key in SCREEN_TEXT_STYLES.items()
+        if key in styles - FFMPEG_SCREEN_TEXT_STYLES
+    )
+    if (
+        not unsupported
+        and renderer != "remotion"
+        and remotion_workspace == DEFAULT_REMOTION_WORKSPACE
+        and not _remotion_available(remotion_workspace)
+    ):
+        return "ffmpeg", True
+    return "remotion", False
+
+
+def _probe_video_codec(media: Path) -> Optional[str]:
+    probe = _which("ffprobe")
+    if probe is None or not media.is_file():
+        return None
+    result = subprocess.run(
+        [
+            probe, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name", "-of", "default=nw=1:nk=1", str(media),
+        ],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        return None
+    codec = result.stdout.strip().lower()
+    return codec or None
+
+
+def _overlay_input_args(overlay_path: Path, *, external: bool) -> list[str]:
+    """Input arguments for compositing a transparent overlay video with alpha intact."""
+
+    if external:
+        codec = _probe_video_codec(overlay_path)
+        if codec == "vp8":
+            return ["-c:v", "libvpx", "-i", str(overlay_path)]
+        if codec == "vp9":
+            return ["-c:v", "libvpx-vp9", "-i", str(overlay_path)]
+        return ["-i", str(overlay_path)]
+    # VP8 carries its alpha as WebM block additions, so the decoder has
+    # to be named: the default one drops it and the overlay arrives as
+    # an opaque black rectangle.
+    return ["-c:v", "libvpx", "-i", str(overlay_path)]
+
+
+def _render_external_overlay(
+    command_template: str,
+    output_root: Path,
+    cues: Sequence[DisplayCue],
+    layers: Sequence[dict[str, Any]],
+    canvas: dict[str, Any],
+    duration: float,
+) -> Path:
+    """Write overlay props JSON and invoke an external transparent overlay renderer."""
+
+    try:
+        argv = shlex.split(command_template, posix=(os.name != "nt"))
+    except ValueError as error:
+        raise EditError(f"--overlay-renderer 命令语法无效: {error}") from error
+    if not argv:
+        raise EditError("--overlay-renderer 不能为空")
+    has_props = any("{props}" in token for token in argv)
+    has_output = any("{output}" in token for token in argv)
+    if has_props != has_output:
+        raise EditError("--overlay-renderer 使用占位符时必须同时包含 {props} 和 {output}")
+    props = output_root / "叠层.props.json"
+    if props.is_symlink():
+        raise EditError(f"叠层参数路径不得为符号链接: {props}")
+    if props.exists() and not props.is_file():
+        raise EditError(f"叠层参数路径不是普通文件: {props}")
+    overlay = output_root / "叠层.webm"
+    if overlay.is_symlink():
+        raise EditError(f"叠层输出路径不得为符号链接: {overlay}")
+    if overlay.exists():
+        if not overlay.is_file():
+            raise EditError(f"叠层输出路径不是普通文件: {overlay}")
+        overlay.unlink()
+    payload = _overlay_props(cues, layers, canvas, duration)
+    payload["layers"] = payload["screenTexts"]
+    props.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    if has_props:
+        cmd = [
+            token.replace("{props}", str(props)).replace("{output}", str(overlay))
+            for token in argv
+        ]
+    else:
+        cmd = [*argv, "--props", str(props), "--output", str(overlay)]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise EditError(f"无法启动外部叠层渲染命令 {cmd[0]!r}: {error}") from error
+    if overlay.is_symlink():
+        raise EditError(f"外部叠层渲染器不得输出符号链接: {overlay}")
+    if result.returncode != 0 or not overlay.is_file() or overlay.stat().st_size == 0:
+        detail = (result.stderr or result.stdout or "").strip()[-2000:]
+        reason = (
+            f"（退出码 {result.returncode}）"
+            if result.returncode != 0
+            else "（未生成有效叠层文件）"
+        )
+        raise EditError(f"外部叠层渲染失败{reason}" + (f"：\n{detail}" if detail else ""))
+    return overlay
+
+
 def _render_remotion_overlay(
     output_root: Path,
     cues: Sequence[DisplayCue],
@@ -2223,6 +4078,7 @@ def _render_remotion_overlay(
     workspace_root: Path,
     concurrency: int = DEFAULT_REMOTION_CONCURRENCY,
     needed_for: str = "字幕",
+    project_root: Optional[Path] = None,
 ) -> Path:
     """Render subtitles and screen text as one transparent video with Remotion.
 
@@ -2237,11 +4093,12 @@ def _render_remotion_overlay(
     and nothing installs it behind the creator's back.
     """
 
-    workspace = _sync_remotion_workspace(workspace_root)
-    # Screen text has no other route, so the way out named here depends on why
-    # the pass is running: dropping a flag cannot draw a system panel.
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise EditError(f"Remotion 并发数必须是正整数，当前是 {concurrency!r}")
+    workspace = _sync_remotion_workspace(workspace_root, project_root=project_root)
     alternative = (
-        "剪辑单里有画面文字，它只能由这条路线绘制；不装就把画面文字行删掉或写「无」。"
+        "若仅需无框「字卡」可改用 --screen-text-mode ffmpeg（无需 Node/Remotion），"
+        "或传 --screen-text-mode off 跳过画面文字叠层。"
         if needed_for == "画面文字"
         else "或改用默认的 ffmpeg 字幕（去掉 --subtitles remotion）。"
     )
@@ -2249,7 +4106,8 @@ def _render_remotion_overlay(
     if missing:
         raise EditError(
             f"Remotion 叠层的依赖没装全（缺 {'、'.join(missing)}），{needed_for}需要它们。先运行一次：\n"
-            f"  cd {workspace} && npm install\n"
+            f'  cd "{workspace}"\n'
+            "  npm install\n"
             f"{alternative}\n"
             "注意 Remotion 有自己的许可证：个人与小团队免费，超出规模需要商业授权；"
             "本工具不会替你安装它。"
@@ -2276,11 +4134,6 @@ def _render_remotion_overlay(
             "Remotion 渲染失败：\n" + (result.stderr or result.stdout or "").strip()[-2000:]
         )
     return overlay
-
-
-def _frame_geometry(media: Path) -> str:
-    stream = probe_stream(media)
-    return f"{stream['width']}x{stream['height']}"
 
 
 def _subtitle_cues(
@@ -2383,27 +4236,109 @@ def _visible(text: str) -> int:
     return len(re.sub(r"[ 　]", "", text))
 
 
+def _is_spaced_letter(char: str) -> bool:
+    return unicodedata.name(char, "").startswith(_SPACED_SCRIPTS)
+
+
+def _is_latin_subtitle(text: str) -> bool:
+    """True when the line's letters are all from scripts that space their words."""
+
+    letters = [char for char in text if char.isalpha()]
+    return bool(letters) and all(_is_spaced_letter(char) for char in letters)
+
+
+def _split_latin_display(text: str, limit: int, held: set[int]) -> list[str]:
+    """Wrap space-delimited Latin/English text on word boundaries without chopping words."""
+
+    stripped = text.strip(" 　")
+    if len(stripped) <= limit:
+        return [stripped]
+    words: list[tuple[int, int]] = []
+    for found in re.finditer(r"[^ 　]+", text):
+        start, end = found.span()
+        if words and any(at in held for at in range(words[-1][1], start + 1)):
+            words[-1] = (words[-1][0], end)
+        else:
+            words.append((start, end))
+    # A word (or a kept phrase) longer than the limit cannot fit on any line, so
+    # it is cut into limit-sized pieces; no returned line may exceed the limit.
+    units: list[tuple[int, int]] = []
+    for start, end in words:
+        units.extend(
+            (at, min(end, at + limit)) for at in range(start, end, max(limit, 1))
+        )
+    count = len(units)
+    if count <= 1:
+        return [stripped]
+
+    min_lines = 1
+    line_start = units[0][0]
+    for index in range(1, count):
+        if units[index][1] - line_start > limit:
+            min_lines += 1
+            line_start = units[index][0]
+    target = len(stripped) / min_lines
+
+    inf = (count + 1, float("inf"))
+    dp: list[tuple[int, float]] = [inf] * (count + 1)
+    nxt: list[int] = [count] * count
+    dp[count] = (0, 0.0)
+    for i in range(count - 1, -1, -1):
+        best_cost = inf
+        best_j = i + 1
+        for j in range(i + 1, count + 1):
+            span_len = units[j - 1][1] - units[i][0]
+            if j > i + 1 and span_len > limit:
+                break
+            rest_lines, rest_bad = dp[j]
+            penalty = (span_len - target) ** 2
+            if j < count:
+                tail = text[units[j - 1][0] : units[j - 1][1]]
+                if tail[-1] in "?!":
+                    penalty -= 25.0
+                elif tail[-1] in ",;:":
+                    penalty -= 9.0
+            candidate = (rest_lines + 1, rest_bad + penalty)
+            if candidate < best_cost:
+                best_cost = candidate
+                best_j = j
+        dp[i] = best_cost
+        nxt[i] = best_j
+
+    pieces: list[str] = []
+    index = 0
+    while index < count:
+        stop = nxt[index]
+        pieces.append(text[units[index][0] : units[stop - 1][1]].strip(" 　"))
+        index = stop
+    return pieces
+
+
 def _split_display(
-    text: str, limit: int = SUBTITLE_MAX_VISIBLE, keep: Sequence[str] = ()
+    text: str, limit: Optional[int] = None, keep: Sequence[str] = ()
 ) -> list[str]:
     """Break a displayed line into one-line pieces of at most `limit` characters.
 
-    Pieces break at the line's own pauses (the full-width spaces, and after ？！)
-    and are packed back together while they fit. A single phrase longer than
-    the limit is cut into near-equal parts, which is the only place a break
-    falls where the screenplay has no pause. No break falls inside a word in
-    `keep`: a highlight is looked up in the piece it lands in, and half a word
-    matches nothing.
+    CJK text defaults to 12 visible characters and breaks at pauses (full-width
+    spaces and ？！) before falling back to near-equal cuts. Space-delimited
+    Latin/English text defaults to 40 characters and wraps strictly on ASCII
+    word boundaries so words are never chopped mid-word. No break falls inside
+    a word in `keep`.
     """
 
-    if _visible(text) <= limit:
-        return [text]
     held = {
         at
         for word in keep if word
         for found in re.finditer(re.escape(word), text)
         for at in range(found.start() + 1, found.end())
     }
+    if _is_latin_subtitle(text):
+        latin_limit = SUBTITLE_MAX_LATIN if limit is None else limit
+        return _split_latin_display(text, latin_limit, held)
+
+    cjk_limit = SUBTITLE_MAX_VISIBLE if limit is None else limit
+    if _visible(text) <= cjk_limit:
+        return [text]
     phrases: list[tuple[int, int]] = []
     for found in re.finditer(r"[^　？！?!]+[？！?!]*|[？！?!]+", text):
         start, end = found.span()
@@ -2414,11 +4349,11 @@ def _split_display(
 
     def even_parts(start: int, end: int) -> list[tuple[int, int]]:
         count = _visible(text[start:end])
-        if count <= limit:
+        if count <= cjk_limit:
             return [(start, end)]
         free = [at for at in range(start + 1, end) if at not in held]
         first: Optional[list[tuple[int, int]]] = None
-        for parts in range(-(-count // limit), count + 1):
+        for parts in range(-(-count // cjk_limit), count + 1):
             size = -(-count // parts)
             cuts = [start]
             for index in range(1, parts):
@@ -2428,7 +4363,7 @@ def _split_display(
                     break
                 cuts.append(min(later, key=lambda at: (abs(at - ideal), at)))
             spans = list(zip(cuts, cuts[1:] + [end]))
-            if all(_visible(text[a:b]) <= limit for a, b in spans):
+            if all(_visible(text[a:b]) <= cjk_limit for a, b in spans):
                 return spans
             first = first or spans
         return first or [(start, end)]
@@ -2436,28 +4371,54 @@ def _split_display(
     packed: list[tuple[int, int]] = []
     for start, end in (span for phrase in phrases for span in even_parts(*phrase)):
         # Joining by slicing the line keeps whatever stood between the pieces.
-        if packed and _visible(text[packed[-1][0]:end]) <= limit:
+        if packed and _visible(text[packed[-1][0]:end]) <= cjk_limit:
             packed[-1] = (packed[-1][0], end)
         else:
             packed.append((start, end))
     return [text[start:end].strip(" 　") for start, end in packed]
 
 
+def _is_system_speaker(speaker: str) -> bool:
+    return _SYSTEM_SPEAKER.search(speaker.strip()) is not None
+
+
 def _screenplay_text(episode: Path) -> str:
     path = episode / SCREENPLAY_DOCUMENT
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
+    return _read_markdown(path) if path.is_file() else ""
 
 
 def _line_kind(text: str, screenplay: str) -> str:
-    """`system`, `vo` or `line`, from the 剧本.md line the subtitle quotes."""
+    """`system`, `vo` or `line`, from the 剧本.md line or paragraph the subtitle quotes."""
 
     needle = _normalize(text)
-    for raw in screenplay.splitlines():
-        spoken = SPOKEN_LINE.match(raw)
-        if not spoken or needle not in _normalize(spoken.group(3)):
+    if not needle:
+        return "line"
+    cleaned = _strip_html_comments(_normalize_markdown_text(screenplay))
+    blocks: list[tuple[Optional[str], str, list[str]]] = []
+    current: Optional[tuple[Optional[str], str, list[str]]] = None
+    for raw in cleaned.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith(("#", "△")) or NON_SPOKEN_TAG_LINE.match(raw):
+            if current is not None:
+                blocks.append(current)
+                current = None
             continue
-        if spoken.group(1) == "VO":
-            return "system" if SYSTEM_SPEAKER in spoken.group(2) else "vo"
+        head = SPOKEN_BLOCK_HEAD.match(stripped)
+        if head:
+            if current is not None:
+                blocks.append(current)
+            current = (head.group(1), head.group(2), [head.group(3)])
+            continue
+        if current is not None:
+            current[2].append(stripped)
+    if current is not None:
+        blocks.append(current)
+
+    for tag, speaker, parts in blocks:
+        if needle not in _normalize("\n".join(parts)):
+            continue
+        if tag == "VO":
+            return "system" if _is_system_speaker(speaker) else "vo"
         return "line"
     return "line"
 
@@ -2505,34 +4466,49 @@ def _screen_text_layers(
     """
 
     layers: list[dict[str, Any]] = []
-    latest: Optional[dict[str, Any]] = None
+    latest_any: Optional[dict[str, Any]] = None
+    latest_by_style: dict[str, dict[str, Any]] = {}
     for cut, cursor, length in _timeline(cuts, spans):
         for text in sorted(cut.screen_texts, key=lambda item: item.start):
             start = _at(cut, cursor, length, text.start)
             end = _at(cut, cursor, length, text.end)
+            style = SCREEN_TEXT_STYLES[text.style]
             countdown = text.countdown
             if text.resume:
-                if latest is None:
+                anchor = latest_by_style.get(style) or latest_any
+                if anchor is None:
                     raise EditError(
                         f"{cut.cut_id} 的画面文字写了「倒计时：接续」，但在它之前没有倒计时"
                     )
-                countdown = latest["countdown"] - (start - latest["start"])
-            style = SCREEN_TEXT_STYLES[text.style]
+                countdown = anchor["countdown"] - (start - anchor["start"])
             items = [
-                {"text": item, "rarity": rarity}
+                {"text": _normalize_screen_item_numbers(item), "rarity": rarity}
                 for item, rarity in zip(text.items, text.rarities or (None,) * len(text.items))
             ]
             previous = next((layer for layer in reversed(layers) if layer["style"] == style), None)
+            same_countdown_clock = (
+                text.resume
+                and countdown is not None
+                and previous is not None
+                and previous["countdown"] is not None
+                and abs(
+                    (previous["countdown"] - (start - previous["start"])) - countdown
+                )
+                <= TOLERANCE
+            )
             if (
                 previous is not None
                 and previous["items"] == items
                 and abs(previous["end"] - start) <= SCREEN_TEXT_JOIN_GAP
                 and (
-                    (text.resume and previous is latest)
+                    same_countdown_clock
                     or (countdown is None and previous["countdown"] is None)
                 )
             ):
                 previous["end"] = end
+                if countdown is not None:
+                    latest_any = previous
+                    latest_by_style[style] = previous
                 continue
             layer = {
                 "start": start,
@@ -2543,7 +4519,8 @@ def _screen_text_layers(
             }
             layers.append(layer)
             if countdown is not None:
-                latest = layer
+                latest_any = layer
+                latest_by_style[style] = layer
     return layers
 
 
@@ -2637,30 +4614,11 @@ def _build_srt(cues: Sequence[DisplayCue]) -> str:
     )
 
 
-def _ass_colour(hex_rgb: str) -> str:
-    """`#RRGGBB` as ASS writes it: blue, green, red."""
-
-    red, green, blue = hex_rgb[1:3], hex_rgb[3:5], hex_rgb[5:7]
-    return f"&H00{blue}{green}{red}&".upper()
-
-
 def _ass_line(cue: DisplayCue) -> str:
-    """Escaped text with the speaker's colour and the highlighted words in yellow."""
+    """Escaped subtitle text. Every subtitle is white: the style sets the colour,
+    and neither the speaker nor a `（重点：…）` word changes it."""
 
-    base = _ass_colour(SUBTITLE_COLOURS[cue.kind])
-    marked = "{\\c" + base + "}" if cue.kind != "line" else ""
-    rest = cue.text
-    while rest:
-        hits = [(rest.find(word), word) for word in cue.keys if word in rest]
-        if not hits:
-            marked += _ass_text(rest)
-            break
-        at, word = min(hits)
-        marked += _ass_text(rest[:at])
-        marked += "{\\c" + _ass_colour(SUBTITLE_KEYWORD_COLOUR) + "}" + _ass_text(word)
-        marked += "{\\c" + base + "}"
-        rest = rest[at + len(word):]
-    return marked
+    return _ass_text(cue.text)
 
 
 def _build_ass(cues: Sequence[DisplayCue], width: int, height: int) -> str:
@@ -2675,10 +4633,11 @@ def _build_ass(cues: Sequence[DisplayCue], width: int, height: int) -> str:
     """
 
     # The same measures as the Remotion layer: type 4.3% of frame height, a
-    # 0.42% dark rim, and the baseline 24% up, clear of the platform's own UI.
+    # 0.42% dark rim, and baseline 24% up for portrait (9:16, clear of platform
+    # UI) or 9% up for landscape (16:9).
     font_size = max(18, round(height * 0.043))
     outline = max(2, round(height * 0.0042))
-    margin_v = max(24, round(height * 0.24))
+    margin_v = max(24, round(height * (0.09 if width > height else 0.24)))
     margin_h = max(24, round(width * 0.06))
     header = (
         "[Script Info]\n"
@@ -2706,16 +4665,70 @@ def _build_ass(cues: Sequence[DisplayCue], width: int, height: int) -> str:
     return header + "\n".join(lines) + "\n"
 
 
+def _build_screen_text_ass(
+    layers: Sequence[dict[str, Any]], width: int, height: int
+) -> str:
+    """Author a top-centered opaque-box ASS track for plain ``字卡`` overlays.
+
+    Geometry mirrors ``Caption.tsx`` (2.8% / 2.1% of frame height, 14% top
+    margin, 8% horizontal margin) in PlayRes frame pixels so it renders without
+    Node.js or Remotion.
+    """
+
+    main_size = max(16, round(height * 0.028))
+    sub_size = max(14, round(height * 0.021))
+    padding = max(6, round(height * 0.01))
+    margin_v = max(20, round(height * 0.14))
+    margin_h = max(24, round(width * 0.08))
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "\n[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+        "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, "
+        "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, "
+        "MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: 字卡,{SUBTITLE_FONT},{main_size},&H00FCFAF7,&H00FCFAF7,"
+        f"&H471A100C,&H80000000,-1,0,0,0,100,100,0,0,3,{padding},0,8,"
+        f"{margin_h},{margin_h},{margin_v},1\n"
+        "\n[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, "
+        "Effect, Text\n"
+    )
+    lines: list[str] = []
+    for layer in layers:
+        items = [str(item["text"]) for item in layer.get("items", ())]
+        if not items:
+            continue
+        rendered = [_ass_text(items[0])]
+        for secondary in items[1:]:
+            rendered.append(
+                f"{{\\fs{sub_size}\\b0\\1a&H33&}}{_ass_text(secondary)}"
+            )
+        joined_text = "\\N".join(rendered)
+        lines.append(
+            f"Dialogue: 0,{_ass_time(layer['start'])},{_ass_time(layer['end'])},"
+            f"字卡,,0,0,0,,{joined_text}"
+        )
+    return header + "\n".join(lines) + "\n"
+
+
 def _ass_text(text: str) -> str:
     """Escape a line so ASS renders its characters instead of reading them.
 
-    `{`…`}` is an override block in ASS and `\\` starts an escape, so a quoted
-    line that happens to contain either would lose characters on screen with no
-    error anywhere — and EDT-05 exists precisely to keep the burned text equal
-    to the screenplay's, character for character.
+    `{`…`}` is an override block in ASS and `\\N` / `\\n` / `\\h` are control
+    sequences (libass does not treat `\\\\` as an escaped backslash), so a
+    quoted line containing them would lose characters or break lines on screen.
+    Inserting a word joiner (`\\u2060`) between `\\` and `N`/`n`/`h` neutralizes
+    the control sequence while keeping the visible text identical.
     """
 
-    return text.replace("\\", "\\\\").replace("{", "\\{").replace("}", "\\}")
+    escaped = re.sub(r"\\(?=[Nnh])", lambda _: "\\\u2060", text)
+    return escaped.replace("{", "\\{").replace("}", "\\}")
 
 
 def _ass_time(seconds: float) -> str:
@@ -2801,12 +4814,25 @@ def verify(
         capture_output=True, text=True, check=False,
     )
     measured = _last_json_object(result.stderr)
-    if measured and "input_i" in measured:
-        measurements["实测响度 LUFS"] = float(measured["input_i"])
-        measurements["实测真峰 dBTP"] = float(measured["input_tp"])
+    if measured and "input_i" in measured and "input_tp" in measured:
+        try:
+            input_i = float(measured["input_i"])
+            input_tp = float(measured["input_tp"])
+        except (TypeError, ValueError):
+            measurements["实测响度 LUFS"] = "未测（loudnorm 返回了无法解析的测量值）"
+            measurements["实测真峰 dBTP"] = "未测（loudnorm 返回了无法解析的测量值）"
+        else:
+            if math.isfinite(input_i) and math.isfinite(input_tp):
+                measurements["实测响度 LUFS"] = input_i
+                measurements["实测真峰 dBTP"] = input_tp
+            else:
+                measurements["实测响度 LUFS"] = "未测（成片音轨静音）"
+                measurements["实测真峰 dBTP"] = "未测（成片音轨静音）"
     else:
         measurements["实测响度 LUFS"] = "未测（loudnorm 没有返回可解析的测量结果）"
     measurements["交付响度目标"] = delivery.loudness_lufs
+    if delivery.loudness_lufs is not None:
+        measurements["交付真峰上限 dBTP"] = delivery.true_peak_dbtp
     measurements["分段色彩观测"] = _segment_colours(ffmpeg, episode / OUTPUT_DIRECTORY, cuts)
     measurements["画内可读文字"] = (
         "未测（抽有画内文字的帧，逐字对《剧本.md》的「画面文字」与提示词声明的内容）"
@@ -2841,6 +4867,34 @@ def verify(
             _level_report(sound, CUT_LEVEL_RATE, cuts, spans, scenes, CUT_LEVEL_CHANNELS)
         )
     measurements["边界帧"] = "未测（抽剪辑点前后各一帧目视核对黑场/白场/半渲染帧）"
+    verify_notices: list[str] = []
+    measured_i = measurements.get("实测响度 LUFS")
+    measured_tp = measurements.get("实测真峰 dBTP")
+    if (
+        delivery.loudness_lufs is not None
+        and isinstance(measured_i, (int, float))
+        and abs(measured_i - delivery.loudness_lufs) > 1.0
+    ):
+        verify_notices.append(
+            f"实测响度 {measured_i:.1f} LUFS 与交付目标 {delivery.loudness_lufs:g} LUFS "
+            f"相差 {measured_i - delivery.loudness_lufs:+.1f} LU（参考容差 ±1.0 LU），"
+            "请复核是否需外部精修或由创作者确认接受"
+        )
+    if (
+        delivery.loudness_lufs is not None
+        and isinstance(measured_tp, (int, float))
+        and measured_tp > delivery.true_peak_dbtp + 0.1
+    ):
+        verify_notices.append(
+            f"实测真峰 {measured_tp:.1f} dBTP 高于交付上限 {delivery.true_peak_dbtp:g} dBTP，"
+            "请复核是否需外部限幅或由创作者确认接受"
+        )
+    for key in ("请逐帧查看", "请回听"):
+        items = measurements.get(key)
+        if isinstance(items, list):
+            verify_notices.extend(str(item) for item in items)
+    if verify_notices:
+        measurements["提醒"] = verify_notices
     return measurements
 
 
@@ -2861,7 +4915,7 @@ def _grey_frames(ffmpeg: str, media: Path) -> Optional[list[bytes]]:
 
 
 def _mean_difference(first: bytes, second: bytes) -> float:
-    return sum(map(abs, map(operator.sub, first, second))) / len(first)
+    return float(sum(map(abs, map(operator.sub, first, second))) / len(first))
 
 
 def _suspect_frames(frames: Sequence[bytes]) -> list[tuple[int, float, float, float]]:
@@ -3137,7 +5191,17 @@ def _run(command: Sequence[str]) -> None:
 
 
 def _emit(payload: dict[str, Any]) -> None:
-    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False))
+    print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=False, allow_nan=False))
+
+
+def _positive_int(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"必须是正整数: {raw!r}") from error
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"必须大于等于 1: {raw!r}")
+    return value
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -3145,20 +5209,46 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("command", choices=("check", "render", "verify"))
     parser.add_argument("episode", help="剧集/<EP> 目录")
     parser.add_argument("--project-root", default=".", help="项目根目录（解析素材相对路径）")
+    parser.add_argument(
+        "--partial", action="store_true",
+        help="局部试剪：未采用的上游镜头移入提醒，不阻断检查或渲染",
+    )
+    parser.add_argument(
+        "--plan-only", action="store_true",
+        help=(
+            "投产前纸面预检（仅用于 check）：仍严格校验算术、上游 ID、剧本逐字字幕、"
+            "画面文字、未采用镜头与路径安全，仅将尚未生成的本地素材降为提醒"
+        ),
+    )
     parser.add_argument("--no-subtitles", action="store_true", help="render 时不烧字幕")
     parser.add_argument(
         "--subtitles", choices=SUBTITLE_RENDERERS, default="ffmpeg",
         help="字幕渲染方式：ffmpeg（默认，无外部依赖）或 remotion（需先安装，排版更好）",
     )
     parser.add_argument(
+        "--screen-text-mode", choices=SCREEN_TEXT_MODES, default="auto",
+        help=(
+            "画面文字渲染方式：auto（默认，复杂面板走 Remotion，无 Remotion 时纯字卡自动回退 ffmpeg ASS）、"
+            "remotion（强制走 Remotion）、ffmpeg（纯字卡直出，无需 Node/Remotion）、"
+            "off（跳过画面文字叠层，仍正常烧录字幕与导出成片）"
+        ),
+    )
+    parser.add_argument(
         "--remotion-workspace", type=Path, default=DEFAULT_REMOTION_WORKSPACE,
         help=f"Remotion 运行工作区（默认 {DEFAULT_REMOTION_WORKSPACE}），必须在项目之外",
     )
     parser.add_argument(
-        "--remotion-concurrency", type=int, default=DEFAULT_REMOTION_CONCURRENCY,
+        "--remotion-concurrency", type=_positive_int, default=DEFAULT_REMOTION_CONCURRENCY,
         help=(
             f"Remotion 的并发无头浏览器数（默认 {DEFAULT_REMOTION_CONCURRENCY}）。"
             "每个都持有一整帧，调高很容易把内存吃满"
+        ),
+    )
+    parser.add_argument(
+        "--overlay-renderer", default=None,
+        help=(
+            "可选外部透明叠层渲染命令：写入 叠层.props.json（含 width/height/fps/cues/layers）"
+            "并调用外部命令输出透明叠层视频，留空则沿用内置 Remotion / ffmpeg 路线"
         ),
     )
     arguments = parser.parse_args(argv)
@@ -3166,12 +5256,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     episode = Path(arguments.episode).resolve()
     project_root = Path(arguments.project_root).resolve()
     try:
+        if arguments.plan_only and arguments.command != "check":
+            raise EditError(
+                "--plan-only 仅用于 check 命令的投产前纸面预检，不能用于 render 或 verify"
+            )
         delivery, cuts, unused = parse_cut_list(episode / CUT_LIST_NAME)
         if arguments.command == "check":
-            findings = check_cuts(
+            findings, notices = _inspect_cuts(
                 episode, cuts, project_root,
                 probe=_which("ffprobe") is not None, unused=unused, delivery=delivery,
                 listen=_which("ffmpeg") is not None,
+                partial=arguments.partial,
+                plan_only=arguments.plan_only,
             )
             payload: dict[str, Any] = {
                 "段数": len(cuts),
@@ -3180,10 +5276,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "未采用镜头": unused,
                 "findings": findings,
             }
-            notices = move_notices(cuts, _scene_keys(episode, cuts), _film_spans(cuts, delivery.fps))
+            if arguments.plan_only:
+                payload["模式"] = "plan-only"
             if notices:
                 payload["提醒"] = notices
             unmeasured = []
+            if arguments.plan_only and any("尚未生成（--plan-only 纸面预检）" in item for item in notices):
+                unmeasured.append("尚未生成素材的画幅、帧率、实际时长与配音有声区间（--plan-only 纸面预检）")
             if _which("ffprobe") is None:
                 unmeasured.append("区间是否超过素材实际时长（PATH 上没有 ffprobe）")
             if _which("ffmpeg") is None and any(cut.voices for cut in cuts):
@@ -3193,19 +5292,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             _emit(payload)
             return 1 if findings else 0
         if arguments.command == "render":
-            findings = check_cuts(
-                episode, cuts, project_root, probe=True, unused=unused, delivery=delivery
+            findings, notices = _inspect_cuts(
+                episode, cuts, project_root,
+                probe=True, unused=unused, delivery=delivery,
+                listen=True, partial=arguments.partial,
             )
             if findings:
-                _emit({"findings": findings, "已渲染": False})
+                failed: dict[str, Any] = {"findings": findings, "已渲染": False}
+                if notices:
+                    failed["提醒"] = notices
+                _emit(failed)
                 return 1
-            _emit(render(
+            result = render(
                 episode, project_root, cuts, delivery,
                 burn_subtitles=delivery.burn_subtitles and not arguments.no_subtitles,
                 renderer=arguments.subtitles,
+                screen_text_mode=arguments.screen_text_mode,
                 remotion_workspace=arguments.remotion_workspace,
                 remotion_concurrency=arguments.remotion_concurrency,
-            ))
+                overlay_renderer=arguments.overlay_renderer,
+            )
+            combined_notices = [*notices, *result.get("提醒", ())]
+            if combined_notices:
+                result["提醒"] = combined_notices
+            _emit(result)
             return 0
         _emit(verify(episode, cuts, delivery, project_root))
         return 0

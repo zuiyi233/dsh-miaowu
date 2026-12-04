@@ -36,6 +36,15 @@ export interface DramaAdapterSpec {
    * Plugin-owned adapters (ComfyUI) have no upstream document and omit it.
    */
   readonly reference?: string | undefined;
+  /** Section heading in the consolidated `builtin-providers.md` reference. */
+  readonly referenceHeading?: string | undefined;
+}
+
+export interface DramaAdapterOptionalEnvStatus {
+  readonly name: string;
+  readonly label: string;
+  readonly configured: boolean;
+  readonly note: string;
 }
 
 export interface DramaAdapterStatus {
@@ -46,7 +55,62 @@ export interface DramaAdapterStatus {
   readonly costModel: DramaAdapterCostModel;
   readonly configured: boolean;
   readonly missing: readonly string[];
+  readonly optionalEnv?: readonly DramaAdapterOptionalEnvStatus[];
 }
+
+interface OptionalEnvDescriptor {
+  readonly name: string;
+  readonly label: string;
+  readonly note: string;
+}
+
+const ADAPTER_OPTIONAL_ENV_NOTES: Readonly<Record<string, readonly OptionalEnvDescriptor[]>> = {
+  "openai-image": [
+    {
+      name: "OPENAI_IMAGE_MODEL",
+      label: "默认图片模型",
+      note: "Drama 0.13.0 不再硬编码模型版本；未设置时须在任务 parameters.model 中显式指定模型 ID。"
+    },
+    {
+      name: "OPENAI_BASE_URL",
+      label: "接口地址覆盖",
+      note: "可选 HTTPS 地址覆盖，默认 https://api.openai.com/v1。"
+    }
+  ],
+  seedance: [
+    {
+      name: "SEEDANCE_BASE_URL",
+      label: "接口地址覆盖",
+      note: "可选，默认 https://ark.cn-beijing.volces.com/api/v3。"
+    }
+  ],
+  "minimax-h3": [
+    {
+      name: "MINIMAX_VIDEO_BASE_URL",
+      label: "国内/海外站地址",
+      note: "默认海外站 https://api.minimax.io/v2；国内站账号请设为 https://api.minimaxi.com/v2。"
+    }
+  ],
+  "minimax-music": [
+    {
+      name: "MINIMAX_MUSIC_MODEL",
+      label: "默认音乐模型",
+      note: "Drama 0.13.0 不再硬编码模型版本；未设置时须在任务 parameters.model 中显式指定模型 ID。"
+    },
+    {
+      name: "MINIMAX_BASE_URL",
+      label: "国内/海外站地址",
+      note: "默认海外站 https://api.minimax.io/v1；国内站账号请设为 https://api.minimaxi.com/v1。"
+    }
+  ],
+  "minimax-speech": [
+    {
+      name: "MINIMAX_BASE_URL",
+      label: "国内/海外站地址",
+      note: "默认海外站 https://api.minimax.io/v1；国内站账号请设为 https://api.minimaxi.com/v1。"
+    }
+  ]
+};
 
 export interface DramaAdapterConfigLocation {
   readonly path: string;
@@ -58,6 +122,7 @@ export interface DramaAdapterConfigLocation {
 export const DRAMA_ADAPTER_CONFIG_ENV = "OH_STORY_DRAMA_ADAPTER_CONFIG";
 
 const PROVIDER_SCRIPT = "short-drama-produce/scripts/provider_adapters.py";
+const BUILTIN_PROVIDERS_REFERENCE = "short-drama-produce/references/builtin-providers.md";
 
 const COMFYUI_OPTIONAL_ENV = ["COMFYUI_BASE_URL", "COMFYUI_WORKFLOW", "COMFYUI_WORKFLOW_DIR", "COMFYUI_API_KEY"] as const;
 
@@ -74,14 +139,15 @@ const COMFYUI_ADAPTER_NAMES = new Set(["comfyui", "comfyui-video", "comfyui-musi
 
 export const DRAMA_ADAPTERS: readonly DramaAdapterSpec[] = [
   {
-    name: "gpt-image-2",
-    label: "GPT Image 2",
+    name: "openai-image",
+    label: "OpenAI Image",
     modality: "image",
     costModel: "metered-cloud",
     requiredEnv: ["OPENAI_API_KEY"],
-    optionalEnv: ["OPENAI_BASE_URL"],
+    optionalEnv: ["OPENAI_IMAGE_MODEL", "OPENAI_BASE_URL"],
     timeoutSeconds: 600,
-    reference: "short-drama-produce/references/providers/gpt-image-2.md"
+    reference: BUILTIN_PROVIDERS_REFERENCE,
+    referenceHeading: "OpenAI 图片（GPT Image）"
   },
   {
     name: "seedance",
@@ -89,20 +155,40 @@ export const DRAMA_ADAPTERS: readonly DramaAdapterSpec[] = [
     modality: "video",
     costModel: "metered-cloud",
     requiredEnv: ["ARK_API_KEY", "SEEDANCE_MODEL"],
-    optionalEnv: ["SEEDANCE_BASE_URL", "SEEDANCE_ALLOWED_RATIOS", "SEEDANCE_MIN_DURATION", "SEEDANCE_MAX_DURATION"],
+    optionalEnv: [
+      "SEEDANCE_BASE_URL",
+      "SEEDANCE_POLL_INTERVAL",
+      "SEEDANCE_TIMEOUT_SECONDS",
+      "SEEDANCE_ALLOWED_RATIOS",
+      "SEEDANCE_MIN_DURATION",
+      "SEEDANCE_MAX_DURATION"
+    ],
     timeoutSeconds: 3_600,
-    reference: "short-drama-produce/references/providers/seedance.md"
+    reference: BUILTIN_PROVIDERS_REFERENCE,
+    referenceHeading: "Seedance"
   },
   {
     name: "minimax-h3",
     label: "MiniMax H3",
     modality: "video",
     costModel: "metered-cloud",
-    // Every H3 job carries an integer duration, and the adapter refuses it without this range.
-    requiredEnv: ["MINIMAX_API_KEY", "MINIMAX_VIDEO_MODEL", "MINIMAX_VIDEO_RESOLUTIONS", "MINIMAX_VIDEO_MIN_DURATION", "MINIMAX_VIDEO_MAX_DURATION"],
-    optionalEnv: ["MINIMAX_VIDEO_BASE_URL", "MINIMAX_VIDEO_RATIOS"],
+    // Drama 0.13.0 起 H3 只在显式设置时读取分辨率/时长区间;未设置走适配器默认值,
+    // 所以这几个变量从"必需"降为"可选"(见 references/builtin-providers.md)。
+    requiredEnv: ["MINIMAX_API_KEY", "MINIMAX_VIDEO_MODEL"],
+    optionalEnv: [
+      "MINIMAX_VIDEO_BASE_URL",
+      "MINIMAX_VIDEO_POLL_INTERVAL",
+      "MINIMAX_VIDEO_TIMEOUT_SECONDS",
+      "MINIMAX_VIDEO_ALLOWED_RESOLUTIONS",
+      "MINIMAX_VIDEO_RESOLUTIONS",
+      "MINIMAX_VIDEO_ALLOWED_RATIOS",
+      "MINIMAX_VIDEO_RATIOS",
+      "MINIMAX_VIDEO_MIN_DURATION",
+      "MINIMAX_VIDEO_MAX_DURATION"
+    ],
     timeoutSeconds: 3_600,
-    reference: "short-drama-produce/references/providers/minimax-h3-video.md"
+    reference: BUILTIN_PROVIDERS_REFERENCE,
+    referenceHeading: "MiniMax H3 视频"
   },
   {
     name: "minimax-music",
@@ -110,9 +196,10 @@ export const DRAMA_ADAPTERS: readonly DramaAdapterSpec[] = [
     modality: "music",
     costModel: "metered-cloud",
     requiredEnv: ["MINIMAX_API_KEY"],
-    optionalEnv: ["MINIMAX_BASE_URL"],
+    optionalEnv: ["MINIMAX_MUSIC_MODEL", "MINIMAX_BASE_URL"],
     timeoutSeconds: 600,
-    reference: "short-drama-produce/references/providers/minimax-music.md"
+    reference: BUILTIN_PROVIDERS_REFERENCE,
+    referenceHeading: "MiniMax 音乐"
   },
   {
     name: "minimax-speech",
@@ -122,7 +209,8 @@ export const DRAMA_ADAPTERS: readonly DramaAdapterSpec[] = [
     requiredEnv: ["MINIMAX_API_KEY"],
     optionalEnv: ["MINIMAX_BASE_URL"],
     timeoutSeconds: 600,
-    reference: "short-drama-produce/references/providers/minimax-speech.md"
+    reference: BUILTIN_PROVIDERS_REFERENCE,
+    referenceHeading: "MiniMax 语音"
   },
   {
     name: "comfyui",
@@ -152,6 +240,11 @@ export const DRAMA_ADAPTERS: readonly DramaAdapterSpec[] = [
     timeoutSeconds: 600
   }
 ];
+
+/** Backward-compatible upstream provider CLI aliases (Drama Skills 0.13.0 keeps `gpt-image-2` for `openai-image`). */
+export const DRAMA_ADAPTER_ALIASES: Readonly<Record<string, string>> = {
+  "gpt-image-2": "openai-image"
+};
 
 /** Directory owned by this user: `/tmp` is world-writable on Linux, so the name carries the uid. */
 function generatedDirectory(temporaryRoot: string): string {
@@ -195,6 +288,12 @@ export function dramaAdapterConfigDocument(skillRoot: string, python = "python3"
       ? { command: [python, comfyuiRunner, "drama"], timeout_seconds: adapter.timeoutSeconds }
       : { command: [python, script, adapter.name], timeout_seconds: adapter.timeoutSeconds };
   }
+  for (const [alias, canonical] of Object.entries(DRAMA_ADAPTER_ALIASES)) {
+    const target = DRAMA_ADAPTERS.find((adapter) => adapter.name === canonical);
+    if (target !== undefined) {
+      adapters[alias] = { command: [python, script, alias], timeout_seconds: target.timeoutSeconds };
+    }
+  }
   return { adapters };
 }
 
@@ -228,7 +327,22 @@ export async function ensureDramaAdapterConfig(
 export function dramaAdapterStatuses(env: NodeJS.ProcessEnv = process.env): DramaAdapterStatus[] {
   return DRAMA_ADAPTERS.map((adapter) => {
     const missing = adapter.requiredEnv.filter((name) => (env[name] ?? "") === "");
-    return { name: adapter.name, label: adapter.label, modality: adapter.modality, costModel: adapter.costModel, configured: missing.length === 0, missing };
+    const descriptors = ADAPTER_OPTIONAL_ENV_NOTES[adapter.name];
+    const optionalEnv = descriptors?.map((item) => ({
+      name: item.name,
+      label: item.label,
+      configured: (env[item.name] ?? "") !== "",
+      note: item.note
+    }));
+    return {
+      name: adapter.name,
+      label: adapter.label,
+      modality: adapter.modality,
+      costModel: adapter.costModel,
+      configured: missing.length === 0,
+      missing,
+      ...(optionalEnv === undefined ? {} : { optionalEnv })
+    };
   });
 }
 

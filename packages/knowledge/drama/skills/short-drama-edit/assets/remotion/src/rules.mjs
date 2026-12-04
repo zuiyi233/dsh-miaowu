@@ -14,22 +14,62 @@ export const FACES = {
 export const CHROME_TEXT = "【系统提示】【新任务】进度传说史诗稀有·";
 const DIGITS = "0123456789天:/, ";
 
+const EMOJI_GLYPH_RE = /\p{Extended_Pictographic}|\p{Emoji_Presentation}/u;
+
+/** True when `ch` is a printable ASCII character covered by bundled Latin/mono faces. */
+export const isAsciiPrintable = (/** @type {string} */ ch) => {
+  const cp = ch.codePointAt(0);
+  return cp !== undefined && cp >= 0x20 && cp <= 0x7e;
+};
+
+/**
+ * True only for characters inside the bundled Noto Sans SC CJK/ASCII/punctuation
+ * unicode ranges. Other scripts (Cyrillic, Arabic, Hangul, Thai, etc.), Emoji,
+ * and control characters return false so the browser falls back cleanly to system
+ * faces instead of aborting the render.
+ */
+export const isCheckableBmpGlyph = (/** @type {string} */ ch) => {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined || cp <= 0x1f || (cp >= 0x7f && cp <= 0x9f)) return false;
+  if (cp > 0xffff) return false;
+  if (cp >= 0xd800 && cp <= 0xdfff) return false;
+  if (cp === 0x200d || cp === 0x20e3 || (cp >= 0xfe00 && cp <= 0xfe0f)) return false;
+  if (EMOJI_GLYPH_RE.test(ch)) return false;
+  if (cp >= 0x0020 && cp <= 0x007e) return true;
+  if (cp >= 0x00a0 && cp <= 0x00ff) return true;
+  if (cp >= 0x2000 && cp <= 0x206f && !(cp >= 0x200b && cp <= 0x200f)) return true;
+  if (cp >= 0x3000 && cp <= 0x303f) return true;
+  if (cp >= 0x3400 && cp <= 0x4dbf) return true;
+  if (cp >= 0x4e00 && cp <= 0x9fff) return true;
+  if (cp >= 0xf900 && cp <= 0xfaff) return true;
+  if (cp >= 0xff00 && cp <= 0xffef) return true;
+  return false;
+};
+
 /**
  * Which characters each face must have loaded before the first frame.
  *
  * The faces are split by unicode range, and a browser fetches a range only
  * when text in it is laid out -- after the frame has been captured. Asking for
- * every character the film will draw, up front, is what makes frame 0 look
- * like frame 1000.
+ * every BMP character the film will draw, up front, is what makes frame 0 look
+ * like frame 1000, while Emoji and control characters fall back cleanly to
+ * system faces without aborting the render.
  *
  * @param {{ text: string }[]} cues
  * @param {{ items: { text: string }[] }[]} screenTexts
  */
 export const fontLoadPlan = (cues, screenTexts) => {
-  const unique = (/** @type {string} */ text) => [...new Set(Array.from(text))].join("");
-  const drawn = unique(
-    [...cues.map((cue) => cue.text), ...screenTexts.flatMap((piece) => piece.items.map((item) => item.text)),
-      CHROME_TEXT, DIGITS].join(""),
+  const uniqueBmp = (/** @type {string} */ text) =>
+    [...new Set(Array.from(text).filter(isCheckableBmpGlyph))].join("");
+  const drawn = uniqueBmp(
+    [
+      ...cues.map((cue) => cue.text),
+      ...screenTexts.flatMap((piece) =>
+        piece.items.map((item) => (parseProgress(item.text) ? item.text.replace(/／/g, "/") : item.text)),
+      ),
+      CHROME_TEXT,
+      DIGITS,
+    ].join(""),
   );
   return [
     { font: FACES.heavy, text: drawn },
@@ -131,9 +171,14 @@ export const familyIsMissing = (measure, stack, sample) => {
 
 // ---------------------------------------------------------------- text
 
-/** Width of a line in ems: CJK and full-width forms are one, the rest a little over half. */
+const isFullEm = (/** @type {string} */ ch) => {
+  const cp = ch.codePointAt(0) ?? 0;
+  return cp > 0x2e7f || cp === 0x2014 || cp === 0x2026 || (cp >= 0x2018 && cp <= 0x201d);
+};
+
+/** Width of a line in ems: CJK, full-width forms, and Chinese dashes/ellipses/curly quotes are one, the rest a little over half. */
 export const lineEms = (/** @type {string} */ text) =>
-  Array.from(text).reduce((sum, ch) => sum + (ch.charCodeAt(0) > 0x2e7f ? 1 : 0.58), 0);
+  Array.from(text).reduce((sum, ch) => sum + (isFullEm(ch) ? 1 : 0.58), 0);
 
 /** Characters of `text` a typewriter shows `elapsed` seconds in, at 35 ms each after `delay`. */
 export const typedLength = (/** @type {number} */ elapsed, delay = 0) =>
@@ -146,12 +191,29 @@ export const typedLength = (/** @type {number} */ elapsed, delay = 0) =>
  * @param {string} text
  */
 export const parseProgress = (text) => {
-  const found = text.match(/^\s*([0-9][0-9,]*)\s*\/\s*([0-9][0-9,]*)\s*$/);
+  const found = text.match(/^\s*([0-9][0-9,]*)\s*[/／]\s*([0-9][0-9,]*)\s*$/);
   if (!found) return null;
   const done = Number(found[1].replace(/,/g, ""));
   const total = Number(found[2].replace(/,/g, ""));
   if (!(total > 0)) return null;
   return { done, total, ratio: Math.min(1, Math.max(0, done / total)) };
+};
+
+/**
+ * Split a task panel's items into `{ title, goal, progressItem, progress, rewards }`
+ * by extracting the `N / M` progress item across `items.slice(1)` first so a
+ * 2-item `标题｜0 / 100` renders its progress bar instead of consuming it as `goal`.
+ *
+ * @template {{ text: string }} T
+ * @param {T[]} items
+ */
+export const splitTaskItems = (items) => {
+  const [title] = items;
+  const tail = items.slice(1);
+  const progressItem = tail.find((item) => parseProgress(item.text)) ?? null;
+  const progress = progressItem ? parseProgress(progressItem.text) : null;
+  const [goal = null, ...rewards] = tail.filter((item) => item !== progressItem);
+  return { title, goal, progressItem, progress, rewards };
 };
 
 // ---------------------------------------------------------------- countdown
@@ -185,4 +247,42 @@ export const formatCountdown = (/** @type {number} */ seconds) => {
   if (days > 0) return `${days}天 ${two(hours)}:${two(minutes)}:${two(rest)}`;
   if (hours > 0) return `${two(hours)}:${two(minutes)}:${two(rest)}`;
   return `${two(minutes)}:${two(rest)}`;
+};
+
+// ---------------------------------------------------------------- layout & cards
+
+/** Subtitle bottom offset in `u` (percent of frame height): 9% on landscape, 24% on portrait. */
+export const subtitleBottomU = (/** @type {number} */ width, /** @type {number} */ height) =>
+  width > height ? 9 : 24;
+
+/** Adaptive overlay width cap: preserves portrait ratios while keeping landscape panels compact. */
+export const panelWidth = (
+  /** @type {number} */ width,
+  /** @type {number} */ height,
+  /** @type {number} */ widthRatio,
+  /** @type {number} */ heightCap,
+) => Math.min(width * widthRatio, height * heightCap);
+
+const CJK_CHAR_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]/;
+const LATIN_CHAR_RE = /[A-Za-z]/;
+
+/**
+ * Split a Card row into `{ name, unit, value }`.
+ *
+ * - `"主号 2"` → `{ name: "主号", unit: "", value: "2" }`
+ * - `"主号 粉丝 2"` → `{ name: "主号", unit: "粉丝", value: "2" }`
+ * - `"Total Revenue $500"` → `{ name: "Total Revenue", unit: "", value: "$500" }`
+ *   (multi-word English/Latin labels stay intact instead of shrinking middle words into a unit)
+ *
+ * @param {string} row
+ */
+export const splitCardRow = (row) => {
+  const words = row.split(/[\s　]+/).filter(Boolean);
+  if (words.length < 2) return { name: row, unit: "", value: "" };
+  if (words.length === 2) return { name: words[0], unit: "", value: words[1] };
+  const leading = words.slice(0, -1).join(" ");
+  if (LATIN_CHAR_RE.test(leading) && !CJK_CHAR_RE.test(leading)) {
+    return { name: leading, unit: "", value: words[words.length - 1] };
+  }
+  return { name: words[0], unit: words.slice(1, -1).join(" "), value: words[words.length - 1] };
 };

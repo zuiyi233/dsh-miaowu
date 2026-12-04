@@ -12,6 +12,9 @@ import type { WorkbenchPreference } from "./workbench-presence.js";
 
 export interface WorkbenchStudioSectionsProps {
   readonly workbench: WorkbenchMode;
+  readonly workbenchModes: readonly WorkbenchMode[];
+  readonly onWorkbenchSettings: () => void;
+  readonly onRefresh: () => void;
   readonly workspace: WorkspacePayload | undefined;
   readonly error: string | undefined;
   readonly compactTabsId: string;
@@ -60,6 +63,9 @@ export interface WorkbenchStudioSectionsProps {
 /** game/video Studio 的窄屏页签、占位、挂载与浮窗镜像(上游 #104 结构)。 */
 export function WorkbenchStudioSections({
   workbench,
+  workbenchModes,
+  onWorkbenchSettings,
+  onRefresh,
   workspace,
   error,
   compactTabsId,
@@ -132,6 +138,10 @@ export function WorkbenchStudioSections({
           paneId={compactStudioId}
           labelledBy={`${compactTabsId}-studio-tab`}
           onWorkbench={selectWorkbench}
+          workbenchModes={workbenchModes}
+          onWorkbenchSettings={onWorkbenchSettings}
+          onRefresh={onRefresh}
+          workspaceError={error}
           onCollapse={() => { applyWorkbenchPreference("closed"); }}
           onSelect={revealPath}
           floatActive={floats[GAME_FLOAT_ID] !== undefined}
@@ -177,6 +187,8 @@ export function WorkbenchStudioSections({
           onProject={setVideoProjectId}
           onTab={setVideoTab}
           onWorkbench={selectWorkbench}
+          workbenchModes={workbenchModes}
+          onWorkbenchSettings={onWorkbenchSettings}
           onCollapse={() => { applyWorkbenchPreference("closed"); }}
           editor={gameEditor}
           chatOpen={videoChatOpen}
