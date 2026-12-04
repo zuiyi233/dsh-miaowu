@@ -1311,12 +1311,21 @@ ${await firstRunPage.locator("body").ariaSnapshot()}`, { cause: error });
     await firstRunPage.screenshot({ path: join(dramaProductEvidenceDirectory, "drama-canvas.png"), animations: "disabled" });
     const initialCanvasKinds = await firstRunPage.locator(".oh-story-canvas-viewport").evaluate((viewport) => {
       const bounds = viewport.getBoundingClientRect();
-      return [...viewport.querySelectorAll<HTMLElement>("article[data-node-type]")].filter((card) => {
-        const box = card.getBoundingClientRect();
-        return box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom;
-      }).map((card) => card.dataset.nodeType);
+      const cards = [...viewport.querySelectorAll<HTMLElement>("article[data-node-type]")];
+      return {
+        inside: cards.filter((card) => {
+          const box = card.getBoundingClientRect();
+          return box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom;
+        }).map((card) => card.dataset.nodeType),
+        all: cards.map((card) => card.dataset.nodeType),
+        viewport: [bounds.left, bounds.top, bounds.right, bounds.bottom].map((value) => Math.round(value)),
+        boxes: cards.slice(0, 6).map((card) => {
+          const box = card.getBoundingClientRect();
+          return [card.dataset.nodeType, Math.round(box.left), Math.round(box.top), Math.round(box.right), Math.round(box.bottom)];
+        })
+      };
     });
-    if (!initialCanvasKinds.includes("story") || !initialCanvasKinds.includes("shot")) throw new Error(`The initial canvas framed partial document loading instead of the story and a shot: ${JSON.stringify(initialCanvasKinds)}`);
+    if (!initialCanvasKinds.inside.includes("story") || !initialCanvasKinds.inside.includes("shot")) throw new Error(`The initial canvas framed partial document loading instead of the story and a shot: ${JSON.stringify(initialCanvasKinds)}`);
     await selectSession(firstRunPage, storyWorkspace.workspace.title, storySessionTitle);
     if (firstRunErrors.length > 0) throw new Error(`First-launch browser errors: ${JSON.stringify(firstRunErrors)}`);
     await firstRunBrowser.close();
