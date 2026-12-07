@@ -1,6 +1,7 @@
 import type { Context } from "@deepseek-ai/cordis";
 import type { FileSystem, FsTarget } from "@deepseek-ai/dsh-fs";
 import { defineTool, type ToolDefinition, type ToolRunContext } from "@deepseek-ai/dsh-tools";
+import { independentTool } from "./tool-environment.js";
 import {
   OH_STORY_PRODUCTION_TOOL_NAME,
   PRODUCTION_INTENT_ACTIONS,
@@ -104,7 +105,7 @@ function intentMessage(intent: ValidatedProductionIntent, persisted?: string): s
 export function createOhStoryProductionTool(deps: ProductionToolDeps = {}): ToolDefinition {
   const now = deps.now ?? (() => new Date().toISOString());
   const resolveRealm = deps.resolveSequenceRealm ?? defaultSequenceRealm;
-  return defineTool({
+  return independentTool(defineTool({
     name: OH_STORY_PRODUCTION_TOOL_NAME,
     description: "Operate the native oh-story short-drama production projection in the current DSH Session. It can open or focus semantic production targets, set an explicit shot order, or track a job the Agent is actually executing. It never controls cosmetic canvas layout, generates media, changes creator documents, or counts as creator confirmation for paid production.",
     parameters: {
@@ -145,7 +146,7 @@ export function createOhStoryProductionTool(deps: ProductionToolDeps = {}): Tool
       }
       return Promise.resolve({ action: intent.action, episode: intent.episode, message: intentMessage(intent) });
     }
-  });
+  }));
 }
 
 export function registerOhStoryProductionTool(context: Context): void {

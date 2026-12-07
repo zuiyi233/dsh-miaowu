@@ -287,11 +287,16 @@ function SessionWorkbenchBridge({ sessionId, useSession, useProjection, useChat,
       // 的 sticky pane 才有行程（见 plugin.css 的 .oh-story-split 覆盖）。
       // scroller 自身与 Chat flow 都在 ResizeObserver 上，内容增高会重发布。
       scroller.style.setProperty("--oh-story-content-height", `${String(scroller.scrollHeight)}px`);
-      // DSH 0.1.2 grows the seat with the streaming Todo panel while
-      // --dsh-composer-height keeps reporting the bare input height. Publish the
-      // measurement beside it rather than over it: the CSS takes the larger, so
-      // writing the variable DSH also owns can never turn into a resize duel.
-      scroller.style.setProperty("--oh-story-composer-height", `${String(composerSeat()?.getBoundingClientRect().height ?? 0)}px`);
+      // Publish the seat's measured height beside --dsh-composer-height rather
+      // than over it, so writing a variable DSH also owns can never turn into a
+      // resize duel. DSH 0.1.2 grew the seat with the streaming Todo panel while
+      // its variable reported the bare input height, and DSH 0.2.3-alpha.4
+      // resets its variable to a registered 152px on the seat and inside the
+      // transcript, so rules evaluated there read this measurement instead.
+      // Publish only a real measurement: a valid 0px would override every CSS fallback.
+      const seatHeight = composerSeat()?.getBoundingClientRect().height ?? 0;
+      if (seatHeight > 0) scroller.style.setProperty("--oh-story-composer-height", `${String(seatHeight)}px`);
+      else scroller.style.removeProperty("--oh-story-composer-height");
       scroller.dataset.ohStoryWorkbench = workbench;
       scroller.dataset.ohGameChat = gameChatOpen ? "open" : "closed";
       scroller.dataset.ohVideoChat = videoChatOpen ? "open" : "closed";

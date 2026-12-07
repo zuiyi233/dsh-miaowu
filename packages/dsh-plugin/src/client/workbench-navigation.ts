@@ -16,6 +16,7 @@ export interface WorkbenchNavigationParams {
   readonly videoTab: WorkbenchMemory["videoTab"];
   readonly surfaceRef: { current: HTMLDivElement | null };
   readonly buffersRef: { current: Record<string, FileBuffer> };
+  readonly initialWorkbenchRef: { current: string | undefined };
   readonly workspace: WorkspacePayload | undefined;
 }
 
@@ -33,6 +34,7 @@ export function useWorkbenchNavigation({
   videoTab,
   surfaceRef,
   buffersRef,
+  initialWorkbenchRef,
   workspace
 }: WorkbenchNavigationParams) {
   const { setExpanded, setWorkbench, setGameTab, setGameProjectId, setEditorMode, setVideoTab, setVideoProjectId, setSelected } = actions;
@@ -74,6 +76,8 @@ export function useWorkbenchNavigation({
   const revealPath = useCallback((path: string): void => {
     rememberEditorPosition();
     const nextWorkbench = workbenchModeForPath(path, workspace?.bookDirectories) ?? "story";
+    // 显式打开文件即视为定下每个工作区只做一次的初始选择。
+    initialWorkbenchRef.current = workspace?.cwd;
     setWorkbench(nextWorkbench);
     if (nextWorkbench === "game") {
       const project = workspace?.games.find((item) => path.startsWith(`${item.root}/`));
@@ -89,7 +93,7 @@ export function useWorkbenchNavigation({
     }
     setSelected(path);
     expandPath(path);
-  }, [expandPath, rememberEditorPosition, setEditorMode, setGameProjectId, setVideoProjectId, setVideoTab, workspace?.bookDirectories, workspace?.games, workspace?.videos]);
+  }, [expandPath, initialWorkbenchRef, rememberEditorPosition, setEditorMode, setGameProjectId, setVideoProjectId, setVideoTab, workspace?.bookDirectories, workspace?.games, workspace?.videos, workspace?.cwd]);
 
   // Feature panels (search, history, ...) ask for a file to be opened at a line and
   // character offset. The editor applies the remembered position once the buffer loads.

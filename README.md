@@ -35,12 +35,12 @@
 
 | 工作台 | 内置技能包（随插件固定版本打包） | 常用入口 |
 | --- | --- | --- |
-| **小说** | [Oh Story 0.13.1](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.13.1) · 14 Skills · 7 Roles | `/story`、`/story-long-write`、`/story-review`、`/story-publish` |
+| **小说** | [Oh Story 0.13.2](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.13.2) · 14 Skills · 7 Roles | `/story`、`/story-long-write`、`/story-review`、`/story-publish` |
 | **短剧** | [Drama Skills 0.14.0](https://github.com/zenstory-ai/drama-skills/releases/tag/v0.14.0) · 12 Skills | `/short-drama`、`/short-drama-write`、`/short-drama-storyboard`、`/short-drama-edit` |
 | **互动游戏** | [NovelToGame 0.9.0](https://github.com/zenstory-ai/novel-to-game/releases/tag/v0.9.0) · 5 Skills | `/novel-to-game quick`、`/game-build`、`/game-qa` |
 | **视频解说** | [video-recap-skills 0.9.0](https://github.com/zenstory-ai/video-recap-skills/releases/tag/v0.9.0) · 2 Skills | `/video-recap`、`/video-reference` |
 
-> 当前源码版本 **0.1.25**，内置 Oh Story 0.13.1、Drama Skills 0.14.0、NovelToGame 0.9.0 与 video-recap-skills 0.9.0；默认配套 DeepSeek Harness `0.2.2-rc.5`（需 Node.js 24.9+），并已适配 `0.2.3-alpha.3`。fork 的预构建包与 npm 包尚未发布：本仓库 GitHub Release 目前只有 `v0.1.16`，`@dsh-miaowu/dsh` 在 npm registry 返回 404（2026-12-04 核对）。版本记录与迁移说明见 [CHANGELOG.md](CHANGELOG.md)、[Releases](https://github.com/zuiyi233/dsh-miaowu/releases) 与[升级问答](#升级到新版本后要做什么)；两条可用安装路径见[安装](#安装)。
+> 当前源码版本 **0.1.25**，内置 Oh Story 0.13.2、Drama Skills 0.14.0、NovelToGame 0.9.0 与 video-recap-skills 0.9.0；默认配套 DeepSeek Harness `0.2.2-rc.5`（需 Node.js 24.9+），并已适配 `0.2.3-alpha.4`。fork 的预构建包与 npm 包尚未发布：本仓库 GitHub Release 目前只有 `v0.1.16`，`@dsh-miaowu/dsh` 在 npm registry 返回 404（2026-12-04 核对）。版本记录与迁移说明见 [CHANGELOG.md](CHANGELOG.md)、[Releases](https://github.com/zuiyi233/dsh-miaowu/releases) 与[升级问答](#升级到新版本后要做什么)；两条可用安装路径见[安装](#安装)。
 
 ## 安装
 
@@ -71,7 +71,7 @@ npx -y @deepseek-ai/dsh@0.2.1-rc.5 web
 
 保持终端运行；浏览器若未自动弹出，复制终端打印的完整 `http://127.0.0.1:3080/?token=...` 链接打开（首次登录靠链接里的 `token` 认证）。进入后在「设置 → 模型」填入 Provider 与 API Key，或在启动前设置环境变量 `DEEPSEEK_API_KEY`；只看本地已有工程可在首次引导点「稍后配置 / Configure later」。
 
-安装和启动请保持同一个 DSH 版本（支持 `>=0.2.2-rc.5 <0.2.3-0` 与 `>=0.2.3-alpha.3 <0.2.4-0`；试用 `0.2.3-alpha.3` 时把两条命令里的版本号一起替换）。版本不匹配时 DSH 会在安装与加载时给出明确提示，`dsh plugin allow-version` 可自担风险放行；仍在用更早的 DSH 时需改用与该宿主线匹配的旧插件版本。
+安装和启动请保持同一个 DSH 版本（支持 `>=0.2.2-rc.5 <0.2.3-0` 与 `>=0.2.3-alpha.3 <0.2.4-0`；试用 `0.2.3-alpha.4` 时把两条命令里的版本号一起替换）。版本不匹配时 DSH 会在安装与加载时给出明确提示，`dsh plugin allow-version` 可自担风险放行；仍在用更早的 DSH 时需改用与该宿主线匹配的旧插件版本。
 
 <details>
 <summary>发布后可用：GitHub Release 预构建包与 npm 安装</summary>
@@ -350,7 +350,7 @@ IMG-JIANGCHEN-SHEET 在当前集内重复，后出现的条目会遮蔽前一条
 
 按[安装](#安装)一节执行目标版本的命令：源码路径是 `git pull` 后重新 `build` + `pack`，再对新的 tarball 执行 `dsh plugin add`；发布后的版本用 Releases 页上的 `miaowu-v*` 资产并复制页面给出的完整地址，不要手写版本号；npm 发布后才能直接安装 `@dsh-miaowu/dsh@<版本>`。装好后重启 DSH，Skills 与 Roles 随插件更新，无需在项目里重新部署。安装与启动使用同一宿主版本，当前支持范围见[安装](#安装)。
 
-0.1.25 合并上游 v0.1.25–v0.1.30（Oh Story 0.13.1、Drama Skills 0.14.0、NovelToGame 0.9.0、video-recap-skills 0.9.0），并跟随上游把 DSH 宿主线换成 `0.2.2-rc.5` / `0.2.3-alpha.3`；不涉及工作区数据迁移，重装后重启即可。逐版变化与既有验证证据见 [CHANGELOG.md](CHANGELOG.md) 和[验证说明](docs/VALIDATION.md)。
+0.1.25 合并上游 v0.1.25–v0.1.31（Oh Story 0.13.2、Drama Skills 0.14.0、NovelToGame 0.9.0、video-recap-skills 0.9.0），并跟随上游把 DSH 宿主线换成 `0.2.2-rc.5` / `0.2.3-alpha.4`；不涉及工作区数据迁移，重装后重启即可。逐版变化与既有验证证据见 [CHANGELOG.md](CHANGELOG.md) 和[验证说明](docs/VALIDATION.md)。
 
 按项目类型检查仍需处理的内容：
 

@@ -96,6 +96,25 @@ async function rpc<T>(origin: string, endpoint: string, args: object): Promise<T
 }
 
 /**
+ * DSH 0.2.3-alpha.4 moved the Host model catalog from `session/modelCatalog` to the
+ * settings-controller `models/catalog` Remote. Supported hosts are the 0.2.2 line and
+ * 0.2.3-alpha.3+, so only 0.2.2* and 0.2.3-alpha.3 still expose the session endpoint. The
+ * version picks the endpoint because `rpc` waits out 404s while the Host starts.
+ */
+async function modelCatalog(origin: string, version: string): Promise<ModelCatalogGroups> {
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(version)) {
+    throw new Error(`DSH test version must be an exact version to choose the model catalog endpoint, got ${JSON.stringify(version)}.`);
+  }
+  const legacy = version.startsWith("0.2.2") || version === "0.2.3-alpha.3";
+  return rpc<ModelCatalogGroups>(origin, legacy ? "session/modelCatalog" : "models/catalog", {});
+}
+
+/** One provider group of the Host model catalog. */
+interface ModelCatalogGroups {
+  readonly groups: readonly { readonly id: string; readonly models: readonly { readonly id: string }[] }[];
+}
+
+/**
  * `session.history` is gone: the durable log now arrives as the opening
  * snapshot of the `session/follow` stream, multiplexed over one WebSocket.
  */
@@ -277,10 +296,7 @@ async function main(): Promise<void> {
 
     const workspace = await rpc<{ readonly workspace: { readonly workspaceId: string } }>(origin, "workspace/create", { request: { path: projectRoot } });
     const session = await rpc<{ readonly sessionId: string }>(origin, "session/create", { request: { workspaceId: workspace.workspace.workspaceId } });
-    const models = await rpc<{
-      readonly current: { readonly provider: string; readonly model: string };
-      readonly groups: readonly { readonly id: string; readonly models: readonly { readonly id: string }[] }[];
-    }>(origin, "session/modelCatalog", {});
+    const models = await modelCatalog(origin, dshVersion);
     const deepseek = models.groups.find((group) => group.id === "deepseek-official");
     // DSH 0.1.7 renamed deepseek-v4-flash to deepseek-flash; a missing id fails instead of testing another model.
     const selectedModel = deepseek?.models.find((candidate) => candidate.id === "deepseek-flash")?.id;

@@ -62,7 +62,7 @@ The npm account used for the first publication must be allowed to publish the pu
 ## Cut a release
 
 1. Update the root and package versions, installation examples, and `CHANGELOG.md`. `release.mjs check` rejects a mismatch between the root version, the plugin version, the tag, and the dated `## [<version>] - YYYY-MM-DD` changelog heading.
-2. Run `pnpm verify:release` locally. Keep fresh packaged Chrome E2E runs on both the default DSH `0.2.2-rc.5` line (`pnpm test:dsh`) and the `0.2.3-alpha.3` line (`pnpm test:dsh:alpha`, both included in local `verify:release`); never claim support for a host line from peer ranges or unit tests alone.
+2. Run `pnpm verify:release` locally. Keep fresh packaged Chrome E2E runs on both the default DSH `0.2.2-rc.5` line (`pnpm test:dsh`) and the `0.2.3-alpha.4` line (`pnpm test:dsh:alpha`, both included in local `verify:release`); never claim support for a host line from peer ranges or unit tests alone.
 3. Merge the release PR into `main` once all four required CI checks pass, then wait for the `main` push CI run on that exact merge commit to pass all four jobs.
 4. Create and validate the matching annotated `miaowu-v<version>` tag on that verified commit, then push it:
 
@@ -126,7 +126,7 @@ npx -y --package pnpm@11.7.0 --package @deepseek-ai/dsh@0.2.2-rc.5 dsh plugin --
 
 Until publication, `npm view "@dsh-miaowu/dsh" version` returns 404; that is the expected unpublished state.
 
-After the default `0.2.2-rc.5` smoke passes, repeat the isolated install and browser check on `@deepseek-ai/dsh@0.2.3-alpha.3`; never mix DSH versions inside a single profile.
+After the default `0.2.2-rc.5` smoke passes, repeat the isolated install and browser check on `@deepseek-ai/dsh@0.2.3-alpha.4`; never mix DSH versions inside a single profile.
 
 The GitHub Release tarball provides a registry-independent install path. The last published asset is `v0.1.16` (a `0.2.1`-line package); future releases use the `miaowu-v` tag prefix:
 

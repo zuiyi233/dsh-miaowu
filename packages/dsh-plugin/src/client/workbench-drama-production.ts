@@ -188,6 +188,7 @@ export interface ProductionIntentParams {
   readonly actions: WorkbenchSlotProps["actions"];
   readonly workspace: WorkspacePayload | undefined;
   readonly productionIntents: readonly SettledProductionIntent[];
+  readonly initialWorkbenchRef: { current: string | undefined };
   readonly expandPath: (path: string) => void;
   readonly setSelected: WorkbenchSlotProps["actions"]["setSelected"];
   readonly setWorkbench: WorkbenchSlotProps["actions"]["setWorkbench"];
@@ -201,6 +202,7 @@ export function useProductionIntentApplication({
   actions,
   workspace,
   productionIntents,
+  initialWorkbenchRef,
   expandPath,
   setSelected,
   setWorkbench,
@@ -218,6 +220,8 @@ export function useProductionIntentApplication({
           .map((name) => `${intent.episode}/${name}`)
           .find((path) => workspace.files.some((file) => file.path === path));
         if (documentPath !== undefined) {
+          // 生产意图显式切到短剧,即视为定下每个工作区只做一次的初始选择。
+          initialWorkbenchRef.current = workspace.cwd;
           setWorkbench("drama");
           actions.setDramaEpisode(intent.episode);
           actions.setDramaPane("canvas");

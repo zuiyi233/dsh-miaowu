@@ -626,6 +626,25 @@ async function rpc<T>(origin: string, endpoint: string, args: object): Promise<T
   }
 }
 
+/**
+ * DSH 0.2.3-alpha.4 moved the Host model catalog from `session/modelCatalog` to the
+ * settings-controller `models/catalog` Remote. Supported hosts are the 0.2.2 line and
+ * 0.2.3-alpha.3+, so only 0.2.2* and 0.2.3-alpha.3 still expose the session endpoint. The
+ * version picks the endpoint because `rpc` waits out 404s while the Host starts.
+ */
+async function modelCatalog(origin: string, version: string): Promise<ModelCatalogGroups> {
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/u.test(version)) {
+    throw new Error(`DSH test version must be an exact version to choose the model catalog endpoint, got ${JSON.stringify(version)}.`);
+  }
+  const legacy = version.startsWith("0.2.2") || version === "0.2.3-alpha.3";
+  return rpc<ModelCatalogGroups>(origin, legacy ? "session/modelCatalog" : "models/catalog", {});
+}
+
+/** One provider group of the Host model catalog. */
+interface ModelCatalogGroups {
+  readonly groups: readonly { readonly id: string; readonly models: readonly { readonly id: string }[] }[];
+}
+
 interface HistoryRecord { readonly type: string; readonly event: HistoryEvent }
 
 /**
@@ -687,9 +706,7 @@ async function waitForCompletedTurn(origin: string, sessionId: string, afterSeq 
 }
 
 async function prepareSession(origin: string, sessionId: string, prompt: string, title: string): Promise<void> {
-  const models = await rpc<{
-    readonly groups: readonly { readonly id: string; readonly models: readonly { readonly id: string }[] }[];
-  }>(origin, "session/modelCatalog", {});
+  const models = await modelCatalog(origin, dshVersion);
   const deepseek = models.groups.find((group) => group.id === "deepseek-official");
   // DSH 0.1.7 renamed deepseek-v4-flash to deepseek-flash. Fail on a missing id instead of falling
   // back to whatever the catalog lists first, so a catalog change cannot swap the tested model.

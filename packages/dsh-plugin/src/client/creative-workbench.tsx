@@ -12,6 +12,7 @@ import {
   fileMutations,
   initialWorkbenchMode,
   preferredWorkbenchFile,
+  workbenchWithWork,
   workbenchModeForPath,
   type UndispatchedCall,
   type WorkbenchMode
@@ -243,6 +244,9 @@ export function CreativeWorkbench({
   const jsonl = selectedLower?.endsWith(".jsonl") === true;
   const structured = jsonl || selectedLower?.endsWith(".json") === true;
   const previewable = markdown || jsonl;
+  // 会话先落在「小说」;每个工作区只做一次,移动到真正有作品的标签。空白工作区先不定下,
+  // Agent 写出第一份作品时仍会自动切换;创作者显式切换(点页签、开文件、生产意图)后即视为已定。
+  const initialWorkbenchFor = useRef<string | undefined>(undefined);
   const {
     dramaEpisodes,
     episodeDirectory,
@@ -284,11 +288,11 @@ export function CreativeWorkbench({
   const setEditorMode = actions.setEditorMode;
   const editorReady = buffer !== undefined && buffer.missing !== true;
   const { modeSelection, textareaRef, editorPositions, rememberEditorPosition, expandPath, revealPath, revealFeatureTarget, followAgentPath } =
-    useWorkbenchNavigation({ actions, selected, editorMode, editorReady, workbench, gameTab, videoTab, surfaceRef, buffersRef, workspace });
-  // 会话先落在「小说」;每个工作区只做一次,移动到真正有作品的标签。
-  const initialWorkbenchFor = useRef<string | undefined>(undefined);
+    useWorkbenchNavigation({ actions, selected, editorMode, editorReady, workbench, gameTab, videoTab, surfaceRef, buffersRef, workspace, initialWorkbenchRef: initialWorkbenchFor });
   useEffect(() => {
     if (workspace === undefined || initialWorkbenchFor.current === workspace.cwd) return;
+    // 空白工作区还没有答案:等第一份作品出现再选,别先把「小说」定死。
+    if (workbenchWithWork(workbench, workspace.files, workspace.games, workspace.videos) === undefined) return;
     initialWorkbenchFor.current = workspace.cwd;
     const next = initialWorkbenchMode(workbench, workspace.files, workspace.games, workspace.videos);
     if (next !== workbench) setWorkbench(next);
@@ -321,7 +325,7 @@ export function CreativeWorkbench({
     return () => { globalThis.removeEventListener("beforeunload", warn); };
   }, []);
 
-  useProductionIntentApplication({ useStore, actions, workspace, productionIntents, expandPath, setSelected, setWorkbench, setEditorMode, setProductionSection });
+  useProductionIntentApplication({ useStore, actions, workspace, productionIntents, initialWorkbenchRef: initialWorkbenchFor, expandPath, setSelected, setWorkbench, setEditorMode, setProductionSection });
 
   // Latch first entry into the game workbench: before that the Studio must not mount, or every
   // session downloads and runs a game in a display:none iframe. Once mounted it
@@ -472,6 +476,8 @@ export function CreativeWorkbench({
     // 从工作台切换 tab 触发时,让键盘焦点跟随到新工作台挂载的选中 tab(上游 #104)。
     const focused = surfaceRef.current?.ownerDocument.activeElement;
     followWorkbenchTabFocus.current = focused?.closest('[role="tablist"][aria-label="创作工作台"]') !== null && focused?.closest('[role="tablist"][aria-label="创作工作台"]') !== undefined;
+    // 显式切换即视为定下每个工作区只做一次的初始选择。
+    initialWorkbenchFor.current = workspace?.cwd;
     setWorkbench(next);
     if (next === "game" || next === "video") {
       if (next === "game") setGameTab("preview");

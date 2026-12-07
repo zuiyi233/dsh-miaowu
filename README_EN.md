@@ -37,12 +37,12 @@
 
 | Workbench | Bundled skill suite (pinned per release) | Main entry points |
 | --- | --- | --- |
-| **Novel** | [Oh Story 0.13.1](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.13.1) · 14 Skills · 7 Roles | `/story`, `/story-long-write`, `/story-review`, `/story-publish` |
+| **Novel** | [Oh Story 0.13.2](https://github.com/zenstory-ai/oh-story-claudecode/releases/tag/v0.13.2) · 14 Skills · 7 Roles | `/story`, `/story-long-write`, `/story-review`, `/story-publish` |
 | **Short drama** | [Drama Skills 0.14.0](https://github.com/zenstory-ai/drama-skills/releases/tag/v0.14.0) · 12 Skills | `/short-drama`, `/short-drama-write`, `/short-drama-storyboard`, `/short-drama-edit` |
 | **Interactive game** | [NovelToGame 0.9.0](https://github.com/zenstory-ai/novel-to-game/releases/tag/v0.9.0) · 5 Skills | `/novel-to-game quick`, `/game-build`, `/game-qa` |
 | **Video recap** | [video-recap-skills 0.9.0](https://github.com/zenstory-ai/video-recap-skills/releases/tag/v0.9.0) · 2 Skills | `/video-recap`, `/video-reference` |
 
-> Source version: **0.1.25**, bundling Oh Story 0.13.1, Drama Skills 0.14.0, NovelToGame 0.9.0 and video-recap-skills 0.9.0; paired by default with DeepSeek Harness `0.2.2-rc.5` (Node.js 24.9+) and also compatible with `0.2.3-alpha.3`. The fork has no prebuilt or npm release yet: this repository's GitHub Release only carries `v0.1.16`, and `@dsh-miaowu/dsh` returns 404 in the npm registry (checked 2026-12-04). See [CHANGELOG.md](CHANGELOG.md), [Releases](https://github.com/zuiyi233/dsh-miaowu/releases) and [Upgrading](#what-do-i-do-after-upgrading) for release and migration notes; both working install paths are under [Installation](#installation).
+> Source version: **0.1.25**, bundling Oh Story 0.13.2, Drama Skills 0.14.0, NovelToGame 0.9.0 and video-recap-skills 0.9.0; paired by default with DeepSeek Harness `0.2.2-rc.5` (Node.js 24.9+) and also compatible with `0.2.3-alpha.4`. The fork has no prebuilt or npm release yet: this repository's GitHub Release only carries `v0.1.16`, and `@dsh-miaowu/dsh` returns 404 in the npm registry (checked 2026-12-04). See [CHANGELOG.md](CHANGELOG.md), [Releases](https://github.com/zuiyi233/dsh-miaowu/releases) and [Upgrading](#what-do-i-do-after-upgrading) for release and migration notes; both working install paths are under [Installation](#installation).
 
 ## Installation
 
@@ -73,7 +73,7 @@ The [Releases](https://github.com/zuiyi233/dsh-miaowu/releases) page is authorit
 
 Keep the terminal open; if the browser does not launch automatically, open the full `http://127.0.0.1:3080/?token=...` URL printed in the terminal (first-time login uses the `token` query parameter). Add a provider and API key under **Settings → Models** or export `DEEPSEEK_API_KEY` before launching; to browse local projects without an API key, click **Configure later** in the first-run guide.
 
-Use the **same DSH version** for both `plugin add` and `web` (`>=0.2.2-rc.5 <0.2.3-0` and `>=0.2.3-alpha.3 <0.2.4-0` are supported; update both commands together if you run `0.2.3-alpha.3`). DSH checks compatibility while adding and loading the plugin and reports mismatches (`dsh plugin allow-version` overrides it at your own risk); on an older DSH host, use the plugin version that matches that host line.
+Use the **same DSH version** for both `plugin add` and `web` (`>=0.2.2-rc.5 <0.2.3-0` and `>=0.2.3-alpha.3 <0.2.4-0` are supported; update both commands together if you run `0.2.3-alpha.4`). DSH checks compatibility while adding and loading the plugin and reports mismatches (`dsh plugin allow-version` overrides it at your own risk); on an older DSH host, use the plugin version that matches that host line.
 
 <details>
 <summary>Available after publication: GitHub Release prebuilt package and npm install</summary>
@@ -350,7 +350,7 @@ The short-drama final cut is rendered by `/short-drama-edit` from `剪辑单.md`
 
 Run the target-version command from [Installation](#installation): on the source path, `git pull`, rebuild, `pack`, then `dsh plugin add` the new tarball. Once a release is published, use the `miaowu-v*` asset on the Releases page and copy the full URL shown there instead of editing a version number; install `@dsh-miaowu/dsh@<version>` only after npm is published. Then restart DSH — bundled Skills and Roles ship with the plugin and need no redeployment into projects. Use the same host version for installation and startup; see [Installation](#installation) for the supported range.
 
-Version 0.1.25 merges upstream v0.1.25–v0.1.30 (Oh Story 0.13.1, Drama Skills 0.14.0, NovelToGame 0.9.0, video-recap-skills 0.9.0) and moves the DSH host line to `0.2.2-rc.5` / `0.2.3-alpha.3`. No workspace data migration is needed; reinstall and restart. Per-version changes and validation evidence are in [CHANGELOG.md](CHANGELOG.md) and [docs/VALIDATION.md](docs/VALIDATION.md).
+Version 0.1.25 merges upstream v0.1.25–v0.1.31 (Oh Story 0.13.2, Drama Skills 0.14.0, NovelToGame 0.9.0, video-recap-skills 0.9.0) and moves the DSH host line to `0.2.2-rc.5` / `0.2.3-alpha.4`. No workspace data migration is needed; reinstall and restart. Per-version changes and validation evidence are in [CHANGELOG.md](CHANGELOG.md) and [docs/VALIDATION.md](docs/VALIDATION.md).
 
 Check the actions relevant to your project:
 
