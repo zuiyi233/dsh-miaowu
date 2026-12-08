@@ -159,6 +159,28 @@ export function selectReminders(
   });
 }
 
+function chapterOrdinal(label: string | undefined): number | null {
+  if (label === undefined) return null;
+  const digits = label.match(/\d+/u)?.[0];
+  return digits === undefined ? null : Number(digits);
+}
+
+/** 计划回收章早于当前最新章的未关闭伏笔；用于关联体检的“逾期”视图。 */
+export function overdueReminders(
+  items: readonly Foreshadow[],
+  latestChapter: string | undefined,
+  book?: string
+): Foreshadow[] {
+  const latest = chapterOrdinal(latestChapter);
+  if (latest === null) return [];
+  return items.filter((item) => {
+    if (item.status !== "planned" && item.status !== "planted") return false;
+    if (book !== undefined && book !== "" && item.book !== undefined && item.book !== "" && item.book !== book) return false;
+    const planned = chapterOrdinal(item.plannedPayoffChapter);
+    return planned !== null && planned < latest;
+  });
+}
+
 /**
  * snooze 语义(查询态抑制,非推送):
  * - untilMs 未过期才有效;过期视为无记录.

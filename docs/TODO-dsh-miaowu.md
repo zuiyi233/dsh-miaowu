@@ -5,6 +5,18 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第八批：关联韧性（锚点 + 稳定身份，1–2/4）
+
+- **统一证据锚点**：新增 `evidence-anchor.ts`，finding/thread 的逐字引用记录上下文哈希；列表读取时重新定位，状态为 current / moved / stale。章节文件改名时按同目录同章号回退寻找，面板跳到解析后的路径。
+- **finding 稳定身份**：fingerprint 从 `level+category+message+evidence` 改为 `category+evidence`（忽略空白差异），换措辞重报同一处不会变成新条目；旧记录按「类别+证据」兼容匹配，命中后升级为新指纹。
+- **会话 schema 3**：finding 增加 `anchorHash/anchorPath/anchorStatus`；thread evidence 增加 `anchorHash/status/resolvedPath`；旧记录读取时归一化，不批量迁移文件。
+- **小口子**：本章关联纳入 blueprint findings；`overdueReminders` 支持按章号比较“逾期”；候选被拒绝时清掉 finding 的 `candidateId`；创作索引的拆文 basis 改成声明式常量。
+
+### 真机验证（2026-12-08）
+
+- 单测覆盖：换措辞后指纹不变、正文插入后 moved、引用消失后 stale、章节改名后按章号找回、旧指纹迁移、thread 锚点、blueprint finding 进入本章关联、逾期伏笔、候选拒绝清理。
+- 全量 `pnpm verify` 结果见提交记录。
+
 ## 2026-12-08 第七批：关联功能下半场（问题档案 + 本章关联 + 线索台账，1–3/3）
 
 - **finding 生命周期**：`SemanticReviewFinding` 增加 `status/firstSeenAt/lastSeenAt/occurrences/candidateId/resolvedAt`，schema 升 2；旧记录读取时归一化为 open，不迁移文件。

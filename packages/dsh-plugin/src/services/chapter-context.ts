@@ -151,8 +151,8 @@ async function loadForeshadows(
 
 async function loadFindings(realm: WorkspaceRealm, book: string): Promise<{ text: string; item: ChapterRelationItem }[]> {
   const out: { text: string; item: ChapterRelationItem }[] = [];
-  const root = ".oh-story/semantic-review/consistency";
-  const stack: { path: string; depth: number }[] = [{ path: root, depth: 6 }];
+  const roots = [".oh-story/semantic-review/consistency", ".oh-story/semantic-review/blueprint"];
+  const stack: { path: string; depth: number }[] = roots.map((root) => ({ path: root, depth: 6 }));
   while (stack.length > 0 && out.length < MAX_FINDINGS) {
     const current = stack.pop();
     if (current === undefined || current.depth < 0) continue;
@@ -168,7 +168,8 @@ async function loadFindings(realm: WorkspaceRealm, book: string): Promise<{ text
       if (raw === null) continue;
       try {
         const record = JSON.parse(raw) as { target?: unknown; findings?: unknown };
-        if (typeof record.target !== "string" || !record.target.startsWith(`${book}/正文/`)) continue;
+        if (typeof record.target !== "string") continue;
+        if (!record.target.startsWith(`${book}/正文/`) && !record.target.startsWith(`${book}/大纲/`)) continue;
         if (!Array.isArray(record.findings)) continue;
         for (const finding of record.findings) {
           if (typeof finding !== "object" || finding === null) continue;

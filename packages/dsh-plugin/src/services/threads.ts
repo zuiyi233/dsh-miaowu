@@ -7,6 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { WorkspaceRealm } from "../workspace-route.js";
+import { captureAnchor, resolveAnchor } from "./evidence-anchor.js";
 import {
   THREAD_STATUSES,
   THREAD_TYPES,
@@ -111,7 +112,10 @@ function normalizeEvidence(value: unknown): ThreadEvidence | null {
   return {
     path,
     line: typeof record.line === "number" && Number.isFinite(record.line) ? record.line : 1,
-    quote: asString(record.quote)
+    quote: asString(record.quote),
+    anchorHash: asString(record.anchorHash) || undefined,
+    status: record.status === "moved" || record.status === "stale" ? record.status : record.status === "current" ? "current" : undefined,
+    resolvedPath: asString(record.resolvedPath) || undefined
   };
 }
 
@@ -166,7 +170,12 @@ async function savePersisted(realm: WorkspaceRealm, items: readonly StoryThread[
       plannedCloseChapter: item.plannedCloseChapter,
       closedChapter: item.closedChapter,
       description: item.description,
-      evidence: item.evidence,
+      evidence: item.evidence.map((entry) => ({
+        path: entry.path,
+        line: entry.line,
+        quote: entry.quote,
+        anchorHash: entry.anchorHash
+      })),
       importance: item.importance,
       source: item.source,
       createdAt: item.createdAt,
@@ -255,9 +264,23 @@ export async function listThreads(
 ): Promise<ThreadsPayload> {
   const status = isStatus(options.status) ? options.status : undefined;
   const book = asString(options.book).trim().replaceAll("\\", "/");
-  const items = [...await loadPersisted(realm), ...await loadForeshadowThreads(realm)]
+  const rawItems = [...await loadPersisted(realm), ...await loadForeshadowThreads(realm)]
     .filter((item) => status === undefined || item.status === status)
     .filter((item) => matchesBook(item, book));
+  const items: StoryThread[] = [];
+  for (const item of rawItems) {
+    const evidence: ThreadEvidence[] = [];
+    for (const entry of item.evidence) {
+      const resolved = await resolveAnchor(realm, {
+        path: entry.path,
+        quote: entry.quote,
+        line: entry.line,
+        hash: entry.anchorHash
+      });
+      evidence.push({ ...entry, line: resolved.line, status: resolved.status, resolvedPath: resolved.path });
+    }
+    items.push({ ...item, evidence });
+  }
   return {
     schemaVersion: THREADS_SCHEMA_VERSION,
     directory: THREADS_DIR,
@@ -284,7 +307,8 @@ async function evidenceFor(realm: WorkspaceRealm, inputs: readonly ThreadEvidenc
     if (text === null) throw new Error(`读不到证据文件：${path}`);
     const line = lineOf(text, quote);
     if (line === 0) throw new Error(`证据没有出现在 ${path} 里，必须逐字引用`);
-    out.push({ path, line, quote });
+    const anchor = captureAnchor(text, quote);
+    out.push({ path, line, quote, anchorHash: anchor.contextHash, status: "current" });
   }
   if (out.length === 0) throw new Error("至少需要一条逐字证据");
   return out;

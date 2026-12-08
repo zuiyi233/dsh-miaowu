@@ -119,3 +119,19 @@
   outline: 1px solid color-mix(in srgb, currentColor 35%, transparent);
   outline-offset: 1px;
 }
+
+.oh-semantic-anchor {
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-semantic-anchor[data-tone="moved"] {
+  background: color-mix(in srgb, #d90 18%, transparent);
+  color: #d90;
+}
+
+.oh-semantic-anchor[data-tone="stale"] {
+  background: color-mix(in srgb, #d44 18%, transparent);
+  color: #d44;
+}

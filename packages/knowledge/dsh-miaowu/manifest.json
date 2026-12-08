@@ -152,11 +152,11 @@
     },
     {
       "path": "skills/writing-ops/SKILL.md",
-      "sha256": "914d44912609aaae386068511eb17a509422c8477ed15ad024d7946a7cc19e0c",
-      "bytes": 7651
+      "sha256": "a1a574ad2d18c5de6a2045a8eb857c4c3816d3f7faed999cf38c1f4443ed8182",
+      "bytes": 7924
     }
   ],
-  "generatedAt": "2026-12-08T13:11:58.795Z",
+  "generatedAt": "2026-12-08T13:32:44.946Z",
   "package": "@dsh-miaowu/knowledge-dsh-miaowu",
   "schemaVersion": 1,
   "selfOwned": true,

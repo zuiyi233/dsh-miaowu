@@ -63,6 +63,7 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 - 提交只形成候选，`foreshadows.json` 不动；作者确认（`POST /oh-story/auto-review/confirm`）后才把条目置 `planted`。
 - 语义审阅的 finding 可用 `oh_story_semantic_review` 的 `op:"stage_fix"` 登记待改候选：除 `fingerprint` 外必须带 `content`（修复后的目标文件完整正文），这样作者才能在任务面板一键应用；不带 content 只能当问题记录。
 - 审阅按 fingerprint 累积成档案：同一问题再次提交会累加次数；本次没有出现但之前是待处理的条目标「待验证」，连续两次缺席才升「已修复」，修好后再次出现标「复发」。已忽略项跨提交保留，不会被重新唤醒。候选应用成功后对应 finding 自动转为待验证。
+- fingerprint 现在只由「类别 + 逐字证据」决定，换一种说法重报同一处不会变成新条目；证据锚点会记住上下文，正文改动后自动重定位，面板标「证据已移动 / 已失效」，章节文件改名也能按同章号找回。
 
 ## 2.3 写前上下文包
 

@@ -93,3 +93,25 @@ describe("chapter relation items", () => {
     expect(packet.text).not.toContain("已经修过");
   });
 });
+
+describe("blueprint findings in chapter relations", () => {
+  it("includes open blueprint findings alongside consistency findings", async () => {
+    const { realm } = setup({
+      ...SEED,
+      "C:/book/.oh-story/semantic-review/blueprint/长夜行/大纲/蓝图草案.json": JSON.stringify({
+        schemaVersion: 3,
+        kind: "blueprint",
+        target: "长夜行/大纲/蓝图草案.md",
+        submittedAt: "2026-12-08T12:00:00.000Z",
+        findings: [{
+          fingerprint: "bp-open", level: "P2", category: "动机", message: "门后动机不成立",
+          evidence: "核心事件：门后有人", line: 7, dismissed: false, status: "open",
+          firstSeenAt: "2026-12-08T12:00:00.000Z", lastSeenAt: "2026-12-08T12:00:00.000Z", occurrences: 1
+        }]
+      })
+    });
+    const packet = await buildChapterContext(realm, "长夜行", 3);
+    const item = packet.items.find((entry) => entry.fingerprint === "bp-open");
+    expect(item).toMatchObject({ kind: "finding", path: "长夜行/大纲/蓝图草案.md", status: "open" });
+  });
+});

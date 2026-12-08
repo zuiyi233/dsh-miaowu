@@ -164,7 +164,7 @@ describe("semantic finding lifecycle", () => {
     const second = await submitSemanticReview(realm, "consistency", target, [A, B]);
     expect(second.accepted[0]).toMatchObject({ status: "open", occurrences: 2, firstSeenAt: expect.any(String) });
     const record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
-    expect(record.schemaVersion).toBe(2);
+    expect(record.schemaVersion).toBe(3);
     expect(record.findings).toHaveLength(2);
     const a = record.findings.find((item: { message: string }) => item.message === A.message);
     const b = record.findings.find((item: { message: string }) => item.message === B.message);
@@ -238,12 +238,94 @@ describe("semantic finding lifecycle", () => {
       "C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json": JSON.stringify(legacy)
     });
     const listed = await listSemanticReviews(realm, "consistency");
-    expect(listed.records[0]!.schemaVersion).toBe(2);
+    expect(listed.records[0]!.schemaVersion).toBe(3);
     expect(listed.records[0]!.findings[0]).toMatchObject({
       status: "open",
       firstSeenAt: "2026-12-01T00:00:00.000Z",
       lastSeenAt: "2026-12-01T00:00:00.000Z",
       occurrences: 1
     });
+  });
+});
+
+describe("semantic finding anchors and stable identity", () => {
+  const target = "长夜行/正文/第1章 雨夜.md";
+  const finding = { level: "P2" as const, category: "时间线", message: "雨夜时间跳跃", evidence: "老人说完就咳嗽起来" };
+
+  it("keeps identity when the message is reworded", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    const first = await submitSemanticReview(realm, "consistency", target, [finding]);
+    const second = await submitSemanticReview(realm, "consistency", target, [{ ...finding, message: "老人咳嗽前后时间不清" }]);
+    expect(second.accepted[0]!.fingerprint).toBe(first.accepted[0]!.fingerprint);
+    expect(second.accepted[0]!.occurrences).toBe(2);
+    const record = JSON.parse(store.get(`C:/book/.oh-story/semantic-review/consistency/${target.replace(/\.md$/u, "")}.json`)!);
+    expect(record.findings).toHaveLength(1);
+  });
+
+  it("relocates a moved quote and marks a vanished quote stale", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    await submitSemanticReview(realm, "consistency", target, [finding]);
+    store.set(`C:/book/${target}`, `新增开头\n${CHAPTER}`);
+    let listed = await listSemanticReviews(realm, "consistency");
+    expect(listed.records[0]!.findings[0]).toMatchObject({ line: 6, anchorStatus: "moved" });
+    store.set(`C:/book/${target}`, "第1章 雨夜\n\n这一段完全换掉了。");
+    listed = await listSemanticReviews(realm, "consistency");
+    expect(listed.records[0]!.findings[0]).toMatchObject({ anchorStatus: "stale" });
+  });
+
+  it("follows a renamed chapter file by ordinal", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    await submitSemanticReview(realm, "consistency", target, [finding]);
+    const renamed = "长夜行/正文/第1章 雨夜-修订.md";
+    store.delete(`C:/book/${target}`);
+    store.set(`C:/book/${renamed}`, CHAPTER);
+    const listed = await listSemanticReviews(realm, "consistency");
+    expect(listed.records[0]!.findings[0]).toMatchObject({ anchorPath: renamed, anchorStatus: "current" });
+  });
+
+  it("migrates a legacy message-based fingerprint on resubmission", async () => {
+    const { createHash } = await import("node:crypto");
+    const legacyFingerprint = createHash("sha256")
+      .update(`consistency\n${target}\nP2\n时间线\n雨夜时间跳跃\n老人说完就咳嗽起来`)
+      .digest("hex")
+      .slice(0, 12);
+    const legacy = {
+      schemaVersion: 1,
+      kind: "consistency",
+      target,
+      submittedAt: "2026-12-01T00:00:00.000Z",
+      findings: [{ fingerprint: legacyFingerprint, level: "P2", category: "时间线", message: "雨夜时间跳跃", evidence: "老人说完就咳嗽起来", line: 5, dismissed: false }]
+    };
+    const { realm, store } = setup({
+      [`C:/book/${target}`]: CHAPTER,
+      "C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json": JSON.stringify(legacy)
+    });
+    const submitted = await submitSemanticReview(realm, "consistency", target, [{ ...finding, message: "换一种说法" }]);
+    expect(submitted.accepted[0]!.fingerprint).not.toBe(legacyFingerprint);
+    expect(submitted.accepted[0]!.occurrences).toBe(2);
+    const record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    expect(record.findings).toHaveLength(1);
+    expect(record.findings[0].fingerprint).toBe(submitted.accepted[0]!.fingerprint);
+  });
+});
+
+describe("candidate rejection ledger cleanup", () => {
+  it("clears candidateId after the candidate is rejected", async () => {
+    const { realm, store } = setup({ "C:/book/长夜行/大纲/蓝图.md": BLUEPRINT });
+    const submitted = await submitSemanticReview(realm, "blueprint", "长夜行/大纲/蓝图.md", [
+      { level: "P2", category: "动机", message: "拿钥匙缺少理由", evidence: "核心事件：林远拿到铜钥匙" }
+    ]);
+    const staged = await stageSemanticFindingTask(realm, {
+      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: true
+    });
+    const { clearSemanticFindingCandidate } = await import("../src/services/semantic-finding-ledger.js");
+    await clearSemanticFindingCandidate(realm, {
+      kind: "semantic-fix",
+      target: "长夜行/大纲/蓝图.md",
+      payload: { kind: "blueprint", target: "长夜行/大纲/蓝图.md", findingFingerprint: submitted.accepted[0]!.fingerprint }
+    });
+    const record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/blueprint/长夜行/大纲/蓝图.json")!);
+    expect(record.findings[0].candidateId).toBeUndefined();
+    expect(staged.candidateId).toBeTruthy();
   });
 });

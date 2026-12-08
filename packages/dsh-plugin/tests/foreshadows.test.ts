@@ -8,6 +8,7 @@ import {
   importDedupeKey,
   isLegalForeshadowTransition,
   isSnoozed,
+  overdueReminders,
   mapAnalysisStatus,
   mapImportedForeshadow,
   parseListLimit,
@@ -569,5 +570,20 @@ describe("foreshadows: corrupt stores degrade", () => {
     // 损坏后仍可正常写入覆盖.
     const created = await createItem(fs, cwd, { title: "重建" });
     expect(created.status).toBe("planned");
+  });
+});
+
+
+describe("foreshadows: overdue reminders", () => {
+  it("finds unpaid items whose planned chapter is before the latest chapter", () => {
+    const base = { book: "斗破", importance: 3, source: "manual" as const, evidence: [], createdAt: 1, updatedAt: 2 };
+    const items: Foreshadow[] = [
+      { ...base, id: "a", title: "早该回收", status: "planted", plannedPayoffChapter: "第3章" },
+      { ...base, id: "b", title: "还没到", status: "planted", plannedPayoffChapter: "第9章" },
+      { ...base, id: "c", title: "已经收回", status: "resolved", plannedPayoffChapter: "第2章" },
+      { ...base, id: "d", title: "没有计划", status: "planned" }
+    ];
+    expect(overdueReminders(items, "第5章", "斗破").map((item) => item.id)).toEqual(["a"]);
+    expect(overdueReminders(items, undefined, "斗破")).toEqual([]);
   });
 });

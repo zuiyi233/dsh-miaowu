@@ -112,14 +112,18 @@ async function loadQualityMap(realm: WorkspaceRealm): Promise<Map<string, Creati
 }
 
 /** 与 benchmark_recommend 的 semanticBasis 同口径：六个产物文件 + 索引章数。 */
+/** 与 benchmark_recommend.mjs 的 semanticBasis 保持同口径；加拆文产物时两处一起改。 */
+const BOOK_BASIS_FILES = ["概要.md", "拆文报告.md", "文风.md", "_progress.md", "剧情/情绪模块.md", "剧情/节奏.md"] as const;
+const BOOK_BASIS_INDEX = "chapter_index.csv";
+
 async function bookBasis(realm: WorkspaceRealm, prefix: string): Promise<string> {
-  const files = ["概要.md", "拆文报告.md", "文风.md", "_progress.md", "剧情/情绪模块.md", "剧情/节奏.md"];
+  const files = BOOK_BASIS_FILES;
   const texts: string[] = [];
   for (const file of files) {
     const text = await readText(realm, `${prefix}/${file}`);
     texts.push(text === null ? "" : stripBom(text));
   }
-  const csv = await readText(realm, `${prefix}/chapter_index.csv`);
+  const csv = await readText(realm, `${prefix}/${BOOK_BASIS_INDEX}`);
   const newline = String.fromCharCode(10);
   const carriage = String.fromCharCode(13);
   const rows = csv === null ? [] : stripBom(csv).split(newline).map((line) => line.endsWith(carriage) ? line.slice(0, -1) : line);

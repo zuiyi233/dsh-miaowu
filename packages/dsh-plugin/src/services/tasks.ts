@@ -14,7 +14,7 @@ import {
   type WorkspaceRouteOptions,
 } from "../workspace-route.js";
 import { notifyWorkspaceBeforeWrite, registerWorkspaceExtension } from "./registry.js";
-import { markSemanticFindingApplied } from "./semantic-finding-ledger.js";
+import { clearSemanticFindingCandidate, markSemanticFindingApplied } from "./semantic-finding-ledger.js";
 
 /**
  * 功能 B2 candidate staging + B3 run/step/checkpoint 共享底座.
@@ -813,6 +813,13 @@ async function handleTasksRequest(
         decidedBy: requireString(body.decidedBy),
       };
       await saveCandidates(realm, items.map((item) => (item.id === next.id ? next : item)));
+      if (next.kind === "semantic-fix") {
+        try {
+          await clearSemanticFindingCandidate(realm, next);
+        } catch (error) {
+          console.error("[oh-story-tasks] 清理语义审阅候选标记失败:", error);
+        }
+      }
       send(response, 200, { candidate: candidatePayload(next) });
       return true;
     }

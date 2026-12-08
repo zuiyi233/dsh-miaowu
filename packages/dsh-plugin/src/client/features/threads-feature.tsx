@@ -114,10 +114,12 @@ export function ThreadsView({
                 {item.evidence.length === 0 ? null : <ul className="oh-thread-evidence">
                   {item.evidence.map((evidence) => <li key={`${evidence.path}:${String(evidence.line)}:${evidence.quote}`}>
                     <span className="oh-thread-quote">{evidence.quote === "" ? evidence.path : evidence.quote}</span>
+                    {evidence.status === "moved" ? <span className="oh-thread-anchor" data-tone="moved">证据已移动</span> : null}
+                    {evidence.status === "stale" ? <span className="oh-thread-anchor" data-tone="stale">证据已失效</span> : null}
                     {onReveal === undefined ? null : <button
                       type="button"
                       className="oh-diag-action"
-                      onClick={() => { onReveal(evidence.path, evidence.line, 1); }}
+                      onClick={() => { onReveal(evidence.resolvedPath ?? evidence.path, evidence.line, 1); }}
                     >定位第 {String(evidence.line)} 行</button>}
                   </li>)}
                 </ul>}

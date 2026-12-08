@@ -9,6 +9,7 @@ import { checkConsistency } from "./consistency.js";
 import { pendingForeshadowItems } from "./auto-review.js";
 import { refreshChapterPipeline } from "./chapter-pipeline.js";
 import { stageCandidateRecord } from "./tasks.js";
+import { captureAnchor, resolveAnchor, resolveInText } from "./evidence-anchor.js";
 import {
   loadSemanticRecord,
   markSemanticFindingStaged,
@@ -140,7 +141,7 @@ function lineOf(text: string, evidence: string): number {
 }
 
 function fingerprintOf(kind: SemanticReviewKind, target: string, finding: SemanticFindingInput): string {
-  return createHash("sha256").update(`${kind}\n${target}\n${finding.level}\n${finding.category}\n${finding.message}\n${finding.evidence}`).digest("hex").slice(0, 12);
+  return createHash("sha256").update(`${kind}\n${target}\n${compact(finding.category)}\n${compact(finding.evidence)}`).digest("hex").slice(0, 12);
 }
 
 function renderPrepared(prepared: SemanticReviewPrepared): string {
@@ -246,6 +247,7 @@ export async function submitSemanticReview(
       continue;
     }
     seen.add(fingerprint);
+    const anchor = captureAnchor(text, evidence);
     accepted.push({
       fingerprint,
       level,
@@ -254,7 +256,10 @@ export async function submitSemanticReview(
       evidence,
       line,
       suggestion: typeof input.suggestion === "string" && input.suggestion.trim() !== "" ? input.suggestion.trim() : undefined,
-      dismissed: false
+      dismissed: false,
+      anchorHash: anchor.contextHash,
+      anchorPath: target,
+      anchorStatus: "current"
     });
   }
   if (accepted.length === 0) {
@@ -332,6 +337,30 @@ async function walkJson(realm: WorkspaceRealm, directory: string, depth: number)
   return out;
 }
 
+async function resolveRecordAnchors(realm: WorkspaceRealm, record: SemanticReviewRecord): Promise<SemanticReviewRecord> {
+  const text = await readText(realm, record.target);
+  const findings: SemanticReviewFinding[] = [];
+  for (const finding of record.findings) {
+    if (finding.evidence === "") {
+      findings.push(finding);
+      continue;
+    }
+    if (text !== null) {
+      const resolved = resolveInText(text, finding.evidence, finding.line, finding.anchorHash);
+      findings.push({ ...finding, line: resolved.line, anchorPath: record.target, anchorStatus: resolved.status });
+      continue;
+    }
+    const resolved = await resolveAnchor(realm, {
+      path: record.target,
+      quote: finding.evidence,
+      line: finding.line,
+      hash: finding.anchorHash
+    });
+    findings.push({ ...finding, line: resolved.line, anchorPath: resolved.path, anchorStatus: resolved.status });
+  }
+  return { ...record, findings };
+}
+
 export async function listSemanticReviews(realm: WorkspaceRealm, kindInput?: unknown): Promise<SemanticReviewListPayload> {
   const kinds = kindInput === undefined || kindInput === "" || kindInput === "all" ? [...SEMANTIC_REVIEW_KINDS] : [assertKind(kindInput)];
   const records: SemanticReviewRecord[] = [];
@@ -341,7 +370,7 @@ export async function listSemanticReviews(realm: WorkspaceRealm, kindInput?: unk
       if (raw === null) continue;
       try {
         const record = normalizeSemanticRecord(JSON.parse(raw));
-        if (record !== null) records.push(record);
+        if (record !== null) records.push(await resolveRecordAnchors(realm, record));
       } catch {
         // 坏记录跳过，面板不应因单条损坏整体失败。
       }

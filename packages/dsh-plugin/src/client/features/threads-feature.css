@@ -105,3 +105,19 @@
   padding-left: 8px;
   white-space: pre-wrap;
 }
+
+.oh-thread-anchor {
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-thread-anchor[data-tone="moved"] {
+  background: color-mix(in srgb, #d90 18%, transparent);
+  color: #d90;
+}
+
+.oh-thread-anchor[data-tone="stale"] {
+  background: color-mix(in srgb, #d44 18%, transparent);
+  color: #d44;
+}

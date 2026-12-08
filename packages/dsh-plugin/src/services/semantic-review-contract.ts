@@ -1,4 +1,6 @@
-export const SEMANTIC_REVIEW_SCHEMA_VERSION = 2;
+import type { AnchorStatus } from "./evidence-anchor.js";
+
+export const SEMANTIC_REVIEW_SCHEMA_VERSION = 3;
 
 export const SEMANTIC_REVIEW_KINDS = ["consistency", "blueprint"] as const;
 export type SemanticReviewKind = (typeof SEMANTIC_REVIEW_KINDS)[number];
@@ -23,6 +25,9 @@ export interface SemanticReviewFinding {
   readonly occurrences: number;
   readonly candidateId?: string | undefined;
   readonly resolvedAt?: string | undefined;
+  readonly anchorHash?: string | undefined;
+  readonly anchorPath?: string | undefined;
+  readonly anchorStatus?: AnchorStatus | undefined;
 }
 
 export interface SemanticReviewRecord {

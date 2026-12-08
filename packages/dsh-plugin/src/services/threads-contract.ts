@@ -15,6 +15,9 @@ export interface ThreadEvidence {
   readonly path: string;
   readonly line: number;
   readonly quote: string;
+  readonly anchorHash?: string | undefined;
+  readonly status?: "current" | "moved" | "stale" | undefined;
+  readonly resolvedPath?: string | undefined;
 }
 
 export interface StoryThread {

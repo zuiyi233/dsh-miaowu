@@ -134,6 +134,8 @@ export function SemanticReviewView({
                 <span className="oh-semantic-category">{finding.category}</span>
                 <span className="oh-semantic-status">{STATUS_LABELS[finding.status] ?? finding.status}</span>
                 {finding.occurrences > 1 ? <span className="oh-semantic-occurrences">×{String(finding.occurrences)}</span> : null}
+                {finding.anchorStatus === "moved" ? <span className="oh-semantic-anchor" data-tone="moved">证据已移动</span> : null}
+                {finding.anchorStatus === "stale" ? <span className="oh-semantic-anchor" data-tone="stale">证据已失效</span> : null}
                 <span className="oh-semantic-message">{finding.message}</span>
               </div>
               <blockquote className="oh-semantic-evidence">{finding.evidence}</blockquote>
@@ -143,7 +145,7 @@ export function SemanticReviewView({
                 {onReveal === undefined ? null : <button
                   type="button"
                   className="oh-diag-action"
-                  onClick={() => { onReveal(record.target, finding.line, 1); }}
+                  onClick={() => { onReveal(finding.anchorPath ?? record.target, finding.line, 1); }}
                 >定位第 {String(finding.line)} 行</button>}
                 {finding.status === "dismissed"
                   ? <button type="button" className="oh-diag-action" disabled={busy} onClick={() => { onRestore(record, finding.fingerprint); }}>恢复</button>

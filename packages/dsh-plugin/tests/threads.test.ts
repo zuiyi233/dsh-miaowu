@@ -109,3 +109,21 @@ describe("thread ledger", () => {
     await expect(closeThread(realm, { id, confirm: false })).rejects.toThrow(/confirm/u);
   });
 });
+
+describe("thread evidence anchors", () => {
+  it("relocates after edits and marks vanished quotes stale", async () => {
+    const { realm, store } = setup(SEED);
+    await submitThreads(realm, [{
+      title: "钥匙的来历",
+      type: "info",
+      evidence: [{ path: TARGET, quote: "钥匙的来历，你迟早要知道" }]
+    }], "长夜行");
+    store.set(`C:/book/${TARGET}`, `新增开头\n${CHAPTER}`);
+    let listed = await listThreads(realm, { status: "open" });
+    const thread = listed.items.find((item) => item.source === "model")!;
+    expect(thread.evidence[0]).toMatchObject({ line: 6, status: "moved" });
+    store.set(`C:/book/${TARGET}`, "第1章 雨夜\n\n这一段完全换掉了。");
+    listed = await listThreads(realm, { status: "open" });
+    expect(listed.items.find((item) => item.source === "model")!.evidence[0]).toMatchObject({ status: "stale" });
+  });
+});

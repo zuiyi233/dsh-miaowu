@@ -24,6 +24,10 @@ const MAX_VERIFIED_KEPT = 50;
 
 const STATUSES = new Set<string>(SEMANTIC_REVIEW_STATUSES);
 
+function compact(value: string): string {
+  return value.replace(/\s+/gu, "");
+}
+
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -76,7 +80,10 @@ export function normalizeSemanticFinding(raw: unknown, fallbackAt: string): Sema
     lastSeenAt: optionalString(record.lastSeenAt) ?? fallbackAt,
     occurrences: positiveInt(record.occurrences, 1),
     candidateId: optionalString(record.candidateId),
-    resolvedAt: optionalString(record.resolvedAt)
+    resolvedAt: optionalString(record.resolvedAt),
+    anchorHash: optionalString(record.anchorHash),
+    anchorPath: optionalString(record.anchorPath),
+    anchorStatus: record.anchorStatus === "moved" || record.anchorStatus === "stale" ? record.anchorStatus : record.anchorStatus === "current" ? "current" : undefined
   };
 }
 
@@ -120,14 +127,20 @@ export function mergeSemanticFindings(
   now: string
 ): SemanticReviewFinding[] {
   const previousByFingerprint = new Map((previous?.findings ?? []).map((finding) => [finding.fingerprint, finding]));
-  const seen = new Set<string>();
+  const matched = new Set<string>();
   const merged: SemanticReviewFinding[] = [];
   for (const finding of accepted) {
-    seen.add(finding.fingerprint);
-    const before = previousByFingerprint.get(finding.fingerprint);
+    const before = previousByFingerprint.get(finding.fingerprint)
+      ?? (previous?.findings ?? []).find((item) =>
+        !matched.has(item.fingerprint)
+        && item.category.trim() === finding.category.trim()
+        && compact(item.evidence) === compact(finding.evidence)
+      );
+    if (before !== undefined) matched.add(before.fingerprint);
     if (before === undefined) {
       merged.push({
         ...finding,
+        fingerprint: finding.fingerprint,
         dismissed: false,
         status: "open",
         firstSeenAt: now,
@@ -147,6 +160,7 @@ export function mergeSemanticFindings(
           : "open";
     merged.push({
       ...finding,
+      fingerprint: finding.fingerprint,
       dismissed: status === "dismissed",
       status,
       firstSeenAt: before.firstSeenAt,
@@ -157,7 +171,7 @@ export function mergeSemanticFindings(
     });
   }
   for (const before of previous?.findings ?? []) {
-    if (seen.has(before.fingerprint)) continue;
+    if (matched.has(before.fingerprint)) continue;
     if (before.status === "dismissed" || before.status === "verified") {
       merged.push(before);
       continue;
@@ -219,6 +233,29 @@ export async function markSemanticFindingStaged(
     if (finding.fingerprint !== input.fingerprint) return finding;
     changed = true;
     return { ...finding, candidateId: input.candidateId };
+  });
+  if (!changed) return false;
+  await saveSemanticRecord(realm, { ...record, findings });
+  return true;
+}
+
+/** 候选被拒绝/搁置时清掉 finding 上的 candidateId，避免面板一直显示“已登记”。 */
+export async function clearSemanticFindingCandidate(
+  realm: WorkspaceRealm,
+  candidate: { readonly kind: string; readonly target?: string | undefined; readonly payload: Record<string, unknown> }
+): Promise<boolean> {
+  if (candidate.kind !== "semantic-fix") return false;
+  const kind = candidate.payload.kind;
+  const target = asString(candidate.payload.target) === "" ? asString(candidate.target) : asString(candidate.payload.target);
+  const fingerprint = asString(candidate.payload.findingFingerprint);
+  if (!isKind(kind) || target === "" || fingerprint === "") return false;
+  const record = await loadSemanticRecord(realm, kind, target);
+  if (record === null) return false;
+  let changed = false;
+  const findings = record.findings.map((finding) => {
+    if (finding.fingerprint !== fingerprint || finding.candidateId === undefined) return finding;
+    changed = true;
+    return { ...finding, candidateId: undefined };
   });
   if (!changed) return false;
   await saveSemanticRecord(realm, { ...record, findings });
