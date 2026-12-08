@@ -86,3 +86,36 @@
   margin: 4px 0;
   opacity: 0.85;
 }
+
+.oh-semantic-status {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-semantic-finding[data-status="regressed"] .oh-semantic-status {
+  border-color: #d44;
+  color: #d44;
+}
+
+.oh-semantic-finding[data-status="fixed"] .oh-semantic-status {
+  border-color: #d90;
+  color: #d90;
+}
+
+.oh-semantic-finding[data-status="verified"] .oh-semantic-status {
+  border-color: #2a8;
+  color: #2a8;
+}
+
+.oh-semantic-occurrences {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.oh-diag-action[data-active="true"] {
+  font-weight: 600;
+  outline: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  outline-offset: 1px;
+}

@@ -9,6 +9,16 @@ import { checkConsistency } from "./consistency.js";
 import { pendingForeshadowItems } from "./auto-review.js";
 import { refreshChapterPipeline } from "./chapter-pipeline.js";
 import { stageCandidateRecord } from "./tasks.js";
+import {
+  loadSemanticRecord,
+  markSemanticFindingStaged,
+  mergeSemanticFindings,
+  normalizeSemanticRecord,
+  saveSemanticRecord,
+  semanticReviewPath,
+  SEMANTIC_REVIEW_DIR,
+  type AcceptedSemanticFinding
+} from "./semantic-finding-ledger.js";
 import type { WorkspaceRealm } from "../workspace-route.js";
 import {
   SEMANTIC_REVIEW_KINDS,
@@ -21,7 +31,6 @@ import {
   type SemanticReviewRecord
 } from "./semantic-review-contract.js";
 
-export const SEMANTIC_REVIEW_DIR = ".oh-story/semantic-review";
 const MAX_TARGET_BYTES = 512 * 1024;
 const MAX_TARGET_CHARS = 120_000;
 const MAX_MESSAGE = 500;
@@ -104,12 +113,6 @@ async function readText(realm: WorkspaceRealm, path: string): Promise<string | n
   }
 }
 
-async function writeText(realm: WorkspaceRealm, path: string, content: string): Promise<void> {
-  const target = await realm.fs.resolve(path, { cwd: realm.cwd });
-  if (!realm.fs.contains(realm.root, target)) throw new Error(`${path} 不在工作区内`);
-  await realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
-}
-
 async function listNames(realm: WorkspaceRealm, path: string): Promise<string[]> {
   try {
     const target = await realm.fs.resolve(path, { cwd: realm.cwd });
@@ -138,10 +141,6 @@ function lineOf(text: string, evidence: string): number {
 
 function fingerprintOf(kind: SemanticReviewKind, target: string, finding: SemanticFindingInput): string {
   return createHash("sha256").update(`${kind}\n${target}\n${finding.level}\n${finding.category}\n${finding.message}\n${finding.evidence}`).digest("hex").slice(0, 12);
-}
-
-function recordPath(kind: SemanticReviewKind, target: string): string {
-  return `${SEMANTIC_REVIEW_DIR}/${kind}/${target.replace(/\.md$/u, "")}.json`;
 }
 
 function renderPrepared(prepared: SemanticReviewPrepared): string {
@@ -211,7 +210,7 @@ export async function submitSemanticReview(
   if (inputs.length > MAX_FINDINGS) throw new Error(`一次最多提交 ${MAX_FINDINGS} 条 findings`);
   const text = await readText(realm, target);
   if (text === null) throw new Error(`读不到目标文件：${target}`);
-  const accepted: SemanticReviewFinding[] = [];
+  const accepted: AcceptedSemanticFinding[] = [];
   const rejected: { message: string; reason: string }[] = [];
   const seen = new Set<string>();
   for (const input of inputs) {
@@ -261,27 +260,20 @@ export async function submitSemanticReview(
   if (accepted.length === 0) {
     throw new Error(`没有可接受的 findings：${rejected.map((item) => item.reason).join("；")}`);
   }
-  const path = recordPath(kind, target);
-  let previous: SemanticReviewRecord | null = null;
-  const raw = await readText(realm, path);
-  if (raw !== null) {
-    try {
-      previous = JSON.parse(raw) as SemanticReviewRecord;
-    } catch {
-      previous = null;
-    }
-  }
+  const path = semanticReviewPath(kind, target);
+  const now = new Date().toISOString();
+  const previous = await loadSemanticRecord(realm, kind, target);
+  const merged = mergeSemanticFindings(previous, accepted, now);
   const record: SemanticReviewRecord = {
     schemaVersion: SEMANTIC_REVIEW_SCHEMA_VERSION,
     kind,
     target,
-    submittedAt: new Date().toISOString(),
-    findings: accepted
+    submittedAt: now,
+    findings: merged
   };
-  void previous;
-  await writeText(realm, path, `${JSON.stringify(record, null, 2)}\n`);
+  await saveSemanticRecord(realm, record);
   if (kind === "consistency") await refreshChapterPipeline(realm, target);
-  return { accepted, rejected, path };
+  return { accepted: merged.slice(0, accepted.length), rejected, path };
 }
 
 export async function dismissSemanticFinding(
@@ -292,19 +284,40 @@ export async function dismissSemanticFinding(
   const kind = assertKind(input.kind);
   const target = sanitizeTarget(asString(input.target));
   const fingerprint = asString(input.fingerprint);
-  const path = recordPath(kind, target);
-  const raw = await readText(realm, path);
-  if (raw === null) throw new Error(`没有审阅记录：${path}`);
-  const record = JSON.parse(raw) as SemanticReviewRecord;
+  const path = semanticReviewPath(kind, target);
+  const record = await loadSemanticRecord(realm, kind, target);
+  if (record === null) throw new Error(`没有审阅记录：${path}`);
   let found = false;
   const findings = record.findings.map((finding) => {
     if (finding.fingerprint !== fingerprint) return finding;
     found = true;
-    return { ...finding, dismissed: true };
+    return { ...finding, dismissed: true, status: "dismissed" as const };
   });
   if (!found) throw new Error(`记录里没有 fingerprint=${fingerprint}`);
-  await writeText(realm, path, `${JSON.stringify({ ...record, findings }, null, 2)}\n`);
+  await saveSemanticRecord(realm, { ...record, findings });
   return { dismissed: true, path };
+}
+
+export async function restoreSemanticFinding(
+  realm: WorkspaceRealm,
+  input: { readonly kind: unknown; readonly target: unknown; readonly fingerprint: unknown; readonly confirm: unknown }
+): Promise<{ readonly restored: boolean; readonly path: string }> {
+  if (input.confirm !== true) throw new Error("恢复审阅项需要 confirm: true");
+  const kind = assertKind(input.kind);
+  const target = sanitizeTarget(asString(input.target));
+  const fingerprint = asString(input.fingerprint);
+  const path = semanticReviewPath(kind, target);
+  const record = await loadSemanticRecord(realm, kind, target);
+  if (record === null) throw new Error(`没有审阅记录：${path}`);
+  let found = false;
+  const findings = record.findings.map((finding) => {
+    if (finding.fingerprint !== fingerprint) return finding;
+    found = true;
+    return { ...finding, dismissed: false, status: "open" as const, resolvedAt: undefined };
+  });
+  if (!found) throw new Error(`记录里没有 fingerprint=${fingerprint}`);
+  await saveSemanticRecord(realm, { ...record, findings });
+  return { restored: true, path };
 }
 
 async function walkJson(realm: WorkspaceRealm, directory: string, depth: number): Promise<string[]> {
@@ -327,7 +340,8 @@ export async function listSemanticReviews(realm: WorkspaceRealm, kindInput?: unk
       const raw = await readText(realm, path);
       if (raw === null) continue;
       try {
-        records.push(JSON.parse(raw) as SemanticReviewRecord);
+        const record = normalizeSemanticRecord(JSON.parse(raw));
+        if (record !== null) records.push(record);
       } catch {
         // 坏记录跳过，面板不应因单条损坏整体失败。
       }
@@ -346,12 +360,12 @@ export async function stageSemanticFindingTask(
   const kind = assertKind(input.kind);
   const target = sanitizeTarget(asString(input.target));
   const fingerprint = asString(input.fingerprint);
-  const raw = await readText(realm, recordPath(kind, target));
-  if (raw === null) throw new Error(`没有审阅记录：${recordPath(kind, target)}`);
-  const record = JSON.parse(raw) as SemanticReviewRecord;
+  const path = semanticReviewPath(kind, target);
+  const record = await loadSemanticRecord(realm, kind, target);
+  if (record === null) throw new Error(`没有审阅记录：${path}`);
   const finding = record.findings.find((item) => item.fingerprint === fingerprint);
   if (finding === undefined) throw new Error(`记录里没有 fingerprint=${fingerprint}`);
-  if (finding.dismissed) throw new Error("这条 finding 已被忽略，先恢复再登记");
+  if (finding.dismissed || finding.status === "dismissed") throw new Error("这条 finding 已被忽略，先恢复再登记");
   const content = asString(input.content);
   if (content !== "" && content.trim() === "") throw new Error("content 不能只有空白");
   const payload: Record<string, unknown> = {
@@ -370,5 +384,6 @@ export async function stageSemanticFindingTask(
     payload,
     runId: undefined
   });
+  await markSemanticFindingStaged(realm, { kind, target, fingerprint, candidateId: candidate.id });
   return { candidateId: candidate.id, title: candidate.title, target, hasContent: content !== "" };
 }

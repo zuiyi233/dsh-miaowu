@@ -4,9 +4,11 @@ import {
   dismissSemanticFinding,
   listSemanticReviews,
   prepareSemanticReview,
+  restoreSemanticFinding,
   stageSemanticFindingTask,
   submitSemanticReview
 } from "../src/services/semantic-review.js";
+import { markSemanticFindingApplied } from "../src/services/semantic-finding-ledger.js";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 
 const CHAPTER = "第1章 雨夜\n\n林远把铜钥匙按在桌上。\n\n“钥匙的来历，你迟早要知道。”老人说完就咳嗽起来。";
@@ -142,5 +144,106 @@ describe("semantic review to task", () => {
     await expect(stageSemanticFindingTask(realm, {
       kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: false
     })).rejects.toThrow(/confirm/u);
+  });
+});
+
+
+describe("semantic finding lifecycle", () => {
+  const A = { level: "P1" as const, category: "人物位置", message: "老人位置矛盾", evidence: "老人说完就咳嗽起来" };
+  const B = { level: "P2" as const, category: "时间线", message: "夜雨与次日衔接不清", evidence: "林远把铜钥匙按在桌上" };
+  const target = "长夜行/正文/第1章 雨夜.md";
+
+  async function load(realm: WorkspaceRealm): Promise<Record<string, unknown>> {
+    const listed = await listSemanticReviews(realm, "consistency");
+    return listed.records[0] as unknown as Record<string, unknown>;
+  }
+
+  it("merges by fingerprint and keeps first-seen/occurrence counts", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    await submitSemanticReview(realm, "consistency", target, [A]);
+    const second = await submitSemanticReview(realm, "consistency", target, [A, B]);
+    expect(second.accepted[0]).toMatchObject({ status: "open", occurrences: 2, firstSeenAt: expect.any(String) });
+    const record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    expect(record.schemaVersion).toBe(2);
+    expect(record.findings).toHaveLength(2);
+    const a = record.findings.find((item: { message: string }) => item.message === A.message);
+    const b = record.findings.find((item: { message: string }) => item.message === B.message);
+    expect(a.occurrences).toBe(2);
+    expect(b.occurrences).toBe(1);
+  });
+
+  it("preserves dismissal across resubmission", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    const first = await submitSemanticReview(realm, "consistency", target, [A]);
+    await dismissSemanticFinding(realm, { kind: "consistency", target, fingerprint: first.accepted[0]!.fingerprint, confirm: true });
+    const second = await submitSemanticReview(realm, "consistency", target, [A]);
+    expect(second.accepted[0]).toMatchObject({ status: "dismissed", dismissed: true });
+    const record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    expect(record.findings[0].dismissed).toBe(true);
+  });
+
+  it("moves open -> fixed -> verified and back to regressed", async () => {
+    const { realm, store } = setup({ [`C:/book/${target}`]: CHAPTER });
+    await submitSemanticReview(realm, "consistency", target, [A]);
+    await submitSemanticReview(realm, "consistency", target, [B]);
+    let record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    expect(record.findings.find((item: { message: string }) => item.message === A.message)).toMatchObject({ status: "fixed" });
+    await submitSemanticReview(realm, "consistency", target, [B]);
+    record = JSON.parse(store.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    expect(record.findings.find((item: { message: string }) => item.message === A.message)).toMatchObject({ status: "verified" });
+    const regressed = await submitSemanticReview(realm, "consistency", target, [A]);
+    expect(regressed.accepted[0]).toMatchObject({ status: "regressed" });
+  });
+
+  it("restores a dismissed finding", async () => {
+    const { realm } = setup({ [`C:/book/${target}`]: CHAPTER });
+    const first = await submitSemanticReview(realm, "consistency", target, [A]);
+    const fingerprint = first.accepted[0]!.fingerprint;
+    await dismissSemanticFinding(realm, { kind: "consistency", target, fingerprint, confirm: true });
+    const restored = await restoreSemanticFinding(realm, { kind: "consistency", target, fingerprint, confirm: true });
+    expect(restored.restored).toBe(true);
+    const record = await load(realm);
+    expect((record.findings as { status: string }[])[0]!.status).toBe("open");
+  });
+
+  it("marks a finding fixed after its candidate is applied", async () => {
+    const { realm } = setup({ [`C:/book/长夜行/大纲/蓝图.md`]: BLUEPRINT });
+    const submitted = await submitSemanticReview(realm, "blueprint", "长夜行/大纲/蓝图.md", [
+      { level: "P2", category: "动机", message: "拿钥匙缺少理由", evidence: "核心事件：林远拿到铜钥匙" }
+    ]);
+    const staged = await stageSemanticFindingTask(realm, {
+      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: true
+    });
+    const applied = await markSemanticFindingApplied(realm, {
+      kind: "semantic-fix",
+      id: staged.candidateId,
+      target: "长夜行/大纲/蓝图.md",
+      payload: { kind: "blueprint", target: "长夜行/大纲/蓝图.md", findingFingerprint: submitted.accepted[0]!.fingerprint }
+    });
+    expect(applied).toBe(true);
+    const listed = await listSemanticReviews(realm, "blueprint");
+    expect(listed.records[0]!.findings[0]).toMatchObject({ status: "fixed", candidateId: staged.candidateId });
+  });
+
+  it("normalizes legacy records without lifecycle fields", async () => {
+    const legacy = {
+      schemaVersion: 1,
+      kind: "consistency",
+      target,
+      submittedAt: "2026-12-01T00:00:00.000Z",
+      findings: [{ fingerprint: "old1", level: "P2", category: "时间线", message: "旧记录", evidence: "林远把铜钥匙按在桌上", line: 3, dismissed: false }]
+    };
+    const { realm } = setup({
+      [`C:/book/${target}`]: CHAPTER,
+      "C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json": JSON.stringify(legacy)
+    });
+    const listed = await listSemanticReviews(realm, "consistency");
+    expect(listed.records[0]!.schemaVersion).toBe(2);
+    expect(listed.records[0]!.findings[0]).toMatchObject({
+      status: "open",
+      firstSeenAt: "2026-12-01T00:00:00.000Z",
+      lastSeenAt: "2026-12-01T00:00:00.000Z",
+      occurrences: 1
+    });
   });
 });

@@ -5,6 +5,21 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第七批：关联功能下半场（问题档案 + 本章关联，1–2/3）
+
+- **finding 生命周期**：`SemanticReviewFinding` 增加 `status/firstSeenAt/lastSeenAt/occurrences/candidateId/resolvedAt`，schema 升 2；旧记录读取时归一化为 open，不迁移文件。
+- **按指纹合并**：提交不再整表覆盖。再次出现保持 open/regressed、累加次数；本次缺席的 open/regressed 升 fixed（待验证），fixed 再缺席升 verified；fixed/verified 重新出现降 regressed；dismissed 跨提交保留。
+- **候选回写**：`stage_fix` 登记后把 candidateId 写回 finding；候选应用成功后 `markSemanticFindingApplied` 把 finding 置 fixed，下一次审阅缺席才升 verified。
+- **面板**：语义审阅增加「待处理 / 待验证 / 已修复 / 已忽略 / 全部」筛选、状态徽标、复发次数、已登记标记；已忽略项可恢复（新增 `/oh-story/semantic-review/restore`）。
+- **计数口径**：创作索引与写作上下文只统计 open/regressed，不再把已修复/已验证算成待办。
+
+- **本章关联面（2/3）**：`buildChapterContext` 在原文之外返回结构化 `items`（kind/title/detail/path/line/fingerprint/status/due）；新增只读路由 `GET /oh-story/chapter-relations?book=&chapter=`；工作台「本章关联」面板按蓝图/上一章/伏笔/审阅/基准/设定分组，每条可跳证据行。工具 `oh_story_chapter_context` 的输出保持不变。
+
+### 真机验证（2026-12-08）
+
+- 单测覆盖：生命周期（重复提交累加、忽略跨提交保留、open→fixed→verified→regressed、恢复、候选应用回写、旧 schema 归一化）与本章关联（条目分组、蓝图行号、到期伏笔、已修复 finding 不进列表、面板跳转）。
+- 全量 `pnpm verify` 结果见提交记录。
+
 ## 2026-12-08 第六批：关联功能收尾（过期标记、选题接入、补丁候选、真实面板冒烟）
 
 - **对标卡过期**：创作索引按与 `benchmark_recommend` 同口径的 `semanticBasis`（六个拆文产物 + 索引章数）比对 `推荐.json` 记录的 basis；不一致时该本对标标 `stale`，总览显示「主对标（过期）」。

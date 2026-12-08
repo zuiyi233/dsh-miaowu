@@ -62,10 +62,12 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 - `op: "submit"`：planted/echoed 必须附本章原文的**逐字引用**作为 `evidence`；插件会校验引用确实在正文里，并写 `.oh-story/auto-review/{书}/{章}.json`。脚本不判断语义，只校验证据与落盘。
 - 提交只形成候选，`foreshadows.json` 不动；作者确认（`POST /oh-story/auto-review/confirm`）后才把条目置 `planted`。
 - 语义审阅的 finding 可用 `oh_story_semantic_review` 的 `op:"stage_fix"` 登记待改候选：除 `fingerprint` 外必须带 `content`（修复后的目标文件完整正文），这样作者才能在任务面板一键应用；不带 content 只能当问题记录。
+- 审阅按 fingerprint 累积成档案：同一问题再次提交会累加次数；本次没有出现但之前是待处理的条目标「待验证」，连续两次缺席才升「已修复」，修好后再次出现标「复发」。已忽略项跨提交保留，不会被重新唤醒。候选应用成功后对应 finding 自动转为待验证。
 
 ## 2.3 写前上下文包
 
 写某一章前调用 `oh_story_chapter_context`（`book` 书目录、`chapter` 章号）：它只读地组装本章蓝图段落、上一章结尾、到期伏笔、基准参数、未关闭语义 findings 与 `设定/` 文件清单。先用它把上下文备齐再动笔，不要靠模型自己翻目录；写完由章节收尾链核对实际字数与待办。
+- 工作台的「本章关联」面板与它同源，按同一份上下文包列出可点击条目（蓝图 / 上一章 / 伏笔 / 未关闭审阅 / 基准 / 设定），每条能跳到证据行；作者写稿时看面板，模型动笔前用工具。
 
 ## 3. 接缝
 

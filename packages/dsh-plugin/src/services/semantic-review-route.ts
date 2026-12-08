@@ -2,7 +2,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { jsonBody, send, workspaceRealm, WorkspaceHttpError } from "../workspace-route.js";
 import { registerWorkspaceExtension } from "./registry.js";
-import { dismissSemanticFinding, listSemanticReviews, stageSemanticFindingTask } from "./semantic-review.js";
+import { dismissSemanticFinding, listSemanticReviews, restoreSemanticFinding, stageSemanticFindingTask } from "./semantic-review.js";
 import { SEMANTIC_REVIEW_ROUTES } from "./semantic-review-contract.js";
 
 const BODY_LIMIT = 64 * 1024;
@@ -24,6 +24,18 @@ export async function handleSemanticReviewRequest(
       if (body.confirm !== true) throw new WorkspaceHttpError(400, "忽略审阅项需要显式确认（confirm: true）。");
       const realm = await workspaceRealm(context, url);
       send(response, 200, await dismissSemanticFinding(realm, {
+        kind: body.kind,
+        target: body.target,
+        fingerprint: body.fingerprint,
+        confirm: true
+      }));
+      return true;
+    }
+    if (url.pathname === SEMANTIC_REVIEW_ROUTES.restore && request.method === "POST") {
+      const body = await jsonBody(request, BODY_LIMIT);
+      if (body.confirm !== true) throw new WorkspaceHttpError(400, "恢复审阅项需要显式确认（confirm: true）。");
+      const realm = await workspaceRealm(context, url);
+      send(response, 200, await restoreSemanticFinding(realm, {
         kind: body.kind,
         target: body.target,
         fingerprint: body.fingerprint,

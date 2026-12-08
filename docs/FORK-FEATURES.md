@@ -35,7 +35,8 @@
 | 创作总览 / 章节收尾链 | 服务 `creative-index` + `chapter-pipeline` + 工作台「创作总览」 | 随插件可用 | 汇总每本书的阶段/质量/对标/追踪/待审，并按 basis 标出过期的对标卡；正文保存后生成五步收尾链，工具提交与追踪写入推进状态 |
 | 写作上下文包 | 工具 `oh_story_chapter_context` | 随插件可用 | 按书 + 章号组装蓝图段落、上一章结尾、到期伏笔、基准参数与未关闭语义 findings；只读 |
 | 写后自动记录 + 伏笔语义核对 | 插件服务 `auto-review` + 工具 `oh_story_foreshadow_review` | 随插件可用 | 保存后记录字数/段长/对话比与一致性摘要；伏笔候选由模型语义判断提交（逐字证据校验），写 `.oh-story/auto-review/`；不改 `foreshadows.json`、不回滚正文 |
-| 语义审阅（一致性/蓝图） | 工具 `oh_story_semantic_review` + 工作台「语义审阅」面板 | 随插件可用 | 模型按语义提交带逐字证据的 findings；规则结果并列展示；面板可定位证据行、逐条忽略或登记待改（`stage_fix` 带补丁正文时可直接应用）；写 `.oh-story/semantic-review/`，不改目标文件 |
+| 本章关联 | 工作台「本章关联」面板 + `/oh-story/chapter-relations` + 工具 `oh_story_chapter_context` | 随插件可用 | 同一份只读上下文包：本章蓝图、上一章结尾、到期/未回收伏笔、未关闭审阅、基准参数与 `设定/` 文件；面板按组展示并跳到证据行，工具把同一内容喂给模型 |
+| 语义审阅（一致性/蓝图） | 工具 `oh_story_semantic_review` + 工作台「语义审阅」面板 | 随插件可用 | 模型按语义提交带逐字证据的 findings；规则结果并列展示；finding 按 fingerprint 形成生命周期档案（待处理/待验证/已修复/复发/已忽略，跨次提交合并、候选应用回写），面板可定位证据行、忽略/恢复或登记待改（`stage_fix` 带补丁正文时可直接应用）；写 `.oh-story/semantic-review/`，不改目标文件 |
 | 融合前置（`fusion`） | 自有 Skill + 确定性对照脚本 | 随插件可用 | 只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写 `融合/{slug}/`：冲突清单、人物/设定/剧情三张对照表、决策记录、`_progress.md`；脚本 `fusion_compare.mjs` 零模型调用、`pnpm test:fusion` 覆盖 |
 | ComfyUI 本地接入 | 短剧生产适配器 + `oh_story_comfyui` 工具 | 需外部配置 | 本机或局域网 ComfyUI 服务 + API-format 工作流；有声剧的外部素材生成复用同一工具（`ComfyUiMusicProvider`），未配置时素材生成路由返回 503 |
 | 喵呜小说工坊 | DSH Agent 预设 | 需手动安装 | 源码 checkout 运行 `pnpm --filter @dsh-miaowu/dsh preset:install` |

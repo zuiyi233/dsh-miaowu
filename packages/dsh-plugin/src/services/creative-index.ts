@@ -166,7 +166,9 @@ async function loadSemanticOpen(realm: WorkspaceRealm, warnings: string[]): Prom
       if (typeof payload.target !== "string" || !Array.isArray(payload.findings)) continue;
       const open = payload.findings.filter((finding) => {
         if (typeof finding !== "object" || finding === null) return false;
-        return (finding as { dismissed?: unknown }).dismissed !== true;
+        const record = finding as { dismissed?: unknown; status?: unknown };
+        if (record.dismissed === true) return false;
+        return record.status === undefined || record.status === "open" || record.status === "regressed";
       }).length;
       const parts = payload.target.split("/");
       const marker = parts.indexOf("正文") >= 0 ? parts.indexOf("正文") : parts.indexOf("大纲");

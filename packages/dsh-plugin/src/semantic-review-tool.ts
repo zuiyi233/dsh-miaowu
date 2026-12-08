@@ -102,9 +102,9 @@ export function createOhStorySemanticReviewTool(): ToolDefinition {
         message: [
           `<oh-story-semantic-review-result kind="${args.kind}" target="${args.target}">`,
           `已记录 ${result.accepted.length} 条语义 finding，写入 ${result.path}。`,
-          ...result.accepted.map((finding) => `- ${finding.level} ${finding.category}：${finding.message}（第 ${finding.line} 行）`),
+          ...result.accepted.map((finding) => `- ${finding.level} ${finding.category}：${finding.message}（第 ${finding.line} 行${finding.status === "regressed" ? "，复发" : ""}）`),
           ...(result.rejected.length > 0 ? ["", "未接受：", ...result.rejected.map((item) => `- ${item.reason}`)] : []),
-          "目标文件未改动；作者在「语义审阅」面板查看/忽略。",
+          "目标文件未改动；作者在「语义审阅」面板查看、忽略或登记待改。",
           "</oh-story-semantic-review-result>"
         ].join("\n")
       };
