@@ -56,6 +56,19 @@ describe("state ledger consistency rules", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("produces no P1 findings for a clean chapter", () => {
+    const result = runStateLedgerRules({
+      chapterPath: CHAPTER_PATH,
+      chapterText: TEXT,
+      ledger: ledger({
+        entities: [entity({ id: "char-linyuan", name: "林远" })],
+        relations: [],
+        events: [{ id: "evt-1", chapter: 5, participants: ["char-linyuan"], location: "书房", summary: "林远推门", evidence: [], source: "model", updatedAt: 1 }]
+      })
+    });
+    expect(result.findings.filter((finding) => finding.level === "P1")).toEqual([]);
+  });
+
   it("flags alias collisions and conflicting relation kinds", () => {
     const result = runStateLedgerRules({
       chapterPath: CHAPTER_PATH,
