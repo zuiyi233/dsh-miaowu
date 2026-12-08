@@ -4,6 +4,7 @@ import {
   dismissSemanticFinding,
   listSemanticReviews,
   prepareSemanticReview,
+  stageSemanticFindingTask,
   submitSemanticReview
 } from "../src/services/semantic-review.js";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
@@ -117,5 +118,26 @@ describe("semantic review service", () => {
       .rejects.toThrow(/blueprint 的 target/u);
     await expect(prepareSemanticReview(realm, "consistency", "长夜行/大纲/蓝图.md"))
       .rejects.toThrow(/consistency 的 target/u);
+  });
+});
+
+describe("semantic review to task", () => {
+  it("stages a finding as a candidate without touching the target", async () => {
+    const { realm, store } = setup({ "C:/book/长夜行/大纲/蓝图.md": BLUEPRINT });
+    const submitted = await submitSemanticReview(realm, "blueprint", "长夜行/大纲/蓝图.md", [
+      { level: "P2", category: "动机", message: "拿钥匙缺少理由", evidence: "核心事件：林远拿到铜钥匙" }
+    ]);
+    const before = store.get("C:/book/长夜行/大纲/蓝图.md");
+    const staged = await stageSemanticFindingTask(realm, {
+      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: true
+    });
+    expect(staged.title).toContain("拿钥匙缺少理由");
+    expect(store.get("C:/book/长夜行/大纲/蓝图.md")).toBe(before);
+    const candidates = JSON.parse(store.get("C:/book/.oh-story/tasks/candidates.json") ?? "null");
+    const list = Array.isArray(candidates) ? candidates : candidates?.items;
+    expect(JSON.stringify(list)).toContain("semantic-fix");
+    await expect(stageSemanticFindingTask(realm, {
+      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: false
+    })).rejects.toThrow(/confirm/u);
   });
 });

@@ -26,9 +26,14 @@
       "bytes": 8171
     },
     {
+      "path": "skills/analysis-ops/scripts/topic_opportunities.mjs",
+      "sha256": "32114f32e7b6240141b30aa68f77988472a3de2cce4bdb8a8785b6030e304c56",
+      "bytes": 9009
+    },
+    {
       "path": "skills/analysis-ops/SKILL.md",
-      "sha256": "c21527d27afbcf5812d8f77e648b69a27ed2378066769b8b45ac6dab9a9d01e5",
-      "bytes": 5029
+      "sha256": "ddc4e22e942cb9664d25861674f61528a1bb9c5df1a60683862e8aa5d20cd393",
+      "bytes": 5692
     },
     {
       "path": "skills/benchmark/references/权重与门槛.md",
@@ -42,13 +47,13 @@
     },
     {
       "path": "skills/benchmark/scripts/baseline_synthesis.mjs",
-      "sha256": "adbea4beeaf3a38bc03a07fae6c9966c239a4cee3896753667022f143b34f528",
-      "bytes": 8775
+      "sha256": "94c863abeceb4137e1f4e709db398f6ce31ca89465a654a5f72f6987e68e9817",
+      "bytes": 8988
     },
     {
       "path": "skills/benchmark/scripts/benchmark_brief.mjs",
-      "sha256": "9ec08d279d0c0c910cf49e6d27499ae44d6288d45196ed24ba12e90ce545555b",
-      "bytes": 7300
+      "sha256": "fd65d8c6dd51c75d5c3c3f62743ee9411b973be0359c14394b8482ef571f9a11",
+      "bytes": 7899
     },
     {
       "path": "skills/benchmark/scripts/benchmark_recommend.mjs",
@@ -147,11 +152,11 @@
     },
     {
       "path": "skills/writing-ops/SKILL.md",
-      "sha256": "c8943dcf626a4c0ba5ade72ca5beb58edc87d33307a8529a5da7be862195124e",
-      "bytes": 5580
+      "sha256": "884c8bf3ee1ffc7988e29b70d73590d66304d936213dee0c8f75cdd3f231b824",
+      "bytes": 5968
     }
   ],
-  "generatedAt": "2026-12-08T11:08:13.731Z",
+  "generatedAt": "2026-12-08T11:47:45.469Z",
   "package": "@dsh-miaowu/knowledge-dsh-miaowu",
   "schemaVersion": 1,
   "selfOwned": true,
@@ -164,5 +169,5 @@
     "worldbuilding",
     "writing-ops"
   ],
-  "version": "0.8.0"
+  "version": "0.9.0"
 }

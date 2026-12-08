@@ -11,6 +11,7 @@
  *   node baseline_synthesis.mjs --root <工作区> --book <新书目录> [--json]
  */
 
+import { createHash } from "node:crypto";
 import { mkdir, open, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -93,6 +94,7 @@ export async function synthesize(root, slug) {
   let payload;
   try { payload = JSON.parse(raw); } catch { throw new UsageError("推荐.json 不是合法 JSON"); }
   if (payload.schemaVersion !== SCHEMA_VERSION) throw new UsageError("推荐.json schemaVersion 不匹配");
+  const recommendHash = createHash("sha256").update(raw).digest("hex").slice(0, 16);
   const pick = payload.pick ?? {};
   const names = [pick.main, ...(pick.secondary ?? [])].filter((name) => typeof name === "string" && name !== "");
   if (names.length === 0) throw new UsageError("推荐.json 里没有主/副对标");
@@ -101,6 +103,7 @@ export async function synthesize(root, slug) {
   const main = books[0];
   const params = {
     schemaVersion: SCHEMA_VERSION,
+    source: { recommendPath: `${BENCHMARK_DIR}/${slug}/推荐.json`, recommendHash },
     tool: "baseline-synthesis",
     slug,
     main: main.name,

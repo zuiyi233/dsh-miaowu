@@ -56,6 +56,7 @@ describe("SemanticReviewView", () => {
       onRefresh={NOOP}
       onToggleDismissed={NOOP}
       onDismiss={NOOP}
+      onStageTask={NOOP}
       onReveal={NOOP}
     />);
     expect(html).toContain("一致性复核");
@@ -75,6 +76,7 @@ describe("SemanticReviewView", () => {
       onRefresh={NOOP}
       onToggleDismissed={NOOP}
       onDismiss={NOOP}
+      onStageTask={NOOP}
     />);
     expect(html).toContain("已忽略的旧项");
     expect(html).toContain("data-dismissed=\"true\"");
@@ -88,6 +90,7 @@ describe("SemanticReviewView", () => {
       onRefresh={NOOP}
       onToggleDismissed={NOOP}
       onDismiss={NOOP}
+      onStageTask={NOOP}
     />);
     expect(html).toContain("还没有语义审阅记录");
     expect(html).toContain("oh_story_semantic_review");

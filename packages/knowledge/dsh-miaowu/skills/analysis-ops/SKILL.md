@@ -81,3 +81,13 @@ node {skill根}/scripts/market_map.mjs --root "{工作区}" [--json] [--dry-run]
 | 只有 `chapter_index.csv` | 全 stage 缺失，排期里给最大估算 |
 | 质量分高但文风缺失 | 可当副对标，不可当主对标 |
 | 书很多 | 先看 `排期.md` 的建议顺序，按 token 从小到大补 |
+
+## 选题机会图谱
+
+```bash
+node {skill根}/scripts/topic_opportunities.mjs --root "{工作区}" [--json] [--dry-run]
+```
+
+- 先跑 `analysis_quality` 与 `market_map`，再让模型读样本的题材、质量分与对标语义评估，写 `.oh-story/market-map/机会评估.json`：`gaps`（缺位题材组合、为什么、依据书目、置信度）与 `saturation`（饱和题材）。
+- 脚本只校验/合并/渲染，产出 `机会图谱.json` + `机会图谱.md`；没有模型缺口文件时只汇总样本，不编造「市场缺什么」。
+- 缺口判断不是选书结论；要变成对标或开书动作，交给 `/benchmark` 与作者确认。

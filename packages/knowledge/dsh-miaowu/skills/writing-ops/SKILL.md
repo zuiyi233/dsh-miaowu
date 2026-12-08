@@ -62,6 +62,10 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 - `op: "submit"`：planted/echoed 必须附本章原文的**逐字引用**作为 `evidence`；插件会校验引用确实在正文里，并写 `.oh-story/auto-review/{书}/{章}.json`。脚本不判断语义，只校验证据与落盘。
 - 提交只形成候选，`foreshadows.json` 不动；作者确认（`POST /oh-story/auto-review/confirm`）后才把条目置 `planted`。
 
+## 2.3 写前上下文包
+
+写某一章前调用 `oh_story_chapter_context`（`book` 书目录、`chapter` 章号）：它只读地组装本章蓝图段落、上一章结尾、到期伏笔、基准参数、未关闭语义 findings 与 `设定/` 文件清单。先用它把上下文备齐再动笔，不要靠模型自己翻目录；写完由章节收尾链核对实际字数与待办。
+
 ## 3. 接缝
 
 - 蓝图草案交给 `story-long-write` 的细纲流程；写入前跑 `outline_view.js --check --strict`。

@@ -5,6 +5,25 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第五批：关联功能（索引、收尾链、写作上下文、失效、审阅转候选、选题机会）
+
+- **创作索引**：`GET /oh-story/index` 与工作台「创作总览」把每本书的拆文阶段、质量分、对标角色、正文/最新章节、追踪、伏笔、语义待审与最近收尾链压成一张只读表；每次请求重建，坏文件跳过。
+- **章节收尾链**：正文保存后写 `.oh-story/auto-review/{书}/{章}.pipeline.json`，五步（指标、规则一致性、语义复核、伏笔核对、追踪提交）；`oh_story_semantic_review`/`oh_story_foreshadow_review` 提交与追踪状态写入会推进对应步，总览显示「未收尾 X/Y」。
+- **写作上下文包**：`oh_story_chapter_context` 按书 + 章号组装本章蓝图段落、上一章结尾、到期伏笔、基准参数、未关闭语义 findings 与设定文件清单；只读，不写盘。
+- **审阅转候选**：`POST /oh-story/semantic-review/task` 把 finding 登记到任务与候选（`semantic-fix`），不直接改目标文件；面板加「登记待改」。
+- **失效传播**：`baseline_synthesis` 在 `基准参数.json` 记录 `source.recommendHash`；`benchmark_brief` 发现推荐已变会标 `stale`、stderr 警告并在任务包顶部提示重跑。
+- **选题机会图谱**：新增 `analysis-ops/scripts/topic_opportunities.mjs`，模型写 `.oh-story/market-map/机会评估.json`（缺位题材/理由/依据），脚本合并质量分与语义评分，产出 `机会图谱.json/.md`；缺模型文件只汇总、不编缺口。
+
+### 真机验证（2026-12-08，`~/.capy/work/benchmark-e2e`）
+
+- **索引/收尾**：真机索引返回 6 本书、24 章、2 条待审（4 本拆文 + `希灵帝国-补拆` + `新书样本`）；希灵第 2 章收尾链为 metrics/规则/语义/伏笔 done、tracking blocked（样本无追踪状态）。
+- **上下文包**：对 `希灵帝国` 第 3 章组装出 1581 字包：上一章结尾、3 条伏笔、基准参数（章长 3222）与 1 条未关闭语义 finding。
+- **审阅转候选**：把希灵第 2 章 P2 finding 登记为 `semantic-fix` 候选（id `40eded3b…`），目标文件未改。
+- **失效**：改动推荐后 `benchmark_brief` 返回 `stale=true` 并写警告头。
+- **选题机会**：四本书的质量/语义数据 + 模型缺口判断合并为 1 条缺口（都市异能 + 规则怪谈）与 1 条饱和度提示。
+- **测试**：索引 4、收尾链 3、上下文 2、语义（含转候选）6、选题 2、写作运营 8；全量 `pnpm verify` 见提交记录。
+- **限制**：收尾链状态由文件推导，模型不提交时永远 pending；创作总览只汇总，不提供跨书编辑；机会图谱不自动推荐书单。
+
 ## 2026-12-08 第四批：统一语义审阅、拆文模型质量分、补拆任务包与语义缓存
 
 - **统一语义审阅层**：新增 `services/semantic-review.ts`、工具 `oh_story_semantic_review`（`prepare`/`submit`、kind=`consistency|blueprint`）、`/oh-story/semantic-review/list|dismiss` 与工作台「语义审阅」面板。模型按语义提交 findings，每条必须带目标文件逐字证据；插件校验证据存在与行号，写 `.oh-story/semantic-review/{kind}/{书目录}/`，不改目标文件、不覆盖规则结果。面板可定位证据行、逐条忽略（`confirm: true`）。

@@ -61,6 +61,7 @@ test("baseline_synthesis writes 基准参数 from the real recommendation", asyn
   assert.equal(params.payoffEvery, 3);
   assert.deepEqual(params.payoffRange, [3, 6]);
   assert.equal(params.main, "主书");
+  assert.match(params.source.recommendHash, /^[0-9a-f]{16}$/u);
   assert.match(await readFile(path.join(root, ".oh-story", "benchmark", "新书", "结构基准.md"), "utf8"), /章长：约 3000/u);
 });
 
@@ -77,6 +78,16 @@ test("benchmark_brief emits stage-specific packages with constraints", async (t)
   assert.match(text, /正文阶段/u);
   assert.match(text, /章长：约 3000 字/u);
   assert.match(text, /禁用清单/u);
+  assert.equal(payload.stale, false);
+
+  await writeFile(path.join(root, ".oh-story", "benchmark", "新书", "推荐.json"), JSON.stringify({
+    schemaVersion: 1, books: [], pick: { main: "主书", secondary: [], warnings: ["改过"] }
+  }), "utf8");
+  const stale = run(BRIEF, ["--root", root, "--slug", "新书", "--stage", "draft", "--json"]);
+  assert.equal(stale.status, 0, stale.stderr);
+  assert.equal(JSON.parse(stale.stdout).stale, true);
+  assert.match(stale.stderr, /先重跑 baseline_synthesis/u);
+  assert.match(await readFile(path.join(root, ".oh-story", "benchmark", "新书", "任务包-draft.md"), "utf8"), /recommendHash 与当前推荐/u);
 });
 
 test("blueprint_batch writes seven-field drafts for the requested range", async (t) => {

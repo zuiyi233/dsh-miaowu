@@ -8,6 +8,7 @@
  */
 import type { WorkspaceRealm } from "../workspace-route.js";
 import { onWorkspaceWrite } from "./registry.js";
+import { refreshChapterPipeline } from "./chapter-pipeline.js";
 import { checkConsistency } from "./consistency.js";
 import type { ConsistencyReport } from "./consistency-contract.js";
 
@@ -198,6 +199,7 @@ export async function reviewChapter(
     foreshadowReview: { status: "pending", pendingItems: pending.length }
   });
   await writeAutoReviewRecord(realm, chapterPath, record);
+  await refreshChapterPipeline(realm, chapterPath);
   return record;
 }
 
@@ -386,6 +388,7 @@ export async function submitForeshadowJudgments(
     if (!realm.fs.contains(realm.root, target)) throw new Error(`${path} 不在工作区内`);
     await realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
   }
+  await refreshChapterPipeline(realm, chapterPath);
   return { accepted, rejected, reviewed: judgments.length - absent, absent, submittedPath: submissionPath };
 }
 

@@ -8,6 +8,7 @@
  * 用法：node benchmark_brief.mjs --root <工作区> --slug <slug> --stage world|volume|outline|draft [--json] [--dry-run]
  */
 
+import { createHash } from "node:crypto";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -52,7 +53,7 @@ async function readHead(file) {
   } catch { return null; } finally { await handle.close(); }
 }
 
-export function renderBrief({ slug, stage, payload, params }) {
+export function renderBrief({ slug, stage, payload, params, stale = false }) {
   const info = STAGE_TEXT[stage];
   const main = payload.pick?.main ?? "无";
   const secondary = payload.pick?.secondary ?? [];
@@ -65,6 +66,7 @@ export function renderBrief({ slug, stage, payload, params }) {
     `# 写作任务包：${info.title}`,
     "",
     `> 由 benchmark_brief.mjs 从 ${BENCHMARK_DIR}/${slug}/推荐.json 生成；只借结构，禁抄内容。`,
+    ...(stale ? ["> 注意：基准参数.json 的 source.recommendHash 与当前推荐.json 不一致，先重跑 baseline_synthesis 再按本包写作。"] : []),
     "",
     "## 对标清单",
     "",
@@ -131,9 +133,14 @@ export async function run(argv) {
   let payload;
   try { payload = JSON.parse(raw); } catch { throw new UsageError("推荐.json 不是合法 JSON"); }
   const paramsRaw = await readHead(path.join(dir, "基准参数.json"));
+  const recommendHash = createHash("sha256").update(raw).digest("hex").slice(0, 16);
   let params = null;
   if (paramsRaw) { try { params = JSON.parse(paramsRaw); } catch { params = null; } }
-  const markdown = renderBrief({ slug: args.slug, stage: args.stage, payload, params });
+  const stale = params !== null
+    && typeof params.source?.recommendHash === "string"
+    && params.source.recommendHash !== recommendHash;
+  if (stale) process.stderr.write("警告：基准参数.json 与当前推荐.json 不一致，先重跑 baseline_synthesis。\n");
+  const markdown = renderBrief({ slug: args.slug, stage: args.stage, payload, params, stale });
   const outPath = path.join(dir, `任务包-${args.stage}.md`);
   if (!args.dryRun) {
     await mkdir(dir, { recursive: true });
@@ -144,6 +151,7 @@ export async function run(argv) {
     tool: "benchmark-brief",
     slug: args.slug,
     stage: args.stage,
+    stale,
     main: payload.pick?.main ?? null,
     secondary: payload.pick?.secondary ?? [],
     output: path.relative(root, outPath).split(path.sep).join("/"),

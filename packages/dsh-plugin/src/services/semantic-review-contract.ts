@@ -38,7 +38,8 @@ export interface SemanticReviewDismissInput {
 
 export const SEMANTIC_REVIEW_ROUTES = {
   list: "/oh-story/semantic-review/list",
-  dismiss: "/oh-story/semantic-review/dismiss"
+  dismiss: "/oh-story/semantic-review/dismiss",
+  task: "/oh-story/semantic-review/task"
 } as const;
 
 export const SEMANTIC_REVIEW_LEVELS: readonly SemanticReviewLevel[] = ["P1", "P2", "P3"];

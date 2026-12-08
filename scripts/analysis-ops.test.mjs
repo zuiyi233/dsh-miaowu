@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 const PLAN = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_plan.mjs", import.meta.url));
 const QUALITY = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_quality.mjs", import.meta.url));
 const MAP = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/market_map.mjs", import.meta.url));
+const TOPIC = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/topic_opportunities.mjs", import.meta.url));
 
 function run(script, args) {
   return spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 120000 });
@@ -183,4 +184,48 @@ test("analysis_run execute calls the real runner contract", async (t) => {
   assert.equal(ledger.length, 1);
   assert.equal(ledger[0].name, "半成品");
   assert.equal(ledger[0].status, 0);
+});
+
+test("topic_opportunities merges model gap judgments with quality and semantic data", async (t) => {
+  const root = await workspace(t);
+  await book(root, "都市书", { genre: "都市异能" });
+  const marketDir = path.join(root, ".oh-story", "market-map");
+  await mkdir(marketDir, { recursive: true });
+  await writeFile(path.join(marketDir, "图谱.json"), JSON.stringify({
+    schemaVersion: 1,
+    books: [{ name: "都市书", genre: "都市异能", chapters: 12, payoffEvery: 3 }]
+  }), "utf8");
+  const qualityDir = path.join(root, ".oh-story", "analysis-quality");
+  await mkdir(qualityDir, { recursive: true });
+  await writeFile(path.join(qualityDir, "质量分.json"), JSON.stringify({
+    schemaVersion: 1, books: [{ name: "都市书", score: 92, scoreSource: "model" }]
+  }), "utf8");
+  const benchmarkDir = path.join(root, ".oh-story", "benchmark", "新书");
+  await mkdir(benchmarkDir, { recursive: true });
+  await writeFile(path.join(benchmarkDir, "语义评估.json"), JSON.stringify({
+    schemaVersion: 1, books: { "都市书": { genre: 88, rationale: "同题材" } }
+  }), "utf8");
+  await writeFile(path.join(marketDir, "机会评估.json"), JSON.stringify({
+    schemaVersion: 1,
+    gaps: [{ positioning: "都市异能 + 规则怪谈", why: "样本都偏系统流，缺规则谜题", evidence: ["都市书"], confidence: "high" }],
+    saturation: [{ genre: "都市异能", note: "样本同质" }]
+  }), "utf8");
+  const result = run(TOPIC, ["--root", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.books[0].qualityScore, 92);
+  assert.equal(payload.books[0].semanticGenre, 88);
+  assert.deepEqual(payload.gaps.map((gap) => gap.positioning), ["都市异能 + 规则怪谈"]);
+  assert.equal(payload.saturation[0].genre, "都市异能");
+  const markdown = await readFile(path.join(marketDir, "机会图谱.md"), "utf8");
+  assert.match(markdown, /都市异能 \+ 规则怪谈/u);
+});
+
+test("topic_opportunities warns when the model assessment is missing", async (t) => {
+  const root = await workspace(t);
+  const result = run(TOPIC, ["--root", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.deepEqual(payload.gaps, []);
+  assert.ok(payload.warnings.some((warning) => warning.includes("机会评估.json")));
 });

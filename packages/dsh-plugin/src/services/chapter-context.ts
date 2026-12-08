@@ -1,0 +1,198 @@
+/**
+ * 写作上下文包：把本章蓝图、上一章结尾、到期伏笔、基准参数与未关闭的语义审阅
+ * 组装成一段可直接喂给模型的文本。只读，不写任何文件。
+ */
+import type { WorkspaceRealm } from "../workspace-route.js";
+
+const MAX_TOTAL = 14_000;
+const PREVIOUS_TAIL = 1_200;
+const BLUEPRINT_SECTION = 1_800;
+const MAX_FINDINGS = 6;
+
+export interface ChapterContextPacket {
+  readonly book: string;
+  readonly chapter: number;
+  readonly text: string;
+  readonly sections: readonly string[];
+}
+
+async function readText(realm: WorkspaceRealm, path: string): Promise<string | null> {
+  try {
+    const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+    if (!realm.fs.contains(realm.root, target)) return null;
+    const info = await realm.fs.stat(target).catch(() => undefined);
+    if (info === undefined || info.type !== "file") return null;
+    const bytes = await realm.fs.readBytes(target, undefined, 512 * 1024);
+    return new TextDecoder("utf-8").decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+async function listNames(realm: WorkspaceRealm, path: string): Promise<string[]> {
+  try {
+    const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+    if (!realm.fs.contains(realm.root, target)) return [];
+    return (await realm.fs.listDir(target)).map((entry) => entry.name).sort();
+  } catch {
+    return [];
+  }
+}
+
+function ordinalOf(name: string): number | null {
+  const match = name.match(/第\s*(\d+)\s*章/u);
+  return match ? Number(match[1]) : null;
+}
+
+function text(value: unknown, fallback = ""): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  return fallback;
+}
+
+function clip(text: string, limit: number): string {
+  return text.length <= limit ? text : `${text.slice(0, limit)}\n…（已截断）`;
+}
+
+function blueprintSection(text: string, chapter: number): string | null {
+  const lines = text.split(/\r?\n/u);
+  const start = lines.findIndex((line) => new RegExp(`^#{2,3}\\s*第\\s*${String(chapter)}\\s*章`, "u").test(line));
+  if (start < 0) return null;
+  const out = [lines[start] ?? ""];
+  for (const line of lines.slice(start + 1)) {
+    if (/^#{2,3}\s*第\s*\d+\s*章/u.test(line)) break;
+    out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
+function foreshadowDue(record: Record<string, unknown>, chapter: number): boolean {
+  const planned = record.plannedPayoffChapter;
+  if (typeof planned !== "string") return false;
+  const digits = planned.match(/\d+/u)?.[0];
+  return digits !== undefined && Number(digits) === chapter;
+}
+
+async function loadForeshadows(realm: WorkspaceRealm, book: string, chapter: number): Promise<string[]> {
+  const raw = await readText(realm, ".oh-story/foreshadows.json");
+  if (raw === null) return [];
+  try {
+    const payload = JSON.parse(raw) as { items?: unknown };
+    if (!Array.isArray(payload.items)) return [];
+    const out: string[] = [];
+    for (const item of payload.items) {
+      if (typeof item !== "object" || item === null) continue;
+      const record = item as Record<string, unknown>;
+      const status = typeof record.status === "string" ? record.status : "planned";
+      if (status !== "planned" && status !== "planted") continue;
+      const owner = typeof record.book === "string" && record.book !== ""
+        ? record.book
+        : typeof record.chapter === "string" && record.chapter.includes("/")
+          ? record.chapter.split("/").slice(0, -2).join("/")
+          : "";
+      if (owner !== "" && owner !== book && !owner.endsWith(`/${book}`) && !book.endsWith(`/${owner}`)) continue;
+      const due = foreshadowDue(record, chapter) ? "【本章计划回收】" : "";
+      out.push(`${due}${text(record.id)} ${text(record.title)}（${status}）${typeof record.description === "string" ? `：${clip(record.description, 120)}` : ""}`);
+      if (out.length >= 12) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function loadFindings(realm: WorkspaceRealm, book: string): Promise<string[]> {
+  const out: string[] = [];
+  const root = ".oh-story/semantic-review/consistency";
+  const stack: { path: string; depth: number }[] = [{ path: root, depth: 6 }];
+  while (stack.length > 0 && out.length < MAX_FINDINGS) {
+    const current = stack.pop();
+    if (current === undefined || current.depth < 0) continue;
+    for (const name of await listNames(realm, current.path)) {
+      const path = `${current.path}/${name}`;
+      const info = await realm.fs.resolve(path, { cwd: realm.cwd }).then((target) => realm.fs.stat(target)).catch(() => undefined);
+      if (info?.type === "directory") {
+        stack.push({ path, depth: current.depth - 1 });
+        continue;
+      }
+      if (!name.endsWith(".json")) continue;
+      const raw = await readText(realm, path);
+      if (raw === null) continue;
+      try {
+        const record = JSON.parse(raw) as { target?: unknown; findings?: unknown };
+        if (typeof record.target !== "string" || !record.target.startsWith(`${book}/正文/`)) continue;
+        if (!Array.isArray(record.findings)) continue;
+        for (const finding of record.findings) {
+          if (typeof finding !== "object" || finding === null) continue;
+          const entry = finding as Record<string, unknown>;
+          if (entry.dismissed === true) continue;
+          out.push(`${text(entry.level, "P?")} ${text(entry.category)}：${text(entry.message)}（证据：${clip(text(entry.evidence), 80)}）`);
+          if (out.length >= MAX_FINDINGS) break;
+        }
+      } catch {
+        // 坏记录跳过。
+      }
+    }
+  }
+  return out;
+}
+
+async function loadBaseline(realm: WorkspaceRealm): Promise<string | null> {
+  const slugs = await listNames(realm, ".oh-story/benchmark");
+  for (const slug of slugs) {
+    const raw = await readText(realm, `.oh-story/benchmark/${slug}/基准参数.json`);
+    if (raw === null) continue;
+    try {
+      const payload = JSON.parse(raw) as Record<string, unknown>;
+      const numberText = (value: unknown): string => typeof value === "number" ? String(value) : "?";
+      const range = Array.isArray(payload.payoffRange) ? payload.payoffRange.join("–") : "?";
+      const main = typeof payload.main === "string" ? payload.main : "?";
+      return `章长约 ${numberText(payload.chapterChars)} 字；爽点每 ${numberText(payload.payoffEvery)} 章（区间 ${range}）；卷长约 ${numberText(payload.volumeChapters)} 章；主对标 ${main}`;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+export async function buildChapterContext(realm: WorkspaceRealm, book: string, chapter: number): Promise<ChapterContextPacket> {
+  if (book === "" || !Number.isFinite(chapter) || chapter < 1) throw new Error("book 与 chapter 都必须有效");
+  const chapters = (await listNames(realm, `${book}/正文`)).filter((name) => name.endsWith(".md"));
+  const previousName = chapters
+    .filter((name) => (ordinalOf(name) ?? 0) < chapter)
+    .sort((a, b) => (ordinalOf(b) ?? 0) - (ordinalOf(a) ?? 0))[0] ?? null;
+  const sections: string[] = [`# 第 ${String(chapter)} 章写作上下文：${book}`];
+
+  const blueprints = (await listNames(realm, `${book}/大纲`)).filter((name) => name.endsWith(".md"));
+  let blueprint: string | null = null;
+  for (const name of blueprints) {
+    const text = await readText(realm, `${book}/大纲/${name}`);
+    if (text === null) continue;
+    const section = blueprintSection(text, chapter);
+    if (section !== null) {
+      blueprint = `来源：${book}/大纲/${name}\n${clip(section, BLUEPRINT_SECTION)}`;
+      break;
+    }
+  }
+  sections.push("", "## 本章蓝图", blueprint ?? "（没有找到本章蓝图/细纲；先跑 /writing-ops 生成草案或让作者确认细纲）");
+
+  const previous = previousName === null ? null : await readText(realm, `${book}/正文/${previousName}`);
+  sections.push("", "## 上一章结尾", previous === null
+    ? "（这是第一章，没有上一章）"
+    : `来源：${book}/正文/${previousName}\n…${clip(previous.slice(-PREVIOUS_TAIL), PREVIOUS_TAIL)}`);
+
+  const foreshadows = await loadForeshadows(realm, book, chapter);
+  sections.push("", "## 伏笔", foreshadows.length === 0 ? "（没有 planned/planted 伏笔）" : foreshadows.map((item) => `- ${item}`).join("\n"));
+
+  const baseline = await loadBaseline(realm);
+  sections.push("", "## 基准参数", baseline ?? "（没有 .oh-story/benchmark/*/基准参数.json；用本书 文风.md 或默认值）");
+
+  const findings = await loadFindings(realm, book);
+  sections.push("", "## 未关闭的语义审阅", findings.length === 0 ? "（无）" : findings.map((item) => `- ${item}`).join("\n"));
+
+  const settings = (await listNames(realm, `${book}/设定`)).filter((name) => name.endsWith(".md"));
+  sections.push("", "## 可读的设定文件", settings.length === 0 ? "（没有 设定/）" : settings.slice(0, 30).map((name) => `- ${book}/设定/${name}`).join("\n"));
+  sections.push("", "> 只使用结构与设定，不搬运对标书原文；本章写完按收尾链提交语义审阅与伏笔判断。");
+
+  return { book, chapter, sections, text: clip(sections.join("\n"), MAX_TOTAL) };
+}

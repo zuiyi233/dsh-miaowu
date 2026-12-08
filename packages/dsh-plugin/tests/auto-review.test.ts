@@ -86,7 +86,10 @@ describe("reviewChapter", () => {
     const record = await reviewChapter(realm, "长夜行/正文/第1章 雨夜.md", CHAPTER);
     expect(record?.foreshadowCandidates).toEqual([]);
     expect(record?.foreshadowReview).toMatchObject({ status: "pending", pendingItems: 3 });
-    expect(writes).toEqual(["C:/book/.oh-story/auto-review/长夜行/latest.json"]);
+    expect(writes).toEqual([
+      "C:/book/.oh-story/auto-review/长夜行/latest.json",
+      "C:/book/.oh-story/auto-review/长夜行/第1章 雨夜.pipeline.json"
+    ]);
     expect(store.get("C:/book/.oh-story/foreshadows.json")).toBe(FORESHADOWS);
   });
 
@@ -95,7 +98,10 @@ describe("reviewChapter", () => {
     await reviewChapter(realm, "拆文库/长夜行/正文/第1章 雨夜.md", CHAPTER, {
       checkConsistencyFn: (async () => { throw new Error("skip"); }) as never
     });
-    expect(writes).toEqual(["C:/book/.oh-story/auto-review/拆文库/长夜行/latest.json"]);
+    expect(writes).toEqual([
+      "C:/book/.oh-story/auto-review/拆文库/长夜行/latest.json",
+      "C:/book/.oh-story/auto-review/拆文库/长夜行/第1章 雨夜.pipeline.json"
+    ]);
   });
 
   it("ignores non-chapter writes", async () => {

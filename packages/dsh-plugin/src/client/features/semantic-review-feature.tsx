@@ -31,6 +31,7 @@ export interface SemanticReviewViewProps {
   readonly onRefresh: () => void;
   readonly onToggleDismissed: () => void;
   readonly onDismiss: (record: SemanticReviewRecord, fingerprint: string) => void;
+  readonly onStageTask: (record: SemanticReviewRecord, fingerprint: string) => void;
   readonly onReveal?: ((path: string, line: number, offset: number) => void) | undefined;
 }
 
@@ -48,6 +49,7 @@ export function SemanticReviewView({
   onRefresh,
   onToggleDismissed,
   onDismiss,
+  onStageTask,
   onReveal
 }: SemanticReviewViewProps): JSX.Element {
   const visible = payload.records
@@ -108,7 +110,10 @@ export function SemanticReviewView({
                 >定位第 {String(finding.line)} 行</button>}
                 {finding.dismissed
                   ? null
-                  : <button type="button" className="oh-diag-action" disabled={busy} onClick={() => { onDismiss(record, finding.fingerprint); }}>忽略</button>}
+                  : <>
+                    <button type="button" className="oh-diag-action" disabled={busy} onClick={() => { onStageTask(record, finding.fingerprint); }}>登记待改</button>
+                    <button type="button" className="oh-diag-action" disabled={busy} onClick={() => { onDismiss(record, finding.fingerprint); }}>忽略</button>
+                  </>}
               </div>
             </li>)}
           </ul>
@@ -142,6 +147,24 @@ function SemanticReviewPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JS
   useEffect(() => {
     void load();
   }, [load]);
+
+  const stageTask = useCallback(async (record: SemanticReviewRecord, fingerprint: string) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const response = await fetch(endpoint(SEMANTIC_REVIEW_ROUTES.task.replace(/^\/oh-story\//u, ""), sessionId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: record.kind, target: record.target, fingerprint, confirm: true })
+      });
+      await jsonOrThrow(response);
+      setNotice("已登记到任务与候选，等作者确认后应用。");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "登记待改失败。");
+    } finally {
+      setBusy(false);
+    }
+  }, [sessionId]);
 
   const dismiss = useCallback(async (record: SemanticReviewRecord, fingerprint: string) => {
     setBusy(true);
@@ -182,6 +205,7 @@ function SemanticReviewPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JS
         onRefresh={() => { void load(); }}
         onToggleDismissed={() => { setShowDismissed((current) => !current); }}
         onDismiss={(record, fingerprint) => { void dismiss(record, fingerprint); }}
+        onStageTask={(record, fingerprint) => { void stageTask(record, fingerprint); }}
         onReveal={onReveal}
       />}
   </div>;
