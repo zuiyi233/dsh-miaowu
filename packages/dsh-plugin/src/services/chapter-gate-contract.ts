@@ -2,7 +2,8 @@ export const CHAPTER_GATE_SCHEMA_VERSION = 1;
 
 export const CHAPTER_GATE_ROUTES = {
   get: "/oh-story/chapter-gate",
-  override: "/oh-story/chapter-gate/override"
+  override: "/oh-story/chapter-gate/override",
+  book: "/oh-story/chapter-gate/book"
 } as const;
 
 export type ChapterGateStatus = "pass" | "warn" | "block";
@@ -33,6 +34,22 @@ export interface ChapterGateReason {
 export interface ChapterGateOverride {
   readonly reason: string;
   readonly at: string;
+}
+
+export interface ChapterGateBookChapter {
+  readonly chapter: number;
+  readonly chapterPath: string;
+  readonly status: ChapterGateStatus;
+  readonly reasons: number;
+}
+
+export interface ChapterGateBookPayload {
+  readonly schemaVersion: number;
+  readonly checkedAt: string;
+  readonly book: string;
+  readonly status: ChapterGateStatus;
+  readonly chapters: readonly ChapterGateBookChapter[];
+  readonly counts: { readonly pass: number; readonly warn: number; readonly block: number };
 }
 
 export interface ChapterGatePayload {

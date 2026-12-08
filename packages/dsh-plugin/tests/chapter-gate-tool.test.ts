@@ -50,4 +50,13 @@ describe("oh_story_chapter_gate native tool", () => {
     expect(result.status).toBe("block");
     expect(result.message).toContain("追踪");
   });
+
+  it("summarizes the whole book when chapter is omitted", async () => {
+    const { agent } = setup({ "C:/book/长夜行/正文/第1章 雨夜.md": "第1章\n\n林远推开门。\n" });
+    const tool = createOhStoryChapterGateTool();
+    const result = (await tool.execute({ book: "长夜行" }, { agent } as unknown as ToolRunContext)) as { status: string; message: string };
+    expect(result.status).toBe("block");
+    expect(result.message).toContain("oh-story-book-gate");
+    expect(result.message).toContain("第 1 章");
+  });
 });

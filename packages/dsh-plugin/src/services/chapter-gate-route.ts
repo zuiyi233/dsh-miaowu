@@ -2,7 +2,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { jsonBody, send, workspaceRealm, WorkspaceHttpError } from "../workspace-route.js";
 import { registerWorkspaceExtension } from "./registry.js";
-import { buildChapterGate, recordGateOverride } from "./chapter-gate.js";
+import { buildBookGate, buildChapterGate, recordGateOverride } from "./chapter-gate.js";
 import { CHAPTER_GATE_ROUTES } from "./chapter-gate-contract.js";
 
 const BODY_LIMIT = 64 * 1024;
@@ -30,6 +30,11 @@ export async function handleChapterGateRequest(
         book: url.searchParams.get("book") ?? "",
         chapter: chapterOf(url.searchParams.get("chapter"))
       }));
+      return true;
+    }
+    if (url.pathname === CHAPTER_GATE_ROUTES.book && request.method === "GET") {
+      const realm = await workspaceRealm(context, url);
+      send(response, 200, await buildBookGate(realm, url.searchParams.get("book") ?? ""));
       return true;
     }
     if (url.pathname === CHAPTER_GATE_ROUTES.override && request.method === "POST") {

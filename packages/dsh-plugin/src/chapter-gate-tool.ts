@@ -2,7 +2,7 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool, type ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { WorkspaceRealm } from "./workspace-route.js";
-import { buildChapterGate } from "./services/chapter-gate.js";
+import { buildBookGate, buildChapterGate } from "./services/chapter-gate.js";
 
 export const OH_STORY_CHAPTER_GATE_TOOL_NAME = "oh_story_chapter_gate";
 
@@ -18,10 +18,10 @@ async function realmForAgent(agent: Agent): Promise<WorkspaceRealm> {
 export function createOhStoryChapterGateTool(): ToolDefinition {
   return defineTool({
     name: OH_STORY_CHAPTER_GATE_TOOL_NAME,
-    description: "Read-only completion gate for one novel chapter. Returns pass/warn/block with reasons: open P1 findings, stale evidence, tracking behind, missing semantic review, due/overdue foreshadows, stale benchmark. Use it before declaring a chapter complete; it writes nothing.",
+    description: "Read-only completion gate. Pass chapter for one chapter (pass/warn/block with reasons); omit chapter for a whole-book summary of every chapter. Use it before declaring a chapter or book complete; it writes nothing.",
     parameters: {
       book: { type: "string", required: true, description: "工作区相对书目录，如 长夜行。" },
-      chapter: { type: "integer", required: true, description: "章号，如 12。" }
+      chapter: { type: "integer", description: "章号，如 12；省略则返回全书门禁总览。" }
     },
     output: {
       schema: {
@@ -38,6 +38,19 @@ export function createOhStoryChapterGateTool(): ToolDefinition {
     async execute(args, exec) {
       if (exec.agent === undefined) throw new Error("oh_story_chapter_gate requires a calling DSH Agent.");
       const realm = await realmForAgent(exec.agent);
+      if (args.chapter === undefined) {
+        const summary = await buildBookGate(realm, args.book);
+        return {
+          status: summary.status,
+          message: [
+            `<oh-story-book-gate book="${summary.book}" status="${summary.status}">`,
+            `通过 ${String(summary.counts.pass)} / 提醒 ${String(summary.counts.warn)} / 阻止 ${String(summary.counts.block)}`,
+            ...summary.chapters.filter((chapter) => chapter.status !== "pass").slice(0, 20).map((chapter) => `- 第 ${String(chapter.chapter)} 章 [${chapter.status}] ${String(chapter.reasons)} 项：${chapter.chapterPath}`),
+            summary.chapters.some((chapter) => chapter.status !== "pass") ? "先处理阻止项；提醒项可人工判断。" : "全书没有未通过章节。",
+            "</oh-story-book-gate>"
+          ].join("\n")
+        };
+      }
       const gate = await buildChapterGate(realm, { book: String(args.book ?? ""), chapter: Number(args.chapter) });
       return {
         status: gate.status,

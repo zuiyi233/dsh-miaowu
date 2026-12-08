@@ -1,0 +1,40 @@
+.oh-book-gate-select {
+  min-width: 110px;
+}
+
+.oh-book-gate-table {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  margin: 8px 2px;
+  overflow: hidden;
+}
+
+.oh-book-gate-row {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 90px 72px 72px 1fr;
+  padding: 6px 10px;
+}
+
+.oh-book-gate-row + .oh-book-gate-row {
+  border-top: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.oh-book-gate-head {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-weight: 600;
+}
+
+.oh-book-gate-badge[data-status="block"] {
+  color: #d44;
+}
+
+.oh-book-gate-badge[data-status="warn"] {
+  color: #d90;
+}
+
+.oh-book-gate-badge[data-status="pass"] {
+  color: #2a8;
+}

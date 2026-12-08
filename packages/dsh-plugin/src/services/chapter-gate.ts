@@ -9,6 +9,7 @@ import { readSemanticReview } from "./semantic-review.js";
 import { pendingForeshadowItems } from "./auto-review.js";
 import {
   CHAPTER_GATE_SCHEMA_VERSION,
+  type ChapterGateBookPayload,
   type ChapterGateOverride,
   type ChapterGatePayload,
   type ChapterGateReason
@@ -17,12 +18,12 @@ import {
 const MAX_FILE_BYTES = 512 * 1024;
 const OVERRIDE_FILE = ".oh-story/gates/overrides.jsonl";
 
-function ordinalOf(name: string): number | null {
+export function ordinalOf(name: string): number | null {
   const match = name.match(/第\s*(\d+)\s*章/u);
   return match ? Number(match[1]) : null;
 }
 
-async function listNames(realm: WorkspaceRealm, path: string): Promise<string[]> {
+export async function listNames(realm: WorkspaceRealm, path: string): Promise<string[]> {
   try {
     const target = await realm.fs.resolve(path, { cwd: realm.cwd });
     if (!realm.fs.contains(realm.root, target)) return [];
@@ -32,7 +33,7 @@ async function listNames(realm: WorkspaceRealm, path: string): Promise<string[]>
   }
 }
 
-async function readText(realm: WorkspaceRealm, path: string): Promise<string | null> {
+export async function readText(realm: WorkspaceRealm, path: string): Promise<string | null> {
   try {
     const target = await realm.fs.resolve(path, { cwd: realm.cwd });
     if (!realm.fs.contains(realm.root, target)) return null;
@@ -181,6 +182,33 @@ export async function buildChapterGate(
     override,
     overrides,
     reasons
+  };
+}
+
+export async function buildBookGate(realm: WorkspaceRealm, bookInput: string): Promise<ChapterGateBookPayload> {
+  const book = String(bookInput ?? "").trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  if (book === "") throw new Error("book 必须非空");
+  const names = (await listNames(realm, `${book}/正文`)).filter((name) => name.endsWith(".md"));
+  const chapters: ChapterGateBookPayload["chapters"][number][] = [];
+  let pass = 0;
+  let warn = 0;
+  let block = 0;
+  for (const name of names.sort((left, right) => (ordinalOf(left) ?? 0) - (ordinalOf(right) ?? 0)).slice(0, 500)) {
+    const chapter = ordinalOf(name);
+    if (chapter === null) continue;
+    const gate = await buildChapterGate(realm, { book, chapter }, { skipBenchmark: true });
+    chapters.push({ chapter, chapterPath: gate.chapterPath ?? `${book}/正文/${name}`, status: gate.status, reasons: gate.reasons.length });
+    if (gate.status === "pass") pass += 1;
+    else if (gate.status === "warn") warn += 1;
+    else block += 1;
+  }
+  return {
+    schemaVersion: CHAPTER_GATE_SCHEMA_VERSION,
+    checkedAt: new Date().toISOString(),
+    book,
+    status: block > 0 ? "block" : warn > 0 ? "warn" : "pass",
+    chapters,
+    counts: { pass, warn, block }
   };
 }
 

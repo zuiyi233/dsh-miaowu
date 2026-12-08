@@ -1,6 +1,6 @@
 import type { FileSystem, FsTarget, FsVersion } from "@deepseek-ai/dsh-fs";
 import { describe, expect, it } from "vitest";
-import { buildChapterGate, recordGateOverride } from "../src/services/chapter-gate.js";
+import { buildBookGate, buildChapterGate, recordGateOverride } from "../src/services/chapter-gate.js";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 
 function targetOf(path: string): FsTarget {
@@ -86,6 +86,20 @@ describe("chapter gate", () => {
     expect(gate.overrides).toHaveLength(1);
     expect(store.get("C:/book/.oh-story/gates/overrides.jsonl")).toContain("回忆");
     await expect(recordGateOverride(realm, { book: "长夜行", chapter: 3, reason: "", confirm: true })).rejects.toThrow(/原因/u);
+  });
+
+  it("summarizes a whole book", async () => {
+    const { realm } = setup({
+      [CHAPTER]: "第3章\n\n林远推开门。\n",
+      "C:/book/长夜行/正文/第2章 钥匙.md": "第2章\n\n老人站在门外。\n",
+      "C:/book/长夜行/追踪/_tracking-state.json": JSON.stringify({ last_committed_chapter: 3 }),
+      [REVIEW]: review([OPEN_P1])
+    });
+    const summary = await buildBookGate(realm, "长夜行");
+    expect(summary.book).toBe("长夜行");
+    expect(summary.chapters).toHaveLength(2);
+    expect(summary.status).toBe("block");
+    expect(summary.counts.block).toBeGreaterThan(0);
   });
 
   it("passes a clean chapter and blocks a missing one", async () => {
