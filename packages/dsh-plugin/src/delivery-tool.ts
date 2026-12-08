@@ -26,6 +26,7 @@ export function createOhStoryDeliveryTool(): ToolDefinition {
       book: { type: "string", required: true, description: "工作区相对书目录，如 长夜行。" },
       format: { type: "string", enum: [...DELIVERY_FORMATS] },
       platform: { type: "string", enum: [...DELIVERY_PLATFORMS] },
+      cover: { type: "string", description: "EPUB 可选封面：工作区相对路径，PNG/JPEG，≤5MB。" },
       confirm: { type: "boolean" }
     },
     output: {
@@ -61,6 +62,7 @@ export function createOhStoryDeliveryTool(): ToolDefinition {
         book,
         format: args.format,
         platform: args.platform,
+        cover: args.cover,
         confirm: args.confirm
       });
       return {

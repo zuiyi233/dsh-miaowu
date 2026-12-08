@@ -28,6 +28,7 @@ export interface DeliveryViewProps {
   readonly book: string;
   readonly format: DeliveryFormat;
   readonly platform: DeliveryPlatform;
+  readonly cover: string;
   readonly busy: boolean;
   readonly error?: string | undefined;
   readonly exported?: DeliveryExportResult | undefined;
@@ -35,6 +36,7 @@ export interface DeliveryViewProps {
   readonly onBook: (book: string) => void;
   readonly onFormat: (format: DeliveryFormat) => void;
   readonly onPlatform: (platform: DeliveryPlatform) => void;
+  readonly onCover: (cover: string) => void;
   readonly onCheck: () => void;
   readonly onExport: () => void;
 }
@@ -50,7 +52,7 @@ function statusLabel(status: string): string {
 }
 
 export function DeliveryView({
-  books, book, format, platform, busy, error, exported, check, onBook, onFormat, onPlatform, onCheck, onExport
+  books, book, format, platform, cover, busy, error, exported, check, onBook, onFormat, onPlatform, onCover, onCheck, onExport
 }: DeliveryViewProps): JSX.Element {
   return <div className="oh-diag-body" aria-busy={busy}>
     <div className="oh-diag-bar">
@@ -66,6 +68,12 @@ export function DeliveryView({
         <select className="oh-delivery-platform" value={platform} onChange={(event) => { onPlatform(event.target.value as DeliveryPlatform); }}>
           {DELIVERY_PLATFORMS.map((item) => <option key={item} value={item}>{PLATFORM_LABELS[item]}</option>)}
         </select>
+        {format !== "epub" ? null : <input
+          className="oh-delivery-cover"
+          placeholder="封面（可选，PNG/JPEG 工作区相对路径）"
+          value={cover}
+          onChange={(event) => { onCover(event.target.value); }}
+        />}
         <button type="button" className="oh-diag-action" disabled={busy || book === ""} onClick={onCheck}>格式检查</button>
         <button type="button" className="oh-diag-action" disabled={busy || book === ""} onClick={onExport}>导出</button>
       </div>
@@ -96,6 +104,7 @@ function DeliveryPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
   const [book, setBook] = useState("");
   const [format, setFormat] = useState<DeliveryFormat>("epub");
   const [platform, setPlatform] = useState<DeliveryPlatform>("qidian");
+  const [cover, setCover] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [exported, setExported] = useState<DeliveryExportResult | undefined>(undefined);
@@ -139,7 +148,7 @@ function DeliveryPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
       const response = await fetch(endpoint(DELIVERY_ROUTES.export.replace(/^\/oh-story\//u, ""), sessionId), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ book, format, platform, confirm: true })
+        body: JSON.stringify({ book, format, platform, cover: cover === "" ? undefined : cover, confirm: true })
       });
       const result = await jsonOrThrow<DeliveryExportResult>(response);
       setExported(result);
@@ -149,7 +158,7 @@ function DeliveryPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
     } finally {
       setBusy(false);
     }
-  }, [book, format, platform, sessionId]);
+  }, [book, format, platform, cover, sessionId]);
 
   return <div className="oh-diag-panel">
     <style>{STYLES}</style>
@@ -158,6 +167,7 @@ function DeliveryPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
       book={book}
       format={format}
       platform={platform}
+      cover={cover}
       busy={busy}
       error={error}
       exported={exported}
@@ -165,6 +175,7 @@ function DeliveryPanel({ sessionId }: WorkbenchFeatureProps): JSX.Element {
       onBook={setBook}
       onFormat={setFormat}
       onPlatform={setPlatform}
+      onCover={setCover}
       onCheck={() => { void inspect(); }}
       onExport={() => { void runExport(); }}
     />

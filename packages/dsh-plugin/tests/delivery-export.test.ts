@@ -9,7 +9,7 @@ function targetOf(path: string): FsTarget {
   return { targetKey: path, displayPath: path } as FsTarget;
 }
 
-function setup(seed: Readonly<Record<string, string>>): { realm: WorkspaceRealm; store: Map<string, string>; binary: ReturnType<typeof memoryBinaryFileStore> } {
+function setup(seed: Readonly<Record<string, string | Uint8Array>>): { realm: WorkspaceRealm; store: Map<string, string | Uint8Array>; binary: ReturnType<typeof memoryBinaryFileStore> } {
   const store = new Map(Object.entries(seed));
   const fs = {
     resolve: async (path: string, options?: { cwd?: string }): Promise<FsTarget> =>
@@ -26,7 +26,10 @@ function setup(seed: Readonly<Record<string, string>>): { realm: WorkspaceRealm;
       for (const path of store.keys()) if (path.startsWith(dir)) names.add(path.slice(dir.length).split("/")[0]!);
       return [...names].map((name) => ({ name }));
     },
-    readBytes: async (target: FsTarget) => new TextEncoder().encode(store.get(target.displayPath) ?? ""),
+    readBytes: async (target: FsTarget) => {
+      const value = store.get(target.displayPath);
+      return typeof value === "string" ? new TextEncoder().encode(value) : value ?? new Uint8Array();
+    },
     writeText: async (target: FsTarget, content: string) => { store.set(target.displayPath, content); }
   };
   return {
@@ -76,10 +79,22 @@ describe("delivery export", () => {
     const second = await exportDelivery(realm, { book: "长夜行", format: "txt", confirm: true });
     expect(first.path).toBe("长夜行/发布/长夜行-txt.txt");
     expect(second.path).toBe("长夜行/发布/长夜行-txt-2.txt");
-    const text = store.get(`C:/book/${first.path}`)!;
+    const text = store.get(`C:/book/${first.path}`) as string;
     expect(text).toContain("第1章 雨夜");
     expect(text).not.toContain("#");
     await expect(exportDelivery(realm, { book: "长夜行", format: "txt", confirm: false })).rejects.toThrow(/confirm/u);
+  });
+
+  it("embeds an optional PNG cover into EPUB", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const { realm, binary } = setup({ ...SEED, "C:/book/封面.png": png });
+    const result = await exportDelivery(realm, { book: "长夜行", format: "epub", cover: "封面.png", confirm: true }, binary);
+    const entries = readZipStore(binary.files.get(`C:/book/${result.path}`)!);
+    expect(entries.some((entry) => entry.name === "OEBPS/images/cover.png")).toBe(true);
+    expect(entries.some((entry) => entry.name === "OEBPS/cover.xhtml")).toBe(true);
+    const opf = new TextDecoder().decode(entries.find((entry) => entry.name === "OEBPS/content.opf")!.data);
+    expect(opf).toContain("cover-image");
+    await expect(exportDelivery(realm, { book: "长夜行", format: "epub", cover: "missing.png", confirm: true }, binary)).rejects.toThrow(/封面/u);
   });
 
   it("passes clean chapters and fails broken platform samples", async () => {

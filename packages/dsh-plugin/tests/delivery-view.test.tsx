@@ -26,12 +26,14 @@ describe("DeliveryView", () => {
       book="长夜行"
       format="epub"
       platform="qidian"
+      cover="封面.png"
       busy={false}
       check={CHECK}
       exported={{ schemaVersion: 1, book: "长夜行", format: "epub", path: "长夜行/发布/长夜行-epub.epub", bytes: 4096, chapters: 2, check: CHECK }}
       onBook={NOOP}
       onFormat={NOOP}
       onPlatform={NOOP}
+      onCover={NOOP}
       onCheck={NOOP}
       onExport={NOOP}
     />);
@@ -41,6 +43,7 @@ describe("DeliveryView", () => {
     expect(html).toContain("起点 · 失败");
     expect(html).toContain("章号不连续");
     expect(html).toContain("第3章 跳章");
+    expect(html).toContain("封面（可选");
   });
 
   it("shows guidance before the first check", () => {
@@ -49,10 +52,12 @@ describe("DeliveryView", () => {
       book=""
       format="txt"
       platform="fanqie"
+      cover=""
       busy={false}
       onBook={NOOP}
       onFormat={NOOP}
       onPlatform={NOOP}
+      onCover={NOOP}
       onCheck={NOOP}
       onExport={NOOP}
     />);

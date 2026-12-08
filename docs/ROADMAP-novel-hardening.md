@@ -83,7 +83,7 @@
 
 ### 1.4 迁移与验收
 
-- [ ] 用 3 本已有拆文/设定样本生成台账草案，人工确认至少 1 本。
+- [ ] 用 3 本已有拆文/设定样本生成台账草案，人工确认至少 1 本（草案已生成到 `~/.capy/work/analysis-eval/state-drafts/`，待作者确认）。
 - [ ] 实体/关系抽取对样本的召回 ≥ 90%（以证据行为准），坏数据不崩。
 - [ ] 干净章节 0 条 P1 假阳性；故意构造的 6 类冲突各命中 1 条。
 - [x] 「设定台账」面板真实 `dsh web` 冒烟通过。
@@ -124,7 +124,7 @@
 
 - [x] 新路由 `/oh-story/chapter-gate?book=&chapter=`，只读。
 - [x] 创作索引每本加 `gateStatus`；「创作总览」显示 block/warn。
-- [x] 正文保存后的写后提醒要求标完成前查 gate；不阻断保存。
+- [x] 正文保存后的写后提醒附带即时 gate 结果；不阻断保存。
 - [x] `oh_story_chapter_gate` 工具：模型在宣布“本章完成”前必须查一次。
 - [x] 作者显式覆盖：`POST /oh-story/chapter-gate/override`，必须 `confirm: true` + `reason`，写 `.oh-story/gates/overrides.jsonl`，面板可查。
 - [x] 不做自动改稿、不自动提交追踪；门禁只给判定与入口。
@@ -172,7 +172,7 @@
 
 ### 4.1 导出
 
-- [x] `export-epub.ts`：EPUB 3（zip：mimetype、container.xml、OPF、NAV、XHTML 章节），封面可选。
+- [x] `export-epub.ts`：EPUB 3（zip：mimetype、container.xml、OPF、NAV、XHTML 章节），可选 PNG/JPEG 封面。
 - [x] `export-docx.ts`：最小 OOXML（document.xml、styles），章节标题分页。
 - [x] `export-txt.ts`：平台友好纯文本（章节分隔、无 markdown）。
 - [x] 自写 store-only ZIP writer，不引第三方依赖；单次导出上限 4M 字，超出直接拒绝。
@@ -231,7 +231,7 @@
 - [x] `oh_story_state` prepare/submit
 - [x] `/oh-story/state-ledger` 路由
 - [x] 「设定台账」面板
-- [ ] 3 本样本迁移与验收（需要作者逐本人确认，脚本与面板已就绪）
+- [ ] 3 本样本迁移与验收（3 本草案已生成到 `~/.capy/work/analysis-eval/state-drafts/`，待作者逐本人确认）
 
 ### S2 一致性
 

@@ -23,6 +23,7 @@ import {
 
 const MAX_CHAPTER_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_CHARS = 4 * 1024 * 1024;
+const MAX_COVER_BYTES = 5 * 1024 * 1024;
 
 export interface DeliveryChapter {
   readonly ordinal: number;
@@ -41,6 +42,33 @@ function normalizeBook(value: unknown): string {
   const book = typeof value === "string" ? value.trim().replaceAll("\\", "/").replace(/\/+$/u, "") : "";
   if (book === "" || book.includes("..") || book.startsWith("/")) throw new Error("book 必须是工作区内的书目录");
   return book;
+}
+
+function relativePath(value: unknown): string {
+  const path = typeof value === "string" ? value.trim().replaceAll("\\", "/").replace(/\/{2,}/gu, "/").replace(/^\/+|\/+$/gu, "") : "";
+  if (path === "" || path.split("/").includes("..")) throw new Error("cover 必须是工作区相对路径");
+  return path;
+}
+
+interface CoverImage {
+  readonly name: string;
+  readonly mime: string;
+  readonly data: Uint8Array;
+}
+
+async function readCover(realm: WorkspaceRealm, value: unknown): Promise<CoverImage | undefined> {
+  if (value === undefined || value === "") return undefined;
+  const path = relativePath(value);
+  const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+  if (!realm.fs.contains(realm.root, target)) throw new Error("封面不在工作区内");
+  const info = await realm.fs.stat(target).catch(() => undefined);
+  if (info === undefined || info.type !== "file") throw new Error(`读不到封面：${path}`);
+  if ((info.size ?? 0) > MAX_COVER_BYTES) throw new Error("封面超过 5MB");
+  const data = await realm.fs.readBytes(target, undefined, MAX_COVER_BYTES);
+  const png = data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47;
+  const jpeg = data[0] === 0xff && data[1] === 0xd8;
+  if (!png && !jpeg) throw new Error("封面只支持 PNG 或 JPEG");
+  return { name: png ? "cover.png" : "cover.jpg", mime: png ? "image/png" : "image/jpeg", data };
 }
 
 function assertFormat(value: unknown): DeliveryFormat {
@@ -121,7 +149,7 @@ function paragraphsOf(text: string): string[] {
   return plainText(text).split(/\n{2,}/u).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph !== "");
 }
 
-function epubEntries(book: string, chapters: readonly DeliveryChapter[]): ZipEntry[] {
+function epubEntries(book: string, chapters: readonly DeliveryChapter[], cover?: CoverImage): ZipEntry[] {
   const encoder = new TextEncoder();
   const text = (value: string): Uint8Array => encoder.encode(value);
   const chapterFiles = chapters.map((chapter, index) => {
@@ -134,11 +162,41 @@ function epubEntries(book: string, chapters: readonly DeliveryChapter[]): ZipEnt
     };
   });
   const nav = `<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="zh-CN">\n<head><meta charset="utf-8"/><title>目录</title></head>\n<body><nav epub:type="toc" id="toc"><h1>目录</h1><ol>${chapterFiles.map((chapter) => `<li><a href="${chapter.name.replace("OEBPS/", "")}">${escapeXml(chapters[chapterFiles.indexOf(chapter)]!.title)}</a></li>`).join("")}</ol></nav></body></html>\n`;
-  const opf = `<?xml version="1.0" encoding="utf-8"?>\n<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">\n<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n<dc:identifier id="book-id">urn:uuid:${escapeXml(`${book}-${chapters.length}`)}</dc:identifier>\n<dc:title>${escapeXml(book)}</dc:title>\n<dc:language>zh-CN</dc:language>\n<meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/u, "Z")}</meta>\n</metadata>\n<manifest>\n<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>\n<item id="css" href="style.css" media-type="text/css"/>\n${chapterFiles.map((chapter) => `<item id="${chapter.id}" href="${chapter.name.replace("OEBPS/", "")}" media-type="application/xhtml+xml"/>`).join("\n")}\n</manifest>\n<spine>${chapterFiles.map((chapter) => `<itemref idref="${chapter.id}"/>`).join("")}</spine>\n</package>\n`;
+  const coverMeta = cover === undefined ? "" : `<meta name="cover" content="cover-image"/>
+`;
+  const coverItems = cover === undefined ? "" : `<item id="cover-image" href="images/${cover.name}" media-type="${cover.mime}" properties="cover-image"/>
+<item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+`;
+  const coverSpine = cover === undefined ? "" : `<itemref idref="cover"/>`;
+  const opf = `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:identifier id="book-id">urn:uuid:${escapeXml(`${book}-${chapters.length}`)}</dc:identifier>
+<dc:title>${escapeXml(book)}</dc:title>
+<dc:language>zh-CN</dc:language>
+<meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/u, "Z")}</meta>
+${coverMeta}</metadata>
+<manifest>
+<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+<item id="css" href="style.css" media-type="text/css"/>
+${coverItems}${chapterFiles.map((chapter) => `<item id="${chapter.id}" href="${chapter.name.replace("OEBPS/", "")}" media-type="application/xhtml+xml"/>`).join("\n")}
+</manifest>
+<spine>${coverSpine}${chapterFiles.map((chapter) => `<itemref idref="${chapter.id}"/>`).join("")}</spine>
+</package>
+`;
   return [
     { name: "mimetype", data: text("application/epub+zip") },
     { name: "META-INF/container.xml", data: text(`<?xml version="1.0" encoding="utf-8"?>\n<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>\n`) },
     { name: "OEBPS/content.opf", data: text(opf) },
+    ...(cover === undefined ? [] : [
+      { name: `OEBPS/images/${cover.name}`, data: cover.data },
+      { name: "OEBPS/cover.xhtml", data: text(`<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="zh-CN">
+<head><meta charset="utf-8"/><title>封面</title></head>
+<body><div><img src="images/${escapeXml(cover.name)}" alt="${escapeXml(book)}"/></div></body></html>
+`) }
+    ]),
     { name: "OEBPS/nav.xhtml", data: text(nav) },
     { name: "OEBPS/style.css", data: text("body { font-family: serif; line-height: 1.75; }\nh1 { font-size: 1.4em; }\np { text-indent: 2em; margin: 0 0 0.6em; }\n") },
     ...chapterFiles.map((chapter) => ({ name: chapter.name, data: text(chapter.content) }))
@@ -169,10 +227,14 @@ function txtBody(chapters: readonly DeliveryChapter[]): string {
 
 function markdownLines(chapters: readonly DeliveryChapter[]): DeliveryCheckItem[] {
   const items: DeliveryCheckItem[] = [];
+  const markdown = /\*\*|`{3}|^\s*#{1,6}\s|^\s*>\s|!\[[^\]]*\]|\[[^\]]+\]\([^)]+\)/gmu;
   for (const chapter of chapters) {
-    const bad = chapter.text.match(/^(?:#{1,6}\s|\*\*|`{3}|>\s|-\s+\[)/gmu);
-    if (bad !== null) {
+    if (markdown.test(chapter.text)) {
       items.push({ code: "markdown", status: "fail", message: "正文含 markdown 控制符，平台会原样显示。", chapter: chapter.title });
+    }
+    const paragraphs = paragraphsOf(chapter.text);
+    if (paragraphs[0] !== chapter.title.trim()) {
+      items.push({ code: "title-body", status: "fail", message: "正文第一段必须与章名一致，标题和正文要分离。", chapter: chapter.title });
     }
   }
   return items;
@@ -248,6 +310,7 @@ export async function exportDelivery(
     readonly book: unknown;
     readonly format: unknown;
     readonly platform?: unknown;
+    readonly cover?: unknown;
     readonly confirm: unknown;
   },
   store: BinaryFileStore = hostBinaryFileStore(realm)
@@ -257,6 +320,7 @@ export async function exportDelivery(
   const format = assertFormat(input.format);
   const platform = input.platform === undefined || input.platform === "" ? null : assertPlatform(input.platform);
   const chapters = await readDeliveryChapters(realm, book);
+  const cover = format === "epub" ? await readCover(realm, input.cover) : undefined;
   const base = `${book}/发布/${book}-${format}`;
   const extension = format === "txt" ? "txt" : format;
   const path = await freeTarget(realm, store, base, extension);
@@ -268,7 +332,7 @@ export async function exportDelivery(
     await realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     bytes = new TextEncoder().encode(content).length;
   } else {
-    const entries = format === "epub" ? epubEntries(book, chapters) : docxEntries(book, chapters);
+    const entries = format === "epub" ? epubEntries(book, chapters, cover) : docxEntries(book, chapters);
     const zipped = zipStore(entries);
     await store.write(target, zipped);
     bytes = zipped.length;

@@ -601,3 +601,13 @@ phase commit. Rows marked 🔒 are enforced by `pnpm verify`.
 | Release size | Browser bundle stays inside the 600 KB budget 🔒 | `pnpm build` (client.js size guard) |
 | Native smoke | Chrome: 500px non-clipping, float/dock, layout persistence across Sessions, workbench claim rule | `pnpm test:dsh` (CI) |
 
+
+## 2026-12-09 小说加固 S2–S5 审计
+
+- **范围**：台账一致性规则（S2）、收尾链门禁（S3）、拆书质量评估（S4）、交付格式（S5）。S1 状态台账已在 2026-12-08 单独交付。
+- **本地门禁**：最终 `pnpm verify` 退出 0，141 个测试文件 / 1441 用例通过，lint、两套 tsc、五项资产 parity、DSH boundary、release/fusion/benchmark/analysis-ops/writing-ops/upstream/sync/eval/eval-model/perf 全部通过；浏览器包 565,788 字节（预算 600,000）。
+- **S2**：五类确定性规则覆盖死亡角色出场、同章双地点、冲突关系、死亡后事件、别名撞车；台账 evidence 走锚点解析，finding 按 id 去重，snooze 沿用。`rule-violation` 不做关键词判定，active 规则随语义审阅 prepare 下发给模型。真实 `dsh web` 的「一致性」面板读到 P1「角色状态」并展示证据行，无 pageerror/console error。
+- **S3**：真实 `dsh web` 中「本章关联」对第 3 章给出 `block`（P1 open + tracking 落后 + 伏笔到期），填写原因覆盖后变 `warn` 并写 `.oh-story/gates/overrides.jsonl`；面板展示覆盖历史。「设定台账」同场冒烟读出 3 实体 / 1 关系 / 1 规则 / 1 事件。写后提醒后续附带即时 gate 结果（不阻断保存）。
+- **S4**：`analysis_eval.mjs` 对 3 本本地 e2e 样本可重复输出覆盖、证据密度、可信度、自洽与可迁移性；基线与 Δ 落在 `~/.capy/work/analysis-eval/`，仓库只保留脚本、用例与匿名数字。人工答案清单与 rubric 校准未做，已列为待作者抽样。
+- **S5**：真实 `dsh web` 的「发布交付」面板导出 EPUB 3 / DOCX / TXT；`unzip -t` 两份容器无错，EPUB 的 OPF/NAV/XHTML 与 DOCX 的 document.xml/styles.xml 均通过 XML 解析。EPUB 支持可选 PNG/JPEG 封面，产物写 `书/发布/` 且不覆盖。阅读器/LibreOffice 人工打开未做（本机无对应程序），已如实列为未验收项。
+- **未完成/待人工**：S1 的 3 本样本草案已生成（`~/.capy/work/analysis-eval/state-drafts/`），但逐本人确认、召回 ≥90% 与六类冲突逐条人工验收仍待作者；S4 的人工最低答案清单与 rubric 校准、S5 的阅读器打开也待人工。GitHub CI 未运行，以上均为本机验证。

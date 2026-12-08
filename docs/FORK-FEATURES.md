@@ -80,7 +80,7 @@
 
 - 「设定台账」面板与 `/oh-story/state-ledger*` 路由把每本书的结构化状态放在 `.oh-story/state/{book}.json`（schemaVersion 1）：实体（角色/地点/势力/规则/物品/概念）、关系、规则、事件各有稳定 id 与逐字证据。`oh_story_state` 的 `prepare` 读一章正文与现有台账给出候选，`submit` 校验每条 quote 逐字存在、关系端点与事件参与者存在后增量写入；没有 delete，实体废弃只改 `status`。证据复用证据锚点，读取时重定位，失效标 stale。
 - 一致性规则集升到 v2，新增台账规则：已死亡/失踪/封印角色仍行动或说话（P1）、同一章内角色被登记在两个地点（P2）、同一对实体登记冲突关系（P2）、事件发生在角色死亡之后（P2）、同一别名指向多个实体（P2）；台账证据先走锚点解析，finding 按 id 去重，仍用 `.oh-story/consistency-snooze.json` 忽略。`rule-violation` 不靠关键词硬判：active 规则会随语义审阅 prepare 一起交给模型逐条判断。
-- 收尾门禁 `oh_story_chapter_gate` / `GET /oh-story/chapter-gate` 只读判定本章能否标完成：P1 open/regressed、P1 证据 stale、tracking 缺失或落后、章节缺失为 `block`；语义审阅缺失、P2/P3、到期/逾期伏笔、对标过期、作者覆盖为 `warn`。`POST /oh-story/chapter-gate/override` 必须 `confirm: true` 且带原因，写 `.oh-story/gates/overrides.jsonl` 后只把 block 降为 warn，不静默放行。创作索引每本书带 `gateStatus`/`gateReasons`，写后提醒要求标完成前调用门禁，本章关联面板显示原因并可覆盖。
+- 收尾门禁 `oh_story_chapter_gate` / `GET /oh-story/chapter-gate` 只读判定本章能否标完成：P1 open/regressed、P1 证据 stale、tracking 缺失或落后、章节缺失为 `block`；语义审阅缺失、P2/P3、到期/逾期伏笔、对标过期、作者覆盖为 `warn`。`POST /oh-story/chapter-gate/override` 必须 `confirm: true` 且带原因，写 `.oh-story/gates/overrides.jsonl` 后只把 block 降为 warn，不静默放行。创作索引每本书带 `gateStatus`/`gateReasons`；每次写正文后的提醒附带即时门禁结果与原因（不阻断保存），本章关联面板显示原因、历史覆盖记录并可填写新覆盖。EPUB 导出支持可选 PNG/JPEG 封面（固定为 `OEBPS/images/cover.png|jpg`）。
 
 ## 有声剧（N4-D）
 

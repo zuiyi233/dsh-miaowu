@@ -27,6 +27,7 @@ export async function handleDeliveryRequest(
         book: body.book,
         format: body.format,
         platform: body.platform,
+        cover: body.cover,
         confirm: body.confirm
       }));
       return true;
