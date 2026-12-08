@@ -1,5 +1,5 @@
 export const CREATIVE_INDEX_SCHEMA_VERSION = 1;
-export const CREATIVE_INDEX_ROUTES = { get: "/oh-story/index" } as const;
+export const CREATIVE_INDEX_ROUTES = { get: "/oh-story/creative-index" } as const;
 
 export interface CreativeIndexQuality {
   readonly score: number;
@@ -10,6 +10,7 @@ export interface CreativeIndexQuality {
 export interface CreativeIndexBenchmark {
   readonly slug: string;
   readonly role: "main" | "secondary" | "candidate";
+  readonly stale: boolean;
 }
 
 export interface CreativeIndexBook {

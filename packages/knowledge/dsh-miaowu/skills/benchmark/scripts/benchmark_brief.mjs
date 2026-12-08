@@ -53,7 +53,7 @@ async function readHead(file) {
   } catch { return null; } finally { await handle.close(); }
 }
 
-export function renderBrief({ slug, stage, payload, params, stale = false }) {
+export function renderBrief({ slug, stage, payload, params, stale = false, opportunities = null }) {
   const info = STAGE_TEXT[stage];
   const main = payload.pick?.main ?? "无";
   const secondary = payload.pick?.secondary ?? [];
@@ -74,6 +74,11 @@ export function renderBrief({ slug, stage, payload, params, stale = false }) {
     ...secondary.map((name) => `- 副对标：${describe(name)}`),
     ""
   ];
+  if (opportunities !== null && opportunities.gaps.length > 0) {
+    lines.push("## 选题提示（来自 机会图谱）", "");
+    for (const gap of opportunities.gaps) lines.push(`- ${gap.positioning}：${gap.why}`);
+    lines.push("");
+  }
   if (params) {
     lines.push("## 本阶段硬约束", "");
     lines.push(`- 章长：约 ${params.chapterChars} 字`);
@@ -136,11 +141,21 @@ export async function run(argv) {
   const recommendHash = createHash("sha256").update(raw).digest("hex").slice(0, 16);
   let params = null;
   if (paramsRaw) { try { params = JSON.parse(paramsRaw); } catch { params = null; } }
+  let opportunities = null;
+  const opportunitiesRaw = await readHead(path.join(root, ".oh-story", "market-map", "机会图谱.json"));
+  if (opportunitiesRaw !== null) {
+    try {
+      const payload = JSON.parse(opportunitiesRaw);
+      opportunities = {
+        gaps: (Array.isArray(payload.gaps) ? payload.gaps : []).filter((gap) => typeof gap?.positioning === "string" && typeof gap?.why === "string")
+      };
+    } catch { opportunities = null; }
+  }
   const stale = params !== null
     && typeof params.source?.recommendHash === "string"
     && params.source.recommendHash !== recommendHash;
   if (stale) process.stderr.write("警告：基准参数.json 与当前推荐.json 不一致，先重跑 baseline_synthesis。\n");
-  const markdown = renderBrief({ slug: args.slug, stage: args.stage, payload, params, stale });
+  const markdown = renderBrief({ slug: args.slug, stage: args.stage, payload, params, stale, opportunities });
   const outPath = path.join(dir, `任务包-${args.stage}.md`);
   if (!args.dryRun) {
     await mkdir(dir, { recursive: true });

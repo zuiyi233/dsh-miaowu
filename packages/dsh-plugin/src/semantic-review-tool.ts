@@ -3,6 +3,7 @@ import type { Context } from "@deepseek-ai/cordis";
 import { defineTool, type ToolDefinition } from "@deepseek-ai/dsh-tools";
 import {
   prepareSemanticReview,
+  stageSemanticFindingTask,
   submitSemanticReview,
   type SemanticFindingInput
 } from "./services/semantic-review.js";
@@ -10,7 +11,7 @@ import { SEMANTIC_REVIEW_KINDS, SEMANTIC_REVIEW_LEVELS } from "./services/semant
 import type { WorkspaceRealm } from "./workspace-route.js";
 
 export const OH_STORY_SEMANTIC_REVIEW_TOOL_NAME = "oh_story_semantic_review";
-export const OH_STORY_SEMANTIC_REVIEW_OPS = ["prepare", "submit"] as const;
+export const OH_STORY_SEMANTIC_REVIEW_OPS = ["prepare", "submit", "stage_fix"] as const;
 
 async function realmForAgent(agent: Agent): Promise<WorkspaceRealm> {
   const cwd = agent.session.header.cwd;
@@ -29,6 +30,8 @@ export function createOhStorySemanticReviewTool(): ToolDefinition {
       op: { type: "string", required: true, enum: [...OH_STORY_SEMANTIC_REVIEW_OPS] },
       kind: { type: "string", required: true, enum: [...SEMANTIC_REVIEW_KINDS], description: "consistency 复核正文；blueprint 校验大纲。" },
       target: { type: "string", required: true, description: "工作区相对路径：consistency 用 书/正文/第X章.md，blueprint 用 书/大纲/文件.md。" },
+      fingerprint: { type: "string", description: "stage_fix 时对应审阅记录里的 finding fingerprint。" },
+      content: { type: "string", description: "stage_fix 时给出修复后的目标文件完整正文；有 content 才能被作者一键应用。" },
       findings: {
         type: "array",
         description: "submit 时的 findings；每条必须有目标文件里的逐字 evidence。",
@@ -67,6 +70,27 @@ export function createOhStorySemanticReviewTool(): ToolDefinition {
       if (args.op === "prepare") {
         const { prepared, message } = await prepareSemanticReview(realm, args.kind, args.target);
         return { op: args.op, kind: prepared.kind, target: prepared.target, message };
+      }
+      if (args.op === "stage_fix") {
+        const staged = await stageSemanticFindingTask(realm, {
+          kind: args.kind,
+          target: args.target,
+          fingerprint: args.fingerprint,
+          confirm: true,
+          content: args.content
+        });
+        return {
+          op: args.op,
+          kind: args.kind,
+          target: args.target,
+          path: staged.candidateId,
+          message: [
+            `<oh-story-semantic-review-result kind="${args.kind}" target="${args.target}">`,
+            `已登记待改候选：${staged.title}`,
+            staged.hasContent ? "候选带修复后的完整正文，作者可在任务面板确认应用。" : "候选只有问题描述；补 content 后重新提交才能直接应用。",
+            "</oh-story-semantic-review-result>"
+          ].join(String.fromCharCode(10))
+        };
       }
       const findings = (args.findings ?? []) as readonly SemanticFindingInput[];
       const result = await submitSemanticReview(realm, args.kind, args.target, findings);

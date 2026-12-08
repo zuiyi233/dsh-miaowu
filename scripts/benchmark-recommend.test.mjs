@@ -492,3 +492,24 @@ test("semantic basis invalidates stale model evaluations", async (t) => {
   assert.equal(stale.payload.books[0].genreSource, "keyword");
   assert.ok(stale.payload.pick.warnings.some((warning) => warning.includes("basis")));
 });
+
+test("carries topic opportunity gaps into recommendation payload and card", async (t) => {
+  const root = await makeWorkspace(t);
+  await writeBook(root, "参考书", { characterCount: 4, summaryCount: 30 });
+  await writeProfile(root, { schemaVersion: 1, genre: ["都市异能"], platform: "番茄" });
+  const marketDir = path.join(root, ".oh-story", "market-map");
+  await mkdir(marketDir, { recursive: true });
+  await writeFile(path.join(marketDir, "机会图谱.json"), JSON.stringify({
+    schemaVersion: 1,
+    gaps: [{ positioning: "都市异能 + 规则怪谈", why: "样本缺规则谜题", evidence: ["参考书"], confidence: "high" }],
+    saturation: [{ genre: "都市异能", note: "系统流同质" }]
+  }), "utf8");
+  const { result, payload } = runJson(["recommend", "--root", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(payload.opportunities.gaps.map((gap) => gap.positioning), ["都市异能 + 规则怪谈"]);
+  assert.equal(payload.opportunities.saturation[0].genre, "都市异能");
+  const card = await readFile(path.join(root, ".oh-story", "benchmark", "_workspace", "基准卡.md"), "utf8");
+  assert.match(card, /选题机会（来自 机会图谱）/u);
+  assert.match(card, /都市异能 \+ 规则怪谈/u);
+  assert.match(card, /结构参考，不搬内容/u);
+});

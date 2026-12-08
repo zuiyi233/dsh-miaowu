@@ -2,6 +2,7 @@
  * 派生创作索引：把拆文、质量、对标、正文、追踪、审阅的现有文件汇总成一张只读视图。
  * 不新建事实、不写文件；每次请求按需重建，坏文件跳过并在 warnings 说明。
  */
+import { createHash } from "node:crypto";
 import type { FsTarget } from "@deepseek-ai/dsh-fs";
 import type { WorkspaceRealm } from "../workspace-route.js";
 import { latestPipelineSummary } from "./chapter-pipeline.js";
@@ -20,6 +21,10 @@ const STAGES = ["stage1", "stage2", "stage3", "stage4", "stage5", "stage6"];
 
 function targetOf(realm: WorkspaceRealm, path: string): Promise<FsTarget> {
   return realm.fs.resolve(path, { cwd: realm.cwd });
+}
+
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
 async function readText(realm: WorkspaceRealm, path: string): Promise<string | null> {
@@ -106,19 +111,43 @@ async function loadQualityMap(realm: WorkspaceRealm): Promise<Map<string, Creati
   return map;
 }
 
-async function loadBenchmarkMap(realm: WorkspaceRealm, warnings: string[]): Promise<Map<string, CreativeIndexBenchmark>> {
-  const map = new Map<string, CreativeIndexBenchmark>();
+/** 与 benchmark_recommend 的 semanticBasis 同口径：六个产物文件 + 索引章数。 */
+async function bookBasis(realm: WorkspaceRealm, prefix: string): Promise<string> {
+  const files = ["概要.md", "拆文报告.md", "文风.md", "_progress.md", "剧情/情绪模块.md", "剧情/节奏.md"];
+  const texts: string[] = [];
+  for (const file of files) {
+    const text = await readText(realm, `${prefix}/${file}`);
+    texts.push(text === null ? "" : stripBom(text));
+  }
+  const csv = await readText(realm, `${prefix}/chapter_index.csv`);
+  const newline = String.fromCharCode(10);
+  const carriage = String.fromCharCode(13);
+  const rows = csv === null ? [] : stripBom(csv).split(newline).map((line) => line.endsWith(carriage) ? line.slice(0, -1) : line);
+  const lines = rows.filter((line) => line.trim() !== "");
+  texts.push(String(Math.max(0, lines.length - 1)));
+  return createHash("sha256").update(texts.join(newline)).digest("hex").slice(0, 16);
+}
+
+async function loadBenchmarkMap(realm: WorkspaceRealm, warnings: string[]): Promise<Map<string, CreativeIndexBenchmark & { readonly recordedBasis: string | null }>> {
+  const map = new Map<string, CreativeIndexBenchmark & { readonly recordedBasis: string | null }>();
   for (const path of await walkFiles(realm, ".oh-story/benchmark", 2)) {
     if (!path.endsWith("/推荐.json")) continue;
     const text = await readText(realm, path);
     if (text === null) continue;
     try {
-      const payload = JSON.parse(text) as { pick?: { main?: unknown; secondary?: unknown } };
+      const payload = JSON.parse(text) as {
+        pick?: { main?: unknown; secondary?: unknown };
+        books?: { name?: unknown; semanticBasis?: unknown }[];
+      };
       const slug = path.split("/").at(-2) ?? "";
       const main = typeof payload.pick?.main === "string" ? payload.pick.main : null;
       const secondary = Array.isArray(payload.pick?.secondary) ? payload.pick.secondary.filter((item): item is string => typeof item === "string") : [];
-      if (main !== null) map.set(main, { slug, role: "main" });
-      for (const name of secondary) if (!map.has(name)) map.set(name, { slug, role: "secondary" });
+      const bases = new Map<string, string>();
+      for (const book of Array.isArray(payload.books) ? payload.books : []) {
+        if (typeof book?.name === "string" && typeof book.semanticBasis === "string") bases.set(book.name, book.semanticBasis);
+      }
+      if (main !== null) map.set(main, { slug, role: "main", stale: false, recordedBasis: bases.get(main) ?? null });
+      for (const name of secondary) if (!map.has(name)) map.set(name, { slug, role: "secondary", stale: false, recordedBasis: bases.get(name) ?? null });
     } catch {
       warnings.push(`对标推荐损坏：${path}`);
     }
@@ -223,7 +252,7 @@ async function loadTracking(realm: WorkspaceRealm, book: string): Promise<number
 
 async function summarizeBook(realm: WorkspaceRealm, name: string, layout: "library" | "workspace", deps: {
   quality: Map<string, CreativeIndexQuality>;
-  benchmark: Map<string, CreativeIndexBenchmark>;
+  benchmark: Map<string, CreativeIndexBenchmark & { readonly recordedBasis: string | null }>;
   semantic: Map<string, number>;
   foreshadows: Map<string, { planned: number; planted: number; resolved: number }>;
 }): Promise<CreativeIndexBook> {
@@ -239,6 +268,14 @@ async function summarizeBook(realm: WorkspaceRealm, name: string, layout: "libra
     }
   }
   const stagesCompleted = layout === "library" ? parseStages(await readText(realm, `${prefix}/_progress.md`)) : 0;
+  const benchmarkEntry = deps.benchmark.get(name) ?? null;
+  const benchmark = benchmarkEntry === null
+    ? null
+    : {
+      slug: benchmarkEntry.slug,
+      role: benchmarkEntry.role,
+      stale: benchmarkEntry.recordedBasis !== null && layout === "library" && benchmarkEntry.recordedBasis !== await bookBasis(realm, prefix)
+    };
   return {
     name,
     layout,
@@ -247,7 +284,7 @@ async function summarizeBook(realm: WorkspaceRealm, name: string, layout: "libra
     stagesCompleted,
     stagesTotal: layout === "library" ? STAGES.length : 0,
     quality: deps.quality.get(name) ?? null,
-    benchmark: deps.benchmark.get(name) ?? null,
+    benchmark,
     trackingLastCommitted: await loadTracking(realm, layout === "library" ? `${LIBRARY_DIR}/${name}` : name),
     foreshadows: deps.foreshadows.get(name) ?? deps.foreshadows.get(prefix) ?? { planned: 0, planted: 0, resolved: 0 },
     semanticOpen: semanticOpenFor(deps.semantic, name, prefix),

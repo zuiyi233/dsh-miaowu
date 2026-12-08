@@ -55,7 +55,7 @@ export function CreativeIndexView({ payload, busy, error, onRefresh, onReveal }:
           <span>{String(book.chapters)}{book.latestChapter === null ? "" : `（${book.latestChapter}）`}</span>
           <span>{book.stagesTotal === 0 ? "—" : `${String(book.stagesCompleted)}/${String(book.stagesTotal)}`}</span>
           <span>{book.quality === null ? "—" : `${String(book.quality.score)} ${book.quality.source === "model" ? "语义" : "结构"}`}</span>
-          <span>{book.benchmark === null ? "—" : `${ROLE_LABELS[book.benchmark.role] ?? book.benchmark.role}`}</span>
+          <span>{book.benchmark === null ? "—" : `${ROLE_LABELS[book.benchmark.role] ?? book.benchmark.role}${book.benchmark.stale ? "（过期）" : ""}`}</span>
           <span>{book.trackingLastCommitted === null ? "—" : `第 ${String(book.trackingLastCommitted)} 章`}</span>
           <span data-open={pipeline !== null && pipeline.open > 0 ? "true" : "false"}>
             {pipeline === null ? "—" : `${String(pipeline.open)}/${String(pipeline.total)}`}

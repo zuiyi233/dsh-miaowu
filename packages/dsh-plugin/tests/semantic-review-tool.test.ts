@@ -14,7 +14,10 @@ function targetOf(path: string): FsTarget {
   return { targetKey: path, displayPath: path } as FsTarget;
 }
 
-function setup(): { agent: { session: { header: { cwd: string } }; ctx: { get: (key: string) => unknown } } } {
+function setup(): {
+  files: Map<string, string>;
+  agent: { session: { header: { cwd: string } }; ctx: { get: (key: string) => unknown } };
+} {
   const files = new Map([[`C:/book/${TARGET}`, CHAPTER]]);
   const fs = {
     resolve: async (path: string, options?: { cwd?: string }) =>
@@ -28,6 +31,7 @@ function setup(): { agent: { session: { header: { cwd: string } }; ctx: { get: (
     writeText: async (target: FsTarget, content: string) => { files.set(target.displayPath, content); }
   };
   return {
+    files,
     agent: {
       session: { header: { cwd: "C:/book" } },
       ctx: {
@@ -42,10 +46,10 @@ function setup(): { agent: { session: { header: { cwd: string } }; ctx: { get: (
 }
 
 describe("oh_story_semantic_review native tool", () => {
-  it("declares prepare/submit", () => {
+  it("declares prepare/submit/stage_fix", () => {
     const tool = createOhStorySemanticReviewTool();
     expect(tool.name).toBe(OH_STORY_SEMANTIC_REVIEW_TOOL_NAME);
-    expect(OH_STORY_SEMANTIC_REVIEW_OPS).toEqual(["prepare", "submit"]);
+    expect(OH_STORY_SEMANTIC_REVIEW_OPS).toEqual(["prepare", "submit", "stage_fix"]);
   });
 
   it("prepare returns the chapter and submit writes findings", async () => {
@@ -62,5 +66,29 @@ describe("oh_story_semantic_review native tool", () => {
     }, { agent } as unknown as ToolRunContext)) as { path: string; message: string };
     expect(submitted.path).toBe(".oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json");
     expect(submitted.message).toContain("已记录 1 条语义 finding");
+  });
+
+  it("stage_fix stores a candidate with the patched content", async () => {
+    const { files, agent } = setup();
+    const tool = createOhStorySemanticReviewTool();
+    await tool.execute({
+      op: "submit",
+      kind: "consistency",
+      target: TARGET,
+      findings: [{ level: "P2", category: "时间线", message: "时间衔接不清", evidence: "林远把铜钥匙按在桌上" }]
+    }, { agent } as unknown as ToolRunContext);
+    const record = JSON.parse(files.get("C:/book/.oh-story/semantic-review/consistency/长夜行/正文/第1章 雨夜.json")!);
+    const staged = (await tool.execute({
+      op: "stage_fix",
+      kind: "consistency",
+      target: TARGET,
+      fingerprint: record.findings[0].fingerprint,
+      content: "第1章 雨夜\n\n林远把铜钥匙按在桌上，时间对上了。\n"
+    }, { agent } as unknown as ToolRunContext)) as { message: string };
+    expect(staged.message).toContain("已登记待改候选");
+    expect(staged.message).toContain("带修复后的完整正文");
+    const candidates = JSON.parse(files.get("C:/book/.oh-story/tasks/candidates.json") ?? "{}");
+    const list = Array.isArray(candidates) ? candidates : candidates.items;
+    expect(JSON.stringify(list)).toContain("时间对上了");
   });
 });

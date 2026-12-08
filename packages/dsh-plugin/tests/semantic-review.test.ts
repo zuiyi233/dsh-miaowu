@@ -129,13 +129,16 @@ describe("semantic review to task", () => {
     ]);
     const before = store.get("C:/book/长夜行/大纲/蓝图.md");
     const staged = await stageSemanticFindingTask(realm, {
-      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: true
+      kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: true,
+      content: ["# 蓝图：第1-2章", "", "## 第1章 雨夜", "- 核心事件：林远为了找妹妹拿到铜钥匙"].join(String.fromCharCode(10))
     });
+    expect(staged.hasContent).toBe(true);
     expect(staged.title).toContain("拿钥匙缺少理由");
     expect(store.get("C:/book/长夜行/大纲/蓝图.md")).toBe(before);
     const candidates = JSON.parse(store.get("C:/book/.oh-story/tasks/candidates.json") ?? "null");
     const list = Array.isArray(candidates) ? candidates : candidates?.items;
     expect(JSON.stringify(list)).toContain("semantic-fix");
+    expect(JSON.stringify(list)).toContain("林远为了找妹妹拿到铜钥匙");
     await expect(stageSemanticFindingTask(realm, {
       kind: "blueprint", target: "长夜行/大纲/蓝图.md", fingerprint: submitted.accepted[0]!.fingerprint, confirm: false
     })).rejects.toThrow(/confirm/u);

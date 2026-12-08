@@ -74,7 +74,7 @@ const SEED = {
     schemaVersion: 1,
     books: [{ name: "长夜行", score: 92, structureScore: 100, modelScore: 80, scoreSource: "model" }]
   }),
-  "C:/book/.oh-story/benchmark/新书/推荐.json": JSON.stringify({ pick: { main: "长夜行", secondary: [] } }),
+  "C:/book/.oh-story/benchmark/新书/推荐.json": JSON.stringify({ pick: { main: "长夜行", secondary: [] }, books: [{ name: "长夜行", semanticBasis: "deadbeefdeadbeef" }] }),
   "C:/book/.oh-story/semantic-review/consistency/拆文库/长夜行/正文/第1章 雨夜.json": JSON.stringify({
     schemaVersion: 1, kind: "consistency", target: "拆文库/长夜行/正文/第1章 雨夜.md", submittedAt: "2026-12-08T10:00:00.000Z",
     findings: [{ fingerprint: "a", level: "P2", category: "时间线", message: "x", evidence: "第一章", line: 1, dismissed: false },
@@ -106,7 +106,7 @@ describe("creative index", () => {
     expect(library).toMatchObject({
       layout: "library", chapters: 2, latestChapter: "第2章 钥匙.md", stagesCompleted: 2, stagesTotal: 6,
       quality: { score: 92, modelScore: 80, source: "model" },
-      benchmark: { slug: "新书", role: "main" },
+      benchmark: { slug: "新书", role: "main", stale: true },
       foreshadows: { planned: 1, planted: 1, resolved: 1 },
       semanticOpen: 1,
       pipeline: { chapterPath: "拆文库/长夜行/正文/第2章 钥匙.md", open: 1, total: 2 },

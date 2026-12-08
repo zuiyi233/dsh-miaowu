@@ -52,18 +52,18 @@
     },
     {
       "path": "skills/benchmark/scripts/benchmark_brief.mjs",
-      "sha256": "fd65d8c6dd51c75d5c3c3f62743ee9411b973be0359c14394b8482ef571f9a11",
-      "bytes": 7899
+      "sha256": "1408a8260de1845d85be02282b7011caca4074c4d9f5b37e052e41709fe9ff46",
+      "bytes": 8638
     },
     {
       "path": "skills/benchmark/scripts/benchmark_recommend.mjs",
-      "sha256": "cac484a19f4bd1b557f2cb9204728245fd3fde3f09fb638c99621881d64dad5d",
-      "bytes": 50242
+      "sha256": "dbcedeaa637cbb567590ca66570d7788050e18ade6abbf20ecc1df24063652b2",
+      "bytes": 52248
     },
     {
       "path": "skills/benchmark/SKILL.md",
-      "sha256": "11f0b755ac2717c46820e5e308e09236120187d43ad9c7a5a61b21b7571c4c26",
-      "bytes": 11267
+      "sha256": "c19fd7f7c2aa49dd5f37845f9aa95eeae3e75a55c0f2f528111aa6836349345f",
+      "bytes": 11463
     },
     {
       "path": "skills/finalize/references/完结结算清单.md",
@@ -152,11 +152,11 @@
     },
     {
       "path": "skills/writing-ops/SKILL.md",
-      "sha256": "884c8bf3ee1ffc7988e29b70d73590d66304d936213dee0c8f75cdd3f231b824",
-      "bytes": 5968
+      "sha256": "d42fc76e3e971b3a14a3d92f67d087f8383202e15b91377b4758a6a18b09c770",
+      "bytes": 6243
     }
   ],
-  "generatedAt": "2026-12-08T11:47:45.469Z",
+  "generatedAt": "2026-12-08T12:13:48.479Z",
   "package": "@dsh-miaowu/knowledge-dsh-miaowu",
   "schemaVersion": 1,
   "selfOwned": true,
@@ -169,5 +169,5 @@
     "worldbuilding",
     "writing-ops"
   ],
-  "version": "0.9.0"
+  "version": "0.10.0"
 }

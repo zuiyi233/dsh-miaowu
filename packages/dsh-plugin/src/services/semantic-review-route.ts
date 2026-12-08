@@ -39,7 +39,8 @@ export async function handleSemanticReviewRequest(
         kind: body.kind,
         target: body.target,
         fingerprint: body.fingerprint,
-        confirm: true
+        confirm: true,
+        content: body.content
       }));
       return true;
     }

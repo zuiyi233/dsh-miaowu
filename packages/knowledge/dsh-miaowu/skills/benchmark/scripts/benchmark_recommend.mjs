@@ -331,6 +331,28 @@ export function parseSemantic(text) {
   return { books, warnings };
 }
 
+async function loadOpportunities(root) {
+  const raw = await readHead(path.join(root, ".oh-story", "market-map", "机会图谱.json"));
+  if (raw === null) return { gaps: [], saturation: [], warnings: [] };
+  try {
+    const payload = JSON.parse(raw.text);
+    const gaps = (Array.isArray(payload.gaps) ? payload.gaps : [])
+      .filter((gap) => typeof gap?.positioning === "string" && typeof gap?.why === "string")
+      .map((gap) => ({
+        positioning: gap.positioning,
+        why: gap.why,
+        evidence: Array.isArray(gap.evidence) ? gap.evidence.filter((name) => typeof name === "string") : [],
+        confidence: ["high", "medium", "low"].includes(gap.confidence) ? gap.confidence : "medium"
+      }));
+    const saturation = (Array.isArray(payload.saturation) ? payload.saturation : [])
+      .filter((item) => typeof item?.genre === "string" && typeof item?.note === "string")
+      .map((item) => ({ genre: item.genre, note: item.note }));
+    return { gaps, saturation, warnings: [] };
+  } catch {
+    return { gaps: [], saturation: [], warnings: ["机会图谱.json 不是合法 JSON，已忽略选题缺口"] };
+  }
+}
+
 async function loadSemantic(root, slug) {
   const file = path.join(root, BENCHMARK_ROOT, slug, SEMANTIC_FILE);
   const raw = await readHead(file);
@@ -878,7 +900,7 @@ function renderScan(books, result) {
   return `${lines.join("\n")}\n`;
 }
 
-function renderCard({ newBookName, profile, pick, eligible, excluded }) {
+function renderCard({ newBookName, profile, pick, eligible, excluded, opportunities = null }) {
   const lines = [];
   const main = pick.main;
   lines.push(`# 对标基准卡：${newBookName || "（未指定新书）"}`, "");
@@ -925,6 +947,19 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
     lines.push("");
   }
 
+  if (opportunities !== null && opportunities.gaps.length > 0) {
+    lines.push("## 选题机会（来自 机会图谱）", "");
+    for (const gap of opportunities.gaps) {
+      lines.push(`- ${gap.positioning}（置信度 ${gap.confidence}）：${gap.why}`);
+      if (gap.evidence.length > 0) lines.push(`  - 依据：${gap.evidence.join("、")}`);
+    }
+    lines.push("", "> 选题机会只提示市场缺位，不等于本书定位；对标仍是结构参考，不搬内容。", "");
+  }
+  if (opportunities !== null && opportunities.saturation.length > 0) {
+    lines.push("## 题材饱和度", "");
+    for (const item of opportunities.saturation) lines.push(`- ${item.genre}：${item.note}`);
+    lines.push("");
+  }
   lines.push("## 禁用清单", "");
   lines.push("- 不得复刻：专有名词、角色关系、事件顺序、标志性台词、原文句子");
   lines.push("- 不得把对标书条目抄进本书 `设定/`；只借结构位与参数");
@@ -1032,6 +1067,7 @@ async function run(args) {
   const extraExclude = args.exclude ? args.exclude.split(/[,，、]/u).map((part) => part.trim()).filter(Boolean) : [];
   const slug = newBookName || "_workspace";
   const semantic = await loadSemantic(root, slug);
+  const opportunities = await loadOpportunities(root);
 
   const books = [];
   for (const name of entries) {
@@ -1049,7 +1085,7 @@ async function run(args) {
   const eligible = books.filter((book) => book.gates.length === 0).sort(compareCandidates);
   const excluded = books.filter((book) => book.gates.length > 0);
   const pick = selectBooks(books, profile);
-  const warnings = sortedUnique([...profileWarnings, ...semantic.warnings, ...pick.warnings, ...eligible.flatMap((book) => book.warnings)]);
+  const warnings = sortedUnique([...profileWarnings, ...semantic.warnings, ...opportunities.warnings, ...pick.warnings, ...eligible.flatMap((book) => book.warnings)]);
 
   if (args.command === "scan") {
     process.stdout.write(args.json
@@ -1086,10 +1122,11 @@ async function run(args) {
       books: [...semantic.books.keys()],
       warnings: semantic.warnings
     },
+    opportunities,
     pick: { main: pick.main?.name ?? null, secondary: pick.secondary.map((book) => book.name), warnings },
     cardPath: `${BENCHMARK_ROOT.split(path.sep).join("/")}/${slug}/基准卡.md`
   };
-  const card = renderCard({ newBookName: newBookName || (bookArg ? path.basename(bookArg) : ""), profile, pick, eligible, excluded });
+  const card = renderCard({ newBookName: newBookName || (bookArg ? path.basename(bookArg) : ""), profile, pick, eligible, excluded, opportunities });
 
   if (!args.dryRun) {
     const dir = path.join(root, BENCHMARK_ROOT, slug);

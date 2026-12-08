@@ -30,12 +30,12 @@
 | 有声剧（N4-D） | 小说工作台「有声剧」面板 + `/oh-story/audiobook/*` | 需 TTS 服务；混音/字幕/M4B/发布包/波形需 ffmpeg/ffprobe；外部素材生成需 ComfyUI 配置 | `有声剧/` 项目、脚本、音频、`素材/`、`封面/`、`字幕/`、`发布/`；`.oh-story/audiobook/` 缓存、时长、波形、任务、审计与导出临时目录；旁白 + 多角色、逐段指派、cue 时间轴、响度归一、M4B 与发布清单、整书批量、显式续跑、审计、孤儿治理、时长质检与波形 |
 | `worldbuilding` / `publishing` / `finalize` | 三个自有 Skills | 随插件可用 | 通过 Skills 目录发现，`/worldbuilding` 等入口 |
 | 对标选书（`benchmark`） | 自有 Skill + 确定性推荐脚本 + 工作台「对标」只读面板 | 随插件可用 | 只读 `拆文库/` 元数据，产物写 `.oh-story/benchmark/`：候选体检、1 主 + ≤2 副推荐（题材分与副对标互补优先用模型写的 `语义评估.json`，缺失时才退回关键词/结构预筛并在卡片标注）、基准卡（借什么/禁什么）；工作台「对标」面板只读展示推荐与基准卡；`benchmark-profile.json` 可调权重与门槛，`pnpm test:benchmark` 覆盖 |
-| 拆文运营（`analysis-ops`） | 自有 Skill + 四个确定性脚本 + 模型质量分 | 随插件可用 | 补拆排期/任务包/执行账本、拆文质量分（结构 + 模型 60/40，标 `scoreSource`）、题材-结构图谱、选题机会图谱（模型缺口 + 数据合并）；产物写 `.oh-story/analysis-plan/`、`analysis-quality/`、`market-map/` |
+| 拆文运营（`analysis-ops`） | 自有 Skill + 四个确定性脚本 + 模型质量分 | 随插件可用 | 补拆排期/任务包/执行账本、拆文质量分（结构 + 模型 60/40，标 `scoreSource`）、题材-结构图谱、选题机会图谱（模型缺口 + 数据合并，并进入基准卡/任务包）；产物写 `.oh-story/analysis-plan/`、`analysis-quality/`、`market-map/` |
 | 写作运营（`writing-ops`） | 自有 Skill + 四个脚本 | 随插件可用 | 细纲七字段蓝图草案与校验、单章文风校准、节奏检查；不改正文、不替作者拍板 |
-| 创作总览 / 章节收尾链 | 服务 `creative-index` + `chapter-pipeline` + 工作台「创作总览」 | 随插件可用 | 汇总每本书的阶段/质量/对标/追踪/待审；正文保存后生成五步收尾链，工具提交与追踪写入推进状态 |
+| 创作总览 / 章节收尾链 | 服务 `creative-index` + `chapter-pipeline` + 工作台「创作总览」 | 随插件可用 | 汇总每本书的阶段/质量/对标/追踪/待审，并按 basis 标出过期的对标卡；正文保存后生成五步收尾链，工具提交与追踪写入推进状态 |
 | 写作上下文包 | 工具 `oh_story_chapter_context` | 随插件可用 | 按书 + 章号组装蓝图段落、上一章结尾、到期伏笔、基准参数与未关闭语义 findings；只读 |
 | 写后自动记录 + 伏笔语义核对 | 插件服务 `auto-review` + 工具 `oh_story_foreshadow_review` | 随插件可用 | 保存后记录字数/段长/对话比与一致性摘要；伏笔候选由模型语义判断提交（逐字证据校验），写 `.oh-story/auto-review/`；不改 `foreshadows.json`、不回滚正文 |
-| 语义审阅（一致性/蓝图） | 工具 `oh_story_semantic_review` + 工作台「语义审阅」面板 | 随插件可用 | 模型按语义提交带逐字证据的 findings；规则结果并列展示；面板可定位证据行、逐条忽略；写 `.oh-story/semantic-review/`，不改目标文件 |
+| 语义审阅（一致性/蓝图） | 工具 `oh_story_semantic_review` + 工作台「语义审阅」面板 | 随插件可用 | 模型按语义提交带逐字证据的 findings；规则结果并列展示；面板可定位证据行、逐条忽略或登记待改（`stage_fix` 带补丁正文时可直接应用）；写 `.oh-story/semantic-review/`，不改目标文件 |
 | 融合前置（`fusion`） | 自有 Skill + 确定性对照脚本 | 随插件可用 | 只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写 `融合/{slug}/`：冲突清单、人物/设定/剧情三张对照表、决策记录、`_progress.md`；脚本 `fusion_compare.mjs` 零模型调用、`pnpm test:fusion` 覆盖 |
 | ComfyUI 本地接入 | 短剧生产适配器 + `oh_story_comfyui` 工具 | 需外部配置 | 本机或局域网 ComfyUI 服务 + API-format 工作流；有声剧的外部素材生成复用同一工具（`ComfyUiMusicProvider`），未配置时素材生成路由返回 503 |
 | 喵呜小说工坊 | DSH Agent 预设 | 需手动安装 | 源码 checkout 运行 `pnpm --filter @dsh-miaowu/dsh preset:install` |

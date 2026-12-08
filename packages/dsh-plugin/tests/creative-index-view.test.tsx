@@ -15,7 +15,7 @@ const PAYLOAD: CreativeIndexPayload = {
       stagesCompleted: 6,
       stagesTotal: 6,
       quality: { score: 92, modelScore: 80, source: "model" },
-      benchmark: { slug: "新书", role: "main" },
+      benchmark: { slug: "新书", role: "main", stale: true },
       trackingLastCommitted: 10,
       foreshadows: { planned: 1, planted: 2, resolved: 0 },
       semanticOpen: 2,
@@ -51,7 +51,7 @@ describe("CreativeIndexView", () => {
     expect(html).toContain("长夜行");
     expect(html).toContain("6/6");
     expect(html).toContain("92 语义");
-    expect(html).toContain("主对标");
+    expect(html).toContain("主对标（过期）");
     expect(html).toContain("第 10 章");
     expect(html).toContain("2/5");
     expect(html).toContain("收尾链");

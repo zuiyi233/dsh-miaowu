@@ -85,6 +85,7 @@ node {skill根}/scripts/benchmark_recommend.mjs recommend --root "{工作区}" -
 
 可选：`--preset style-first|structure-first|velocity`、`--exclude "书A,书B"`、`--genre`、`--platform`、`--target-chapters`、`--json`、`--dry-run`。
 
+- 若 `.oh-story/market-map/机会图谱.json` 存在，基准卡会多出「选题机会/题材饱和度」两节；它只提示市场缺位，不改变对标选择，也不代表本书定位。
 - 读 `推荐.json` 的 `semantic` 与每本 `genreSource`：`model` 表示用了语义评估；`keyword` 表示该本缺语义分数、只做了关键词粗排。有 `keyword` 就补 `语义评估.json` 后重跑，不要直接向作者推荐。
 
 - 产物：`.oh-story/benchmark/{slug}/推荐.json` 与 `基准卡.md`。

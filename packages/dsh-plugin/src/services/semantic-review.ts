@@ -340,8 +340,8 @@ export async function listSemanticReviews(realm: WorkspaceRealm, kindInput?: unk
 /** 把一条审阅 finding 登记成待改候选（不写目标文件，作者在任务面板确认后才应用）。 */
 export async function stageSemanticFindingTask(
   realm: WorkspaceRealm,
-  input: { readonly kind: unknown; readonly target: unknown; readonly fingerprint: unknown; readonly confirm: unknown }
-): Promise<{ readonly candidateId: string; readonly title: string; readonly target: string }> {
+  input: { readonly kind: unknown; readonly target: unknown; readonly fingerprint: unknown; readonly confirm: unknown; readonly content?: unknown }
+): Promise<{ readonly candidateId: string; readonly title: string; readonly target: string; readonly hasContent: boolean }> {
   if (input.confirm !== true) throw new Error("登记待改需要 confirm: true");
   const kind = assertKind(input.kind);
   const target = sanitizeTarget(asString(input.target));
@@ -352,13 +352,23 @@ export async function stageSemanticFindingTask(
   const finding = record.findings.find((item) => item.fingerprint === fingerprint);
   if (finding === undefined) throw new Error(`记录里没有 fingerprint=${fingerprint}`);
   if (finding.dismissed) throw new Error("这条 finding 已被忽略，先恢复再登记");
+  const content = asString(input.content);
+  if (content !== "" && content.trim() === "") throw new Error("content 不能只有空白");
+  const payload: Record<string, unknown> = {
+    findingFingerprint: fingerprint,
+    kind,
+    message: finding.message,
+    evidence: finding.evidence,
+    suggestion: finding.suggestion ?? null
+  };
+  if (content !== "") payload.content = content;
   const candidate = await stageCandidateRecord(realm, {
     kind: "semantic-fix",
     title: `[${finding.level}] ${finding.message}`,
     description: [finding.category, finding.suggestion ?? "", `证据：${finding.evidence}`].filter((part) => part !== "").join("；"),
     target,
-    payload: { findingFingerprint: fingerprint, kind, message: finding.message, evidence: finding.evidence, suggestion: finding.suggestion ?? null },
+    payload,
     runId: undefined
   });
-  return { candidateId: candidate.id, title: candidate.title, target };
+  return { candidateId: candidate.id, title: candidate.title, target, hasContent: content !== "" };
 }

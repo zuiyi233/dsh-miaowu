@@ -5,6 +5,22 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第六批：关联功能收尾（过期标记、选题接入、补丁候选、真实面板冒烟）
+
+- **对标卡过期**：创作索引按与 `benchmark_recommend` 同口径的 `semanticBasis`（六个拆文产物 + 索引章数）比对 `推荐.json` 记录的 basis；不一致时该本对标标 `stale`，总览显示「主对标（过期）」。
+- **选题接入 benchmark**：`benchmark_recommend` 读 `.oh-story/market-map/机会图谱.json`，基准卡追加「选题机会/题材饱和度」，`推荐.json` 带 `opportunities`；`benchmark_brief` 任务包追加「选题提示」。
+- **可应用补丁候选**：`oh_story_semantic_review` 新增 `op:"stage_fix"`，除 fingerprint 外必须给 `content`（修复后的完整正文），候选 payload 带 content，作者可在任务面板直接应用；面板「登记待改」不带 content 时只作问题记录。
+- **真实 dsh web 冒烟**：在隔离 `DSH_HOME` 里 pack + 安装插件、起真实 `dsh web`、Playwright 打开工作台，点击「创作总览」「语义审阅」，两个面板都读到真实数据（总览 6 本书；语义审阅显示「定位第 21 行 / 登记待改 / 忽略」），截图落在 `~/.capy/work/panel-smoke/`。
+- **过程中修的真实 bug**：扩展路由段必须与注册名一致，`/oh-story/index` 改成 `/oh-story/creative-index` 才被扩展缝分发，否则客户端收到 `not found`。
+
+### 真机验证（2026-12-08）
+
+- **面板**：`creative-index.png` / `semantic-review.png` 均为真实 `dsh web` 页面；无 pageerror/console error。
+- **过期**：未改拆文产物的四本 basis 比对为 fresh；单测覆盖 basis 不一致 → stale。
+- **选题**：真机机会图谱的「都市异能 + 规则怪谈」进入推荐 payload 与卡片（单测）；brief 也会带选题提示。
+- **补丁**：stage_fix 候选 payload 含完整正文，目标文件未改；工具/服务测试覆盖。
+- **测试**：全量 `pnpm verify` 结果见提交记录。
+
 ## 2026-12-08 第五批：关联功能（索引、收尾链、写作上下文、失效、审阅转候选、选题机会）
 
 - **创作索引**：`GET /oh-story/index` 与工作台「创作总览」把每本书的拆文阶段、质量分、对标角色、正文/最新章节、追踪、伏笔、语义待审与最近收尾链压成一张只读表；每次请求重建，坏文件跳过。
