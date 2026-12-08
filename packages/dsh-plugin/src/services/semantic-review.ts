@@ -210,6 +210,18 @@ export async function prepareSemanticReview(
   return { prepared, message: renderPrepared(prepared) };
 }
 
+/** 单条审阅记录：只读目标自己的文件，不扫描整个目录；锚点状态随读取解析。 */
+export async function readSemanticReview(
+  realm: WorkspaceRealm,
+  kindInput: unknown,
+  targetInput: unknown
+): Promise<SemanticReviewRecord | null> {
+  const kind = assertKind(kindInput);
+  const target = sanitizeTarget(asString(targetInput));
+  const record = await loadSemanticRecord(realm, kind, target);
+  return record === null ? null : resolveRecordAnchors(realm, record);
+}
+
 export async function submitSemanticReview(
   realm: WorkspaceRealm,
   kindInput: unknown,

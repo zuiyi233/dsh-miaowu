@@ -5,7 +5,7 @@
 import type { WorkspaceRealm } from "../workspace-route.js";
 import { buildCreativeIndex } from "./creative-index.js";
 import { loadForeshadows, overdueReminders, selectReminders } from "./foreshadows.js";
-import { listSemanticReviews } from "./semantic-review.js";
+import { readSemanticReview } from "./semantic-review.js";
 import { pendingForeshadowItems } from "./auto-review.js";
 import {
   CHAPTER_GATE_SCHEMA_VERSION,
@@ -94,8 +94,7 @@ export async function buildChapterGate(
   if (chapterPath === null) {
     reasons.push({ code: "chapter-missing", severity: "block", message: `没有找到第 ${String(chapter)} 章的正文文件。` });
   } else {
-    const reviews = await listSemanticReviews(realm, "consistency");
-    const record = reviews.records.find((item) => item.target === chapterPath) ?? null;
+    const record = await readSemanticReview(realm, "consistency", chapterPath);
     if (record === null) {
       reasons.push({ code: "semantic-missing", severity: "warn", message: "本章还没有提交语义审阅。", path: chapterPath });
     } else {
