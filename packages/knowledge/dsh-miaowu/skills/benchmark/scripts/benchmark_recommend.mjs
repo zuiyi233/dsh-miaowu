@@ -28,6 +28,7 @@ export const SIDECAR_SCHEMA_VERSION = 1;
 export const LIBRARY_DIR = "拆文库";
 export const BENCHMARK_ROOT = path.join(".oh-story", "benchmark");
 export const MAX_READ_BYTES = 200 * 1024;
+export const SEMANTIC_FILE = "语义评估.json";
 export const PLOT_TYPES = [
   "主线", "爱情", "成长", "复仇", "寻宝", "悬疑", "战斗", "权谋", "修炼", "危机", "谜团", "日常", "其他"
 ];
@@ -282,6 +283,54 @@ export function parseTags({ emotionText, rhythmText, plotTexts }) {
     }
   }
   return { tags: sortedUnique([...tags]), labels };
+}
+
+function semanticScore(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : null;
+}
+
+/**
+ * 模型产出的语义评估（`.oh-story/benchmark/{slug}/语义评估.json`）：
+ * 题材契合 genre 与副对标互补 complement 都由模型判断，脚本只做范围校验与合并。
+ */
+export function parseSemantic(text) {
+  if (!text) {
+    return { books: new Map(), warnings: ["未找到 语义评估.json：题材匹配仍是关键词预筛，正式选书前先让模型写语义评估"] };
+  }
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    return { books: new Map(), warnings: ["语义评估.json 不是合法 JSON，已退回关键词预筛"] };
+  }
+  const books = new Map();
+  const warnings = [];
+  const entries = typeof payload?.books === "object" && payload.books !== null && !Array.isArray(payload.books) ? payload.books : {};
+  for (const [name, value] of Object.entries(entries)) {
+    if (typeof value !== "object" || value === null) continue;
+    const genre = semanticScore(value.genre);
+    const complement = semanticScore(value.complement);
+    if (genre === null && complement === null) {
+      warnings.push(`语义评估.json 的 ${name} 没有可用分数，已忽略`);
+      continue;
+    }
+    books.set(name, {
+      genre,
+      complement,
+      rationale: typeof value.rationale === "string" ? value.rationale : "",
+      confidence: ["high", "medium", "low"].includes(value.confidence) ? value.confidence : "medium"
+    });
+  }
+  if (books.size === 0) warnings.push("语义评估.json 没有可用评分，已退回关键词预筛");
+  return { books, warnings };
+}
+
+async function loadSemantic(root, slug) {
+  const file = path.join(root, BENCHMARK_ROOT, slug, SEMANTIC_FILE);
+  const raw = await readHead(file);
+  return raw === null
+    ? { books: new Map(), warnings: ["未找到 语义评估.json：题材匹配仍是关键词预筛，正式选书前先让模型写语义评估"], path: file }
+    : { ...parseSemantic(raw.text), path: file };
 }
 
 function median(values) {
@@ -551,15 +600,24 @@ export function scoreBook(book, profile) {
   const warnings = [];
   const profileGenre = normalizeGenreText(profile.genre.join("/"));
   const bookGenre = normalizeGenreText(book.genreText);
+  const semanticGenre = semanticScore(book.semantic?.genre);
   let genreScore;
-  if (profileGenre.length === 0) {
-    genreScore = 50;
-    warnings.push("未配置目标题材，题材匹配按 50 分中性处理");
+  let genreSource;
+  if (semanticGenre !== null) {
+    genreScore = semanticGenre;
+    genreSource = "model";
   } else {
-    const matched = genreHits(profileGenre, bookGenre);
-    const platformHit = profile.platform && book.platform && (book.platform.includes(profile.platform) || profile.platform.includes(book.platform)) ? 1 : 0;
-    if (!book.platform) warnings.push("书侧缺目标平台，平台加分记 0");
-    genreScore = round(80 * (matched / profileGenre.length) + 20 * platformHit);
+    genreSource = "keyword";
+    if (profileGenre.length === 0) {
+      genreScore = 50;
+      warnings.push("未配置目标题材，题材匹配按 50 分中性处理");
+    } else {
+      const matched = genreHits(profileGenre, bookGenre);
+      const platformHit = profile.platform && book.platform && (book.platform.includes(profile.platform) || profile.platform.includes(book.platform)) ? 1 : 0;
+      if (!book.platform) warnings.push("书侧缺目标平台，平台加分记 0");
+      genreScore = round(80 * (matched / profileGenre.length) + 20 * platformHit);
+      warnings.push("题材分是关键词预筛（没有语义评估），只作粗排");
+    }
   }
 
   const emCount = book.tags.filter((tag) => /^EM-/u.test(tag)).length;
@@ -625,6 +683,8 @@ export function scoreBook(book, profile) {
     style: styleScore,
     scale: scaleScore
   };
+  book.semanticGenre = semanticGenre;
+  book.genreSource = genreSource;
   const weightTotal = DIMENSIONS.reduce((sum, key) => sum + (profile.weights[key] > 0 ? profile.weights[key] : 0), 0);
   const total = weightTotal > 0
     ? round(DIMENSIONS.reduce((sum, key) => sum + scores[key] * (profile.weights[key] > 0 ? profile.weights[key] : 0), 0) / weightTotal)
@@ -661,15 +721,18 @@ export function selectBooks(scored, profile) {
         const difference = structureDifference(main, candidate);
         const diversity = selected.every((picked) => structureDifference(picked, candidate).total >= 15);
         if (!diversity) continue;
-        const rank = 0.5 * candidate.scores.total + 0.5 * difference.total;
+        const semanticComplement = semanticScore(candidate.semantic?.complement);
+        const complement = semanticComplement ?? difference.total;
+        const rank = 0.5 * candidate.scores.total + 0.5 * complement;
         if (!best || rank > best.rank || (rank === best.rank && candidate.name < best.book.name)) {
-          best = { book: candidate, rank, complement: difference.total, parts: difference.parts };
+          best = { book: candidate, rank, complement, parts: difference.parts, source: semanticComplement === null ? "structure" : "model" };
         }
       }
       if (!best) break;
       selected.push(best.book);
       best.book.complement = best.complement;
       best.book.complementParts = best.parts;
+      best.book.complementSource = best.source;
     }
   }
   if (main && selected.length < 2) warnings.push(`副对标只找到 ${selected.length} 本：其余候选与已选书同质或不存在`);
@@ -789,6 +852,10 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
   const main = pick.main;
   lines.push(`# 对标基准卡：${newBookName || "（未指定新书）"}`, "");
   lines.push("> 由 benchmark_recommend.mjs 生成；登记与复制仍由 story-long-write 执行。", "");
+  const modelJudged = [...eligible, ...excluded].some((book) => book.genreSource === "model");
+  lines.push(modelJudged
+    ? "> 题材匹配来自模型语义评估（语义评估.json）。"
+    : "> 题材匹配是关键词预筛：没有 语义评估.json，正式选书前先让模型补语义评估后重跑。", "");
   if (!main) {
     lines.push("## 主对标书：无", "", "当前没有文风可用的候选。先补拆，再用 `--preset style-first` 重跑。", "");
   } else {
@@ -810,7 +877,8 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
   }
 
   for (const book of pick.secondary) {
-    lines.push(`## 副对标：${book.name}（补差异 ${book.complement ?? 0}%）`, "");
+    const sourceLabel = book.complementSource === "model" ? "模型语义互补" : "结构差异";
+    lines.push(`## 副对标：${book.name}（补差异 ${book.complement ?? 0}% · ${sourceLabel}）`, "");
     const parts = book.complementParts;
     const breakdown = parts === undefined || parts === null
       ? ""
@@ -846,7 +914,8 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
     if (book.gates.length > 0) {
       lines.push(`- ${book.name}：剔除（${book.gates.map((gate) => `${gate.code}: ${gate.detail}`).join("；")}）`);
     } else {
-      lines.push(`- ${book.name}：${book.scores.total} 分（题材 ${book.scores.genre} / 框架 ${book.scores.framework} / 节奏 ${book.scores.rhythm} / 文风 ${book.scores.style} / 规模 ${book.scores.scale}）`);
+      const genreMark = book.genreSource === "model" ? "〔语义〕" : "〔关键词预筛〕";
+      lines.push(`- ${book.name}：${book.scores.total} 分（题材 ${book.scores.genre}${genreMark} / 框架 ${book.scores.framework} / 节奏 ${book.scores.rhythm} / 文风 ${book.scores.style} / 规模 ${book.scores.scale}）`);
     }
   }
   lines.push("", `> 生效配置：preset=${profile.preset}，权重 ${JSON.stringify(profile.weights)}。分数只用于排序与解释，不是对书的质量评价。`, "");
@@ -930,10 +999,14 @@ async function run(args) {
 
   const { profile, source, newBookName, bookArg, warnings: profileWarnings } = await loadProfile({ root, args });
   const extraExclude = args.exclude ? args.exclude.split(/[,，、]/u).map((part) => part.trim()).filter(Boolean) : [];
+  const slug = newBookName || "_workspace";
+  const semantic = await loadSemantic(root, slug);
 
   const books = [];
   for (const name of entries) {
-    books.push(await gatherBook({ library, name, newBookName, workspaceRoot: root }));
+    const book = await gatherBook({ library, name, newBookName, workspaceRoot: root });
+    book.semantic = semantic.books.get(name) ?? null;
+    books.push(book);
   }
   for (const book of books) {
     book.gates = await applyGates(book, { profile, newBookName, workspaceRoot: root, extraExclude });
@@ -945,7 +1018,7 @@ async function run(args) {
   const eligible = books.filter((book) => book.gates.length === 0).sort(compareCandidates);
   const excluded = books.filter((book) => book.gates.length > 0);
   const pick = selectBooks(books, profile);
-  const warnings = sortedUnique([...profileWarnings, ...pick.warnings, ...eligible.flatMap((book) => book.warnings)]);
+  const warnings = sortedUnique([...profileWarnings, ...semantic.warnings, ...pick.warnings, ...eligible.flatMap((book) => book.warnings)]);
 
   if (args.command === "scan") {
     process.stdout.write(args.json
@@ -960,7 +1033,6 @@ async function run(args) {
     return 2;
   }
 
-  const slug = newBookName || "_workspace";
   assertInside(root, path.join(root, BENCHMARK_ROOT, slug));
   const payload = {
     schemaVersion: SCHEMA_VERSION,
@@ -978,6 +1050,11 @@ async function run(args) {
       source
     },
     books: [...eligible, ...excluded].map(toJsonBook),
+    semantic: {
+      path: path.relative(root, semantic.path).split(path.sep).join("/"),
+      books: [...semantic.books.keys()],
+      warnings: semantic.warnings
+    },
     pick: { main: pick.main?.name ?? null, secondary: pick.secondary.map((book) => book.name), warnings },
     cardPath: `${BENCHMARK_ROOT.split(path.sep).join("/")}/${slug}/基准卡.md`
   };
@@ -1005,12 +1082,15 @@ function toJsonBook(book) {
     status: book.gates.length === 0 ? "eligible" : "excluded",
     gates: book.gates,
     scores: book.scores,
+    genreSource: book.genreSource ?? "keyword",
+    semantic: book.semantic ?? null,
     styleUsable: book.styleUsable,
     totals: book.totals,
     genre: book.genreText,
     platform: book.platform,
     tags: book.tags,
     complement: book.complement ?? null,
+    complementSource: book.complementSource ?? null,
     complementParts: book.complementParts ?? null,
     evidence: [book.evidence.genre, book.evidence.platform, book.evidence.chapters, book.evidence.payoff, book.evidence.style, book.evidence.stages]
       .filter(Boolean)

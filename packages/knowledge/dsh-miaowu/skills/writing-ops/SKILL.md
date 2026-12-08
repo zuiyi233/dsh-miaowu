@@ -51,6 +51,15 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 - `rhythm_check`：读完本卷正文，对比章长中位、明显偏短的章、卷章数是否超基准；有偏差退出码 2。
 - 两者都只读，不改稿；校验不过先修蓝图/正文，再谈写作阶段推进。
 
+## 2.2 写后伏笔语义核对（模型判断）
+
+正文保存后插件会写 `.oh-story/auto-review/{书}/latest.json` 并挂 `foreshadowReview.status = "pending"`；如果清单里有 `planned/planted` 伏笔，DSH 会在写后提醒里给出 `oh_story_foreshadow_review`。
+
+- `op: "prepare"`：读本章正文与待核对清单（`chapter` 传 `书目录/正文/第X章 ….md`）。
+- 你逐条按语义判断：本章是否**埋设**（planted）、**呼应/兑现**（echoed）或**确实没出现**（absent）。不要按标题字面匹配，也不要因为标题没出现就判 absent。
+- `op: "submit"`：planted/echoed 必须附本章原文的**逐字引用**作为 `evidence`；插件会校验引用确实在正文里，并写 `.oh-story/auto-review/{书}/{章}.json`。脚本不判断语义，只校验证据与落盘。
+- 提交只形成候选，`foreshadows.json` 不动；作者确认（`POST /oh-story/auto-review/confirm`）后才把条目置 `planted`。
+
 ## 3. 接缝
 
 - 蓝图草案交给 `story-long-write` 的细纲流程；写入前跑 `outline_view.js --check --strict`。

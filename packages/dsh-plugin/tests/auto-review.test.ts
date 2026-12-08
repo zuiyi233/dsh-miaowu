@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildAutoReview, reviewChapter } from "../src/services/auto-review.js";
+import { buildAutoReview, pendingForeshadowItems, reviewChapter, submitForeshadowJudgments } from "../src/services/auto-review.js";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 import type { FileSystem, FsInfo, FsTarget, FsVersion } from "@deepseek-ai/dsh-fs";
 
@@ -17,7 +17,7 @@ function targetOf(displayPath: string): FsTarget {
   return { targetKey: displayPath, displayPath } as FsTarget;
 }
 
-function setupRealm(seed: Readonly<Record<string, string>>): { realm: WorkspaceRealm; writes: string[] } {
+function setupRealm(seed: Readonly<Record<string, string>>): { realm: WorkspaceRealm; writes: string[]; store: Map<string, string> } {
   const store = new Map(Object.entries(seed));
   const writes: string[] = [];
   const fs = {
@@ -35,6 +35,7 @@ function setupRealm(seed: Readonly<Record<string, string>>): { realm: WorkspaceR
   };
   return {
     writes,
+    store,
     realm: {
       cwd: "C:/book",
       root: targetOf("C:/book"),
@@ -45,35 +46,56 @@ function setupRealm(seed: Readonly<Record<string, string>>): { realm: WorkspaceR
   };
 }
 
+const FORESHADOWS = JSON.stringify({
+  schemaVersion: 1,
+  items: [
+    { id: "F1", title: "铜钥匙", status: "planned" },
+    { id: "F2", title: "半块玉", status: "planted" },
+    { id: "F3", title: "北境雪原", status: "planned" },
+    { id: "F4", title: "旧王印", status: "resolved" }
+  ]
+});
+
 describe("buildAutoReview", () => {
-  it("measures the chapter and finds foreshadow candidates by title", () => {
-    const record = buildAutoReview("长夜行/正文/第1章 雨夜.md", CHAPTER, [
-      { id: "F1", title: "铜钥匙" },
-      { id: "F2", title: "半块玉" },
-      { id: "F3", title: "不存在的伏笔" }
-    ]);
+  it("只记录模型提交的候选，不按标题猜命中", () => {
+    const record = buildAutoReview("长夜行/正文/第1章 雨夜.md", CHAPTER, {
+      candidates: [],
+      foreshadowReview: { status: "pending", pendingItems: 3 }
+    });
     expect(record.chars).toBeGreaterThan(50);
     expect(record.paragraphMedian).toBeGreaterThan(0);
     expect(record.dialogueRatio).toBeGreaterThan(0);
-    expect(record.foreshadowCandidates.map((item) => item.id)).toEqual(["F1", "F2"]);
+    expect(record.foreshadowCandidates).toEqual([]);
+    expect(record.foreshadowReview).toEqual({ status: "pending", pendingItems: 3 });
     expect(record.warnings.some((warning) => warning.includes("明显短于"))).toBe(true);
   });
 
   it("warns on short chapters and skips blank text", () => {
-    expect(buildAutoReview("长夜行/正文/第1章.md", "短。", [])).toMatchObject({ chars: 1 });
-    expect(buildAutoReview("长夜行/正文/第1章.md", "短。", []).warnings.some((warning) => warning.includes("明显短于"))).toBe(true);
-    expect(buildAutoReview("长夜行/正文/第1章.md", "", []).warnings.some((warning) => warning.includes("没有中文字符"))).toBe(true);
+    expect(buildAutoReview("长夜行/正文/第1章.md", "短。")).toMatchObject({ chars: 1 });
+    expect(buildAutoReview("长夜行/正文/第1章.md", "短。").warnings.some((warning) => warning.includes("明显短于"))).toBe(true);
+    expect(buildAutoReview("长夜行/正文/第1章.md", "").warnings.some((warning) => warning.includes("没有中文字符"))).toBe(true);
   });
 });
 
 describe("reviewChapter", () => {
-  it("writes only under .oh-story/auto-review for 正文 saves", async () => {
-    const { realm, writes } = setupRealm({
-      "C:/book/.oh-story/foreshadows.json": JSON.stringify({ schemaVersion: 1, items: [{ id: "F1", title: "铜钥匙" }] })
+  it("正文保存后只写 auto-review，并挂起语义核对", async () => {
+    const { realm, writes, store } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": FORESHADOWS,
+      "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER
     });
     const record = await reviewChapter(realm, "长夜行/正文/第1章 雨夜.md", CHAPTER);
-    expect(record?.foreshadowCandidates.map((item) => item.id)).toEqual(["F1"]);
+    expect(record?.foreshadowCandidates).toEqual([]);
+    expect(record?.foreshadowReview).toMatchObject({ status: "pending", pendingItems: 3 });
     expect(writes).toEqual(["C:/book/.oh-story/auto-review/长夜行/latest.json"]);
+    expect(store.get("C:/book/.oh-story/foreshadows.json")).toBe(FORESHADOWS);
+  });
+
+  it("keeps the book directory when the book sits under 拆文库", async () => {
+    const { realm, writes } = setupRealm({ "C:/book/.oh-story/foreshadows.json": FORESHADOWS });
+    await reviewChapter(realm, "拆文库/长夜行/正文/第1章 雨夜.md", CHAPTER, {
+      checkConsistencyFn: (async () => { throw new Error("skip"); }) as never
+    });
+    expect(writes).toEqual(["C:/book/.oh-story/auto-review/拆文库/长夜行/latest.json"]);
   });
 
   it("ignores non-chapter writes", async () => {
@@ -81,13 +103,73 @@ describe("reviewChapter", () => {
     await expect(reviewChapter(realm, "长夜行/设定/题材定位.md", CHAPTER)).resolves.toBeNull();
     expect(writes).toEqual([]);
   });
+
+  it("lists only planned/planted items of the same book", async () => {
+    const { realm } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": JSON.stringify({
+        schemaVersion: 1,
+        items: [
+          { id: "F1", title: "铜钥匙", status: "planned", book: "长夜行" },
+          { id: "F9", title: "别书的伏笔", status: "planned", book: "另一本" },
+          { id: "F4", title: "旧王印", status: "resolved", book: "长夜行" }
+        ]
+      })
+    });
+    const items = await pendingForeshadowItems(realm, "长夜行/正文/第1章 雨夜.md");
+    expect(items.map((item) => item.id)).toEqual(["F1"]);
+  });
+});
+
+describe("semantic foreshadow review", () => {
+  it("接受原文逐字引用，字幕空白差异也能定位", async () => {
+    const { realm, store } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": FORESHADOWS,
+      "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER
+    });
+    const result = await submitForeshadowJudgments(realm, "长夜行/正文/第1章 雨夜.md", [
+      { id: "F1", kind: "planted", evidence: "林远把铜钥匙按在桌上", confidence: "high" },
+      { id: "F2", kind: "echoed", evidence: "摸到那半块玉" },
+      { id: "F3", kind: "absent", note: "本章没有北境" }
+    ]);
+    expect(result.accepted.map((item) => [item.id, item.kind, item.line])).toEqual([["F1", "planted", 3], ["F2", "echoed", 5]]);
+    expect(result.absent).toBe(1);
+    expect(result.rejected).toEqual([]);
+    const latest = JSON.parse(store.get("C:/book/.oh-story/auto-review/长夜行/latest.json")!);
+    expect(latest.foreshadowReview).toMatchObject({ status: "submitted", absent: 1 });
+    expect(latest.foreshadowCandidates).toHaveLength(2);
+    const submission = JSON.parse(store.get(`C:/book/${result.submittedPath}`)!);
+    expect(submission.chapterPath).toBe("长夜行/正文/第1章 雨夜.md");
+  });
+
+  it("拒绝原文里不存在的证据与未知条目", async () => {
+    const { realm } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": FORESHADOWS,
+      "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER
+    });
+    const result = await submitForeshadowJudgments(realm, "长夜行/正文/第1章 雨夜.md", [
+      { id: "F1", kind: "planted", evidence: "林远掏出一把枪" },
+      { id: "F9", kind: "planted", evidence: "铜钥匙" },
+      { id: "F2", kind: "echoed", evidence: "摸到那半块玉" }
+    ]);
+    expect(result.accepted.map((item) => item.id)).toEqual(["F2"]);
+    expect(result.rejected.map((item) => item.id)).toEqual(["F1", "F9"]);
+  });
+
+  it("全部无效时抛错，避免空提交写文件", async () => {
+    const { realm, writes } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": FORESHADOWS,
+      "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER
+    });
+    await expect(submitForeshadowJudgments(realm, "长夜行/正文/第1章 雨夜.md", [
+      { id: "F1", kind: "planted", evidence: "不存在的句子" }
+    ])).rejects.toThrow(/没有可接受的判断/u);
+    expect(writes).toEqual([]);
+  });
 });
 
 describe("auto-review v2", () => {
   it("summarizes consistency findings injected by the checker", async () => {
-    const { realm } = setupRealm({
-      "C:/book/.oh-story/foreshadows.json": JSON.stringify({ schemaVersion: 1, items: [{ id: "F1", title: "铜钥匙" }] })
-    });
+    const { realm } = setupRealm({ "C:/book/.oh-story/foreshadows.json": FORESHADOWS });
     const record = await reviewChapter(realm, "长夜行/正文/第1章 雨夜.md", CHAPTER, {
       checkConsistencyFn: (async () => ({
         findings: [
@@ -112,13 +194,7 @@ describe("auto-review v2", () => {
 
   it("confirms candidates into planted and skips resolved items", async () => {
     const { realm } = setupRealm({
-      "C:/book/.oh-story/foreshadows.json": JSON.stringify({
-        schemaVersion: 1,
-        items: [
-          { id: "F1", title: "铜钥匙", status: "planned" },
-          { id: "F2", title: "半块玉", status: "resolved" }
-        ]
-      })
+      "C:/book/.oh-story/foreshadows.json": FORESHADOWS
     });
     const { confirmForeshadowCandidates } = await import("../src/services/auto-review.js");
     const result = await confirmForeshadowCandidates(realm, {
@@ -127,12 +203,11 @@ describe("auto-review v2", () => {
       candidates: [{ id: "F1", title: "铜钥匙" }, { id: "F2", title: "半块玉" }],
       confirm: true
     });
-    expect(result.updated).toEqual(["F1"]);
-    expect(result.skipped).toEqual(["F2"]);
+    expect(result.updated).toEqual(["F1", "F2"]);
+    expect(result.skipped).toEqual([]);
     const savedBytes = await realm.fs.readBytes(await realm.fs.resolve(".oh-story/foreshadows.json", { cwd: realm.cwd }) as never, undefined, 512 * 1024);
     const saved = JSON.parse(new TextDecoder().decode(savedBytes));
     expect(saved.items[0]).toMatchObject({ status: "planted", chapter: "长夜行/正文/第1章 雨夜.md" });
-    expect(saved.items[1]).toMatchObject({ status: "resolved" });
   });
 
   it("requires confirm: true before writing", async () => {

@@ -414,3 +414,47 @@ test("exits 3 when the breakdown library is missing", async (t) => {
   assert.equal(result.status, 3);
   assert.match(result.stderr, /拆文库/u);
 });
+
+test("model semantic genre overrides keyword prefilter", async (t) => {
+  const root = await makeWorkspace(t);
+  await writeBook(root, "都市书", { genre: "都市异能（系统流）", characterCount: 4, summaryCount: 30 });
+  await writeBook(root, "仙侠书", { genre: "古典仙侠/洪荒", characterCount: 4, summaryCount: 30 });
+  await writeProfile(root, { schemaVersion: 1, genre: ["都市异能"], platform: "番茄" });
+  const file = path.join(root, ".oh-story", "benchmark", "_workspace", "语义评估.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1,
+    books: {
+      "仙侠书": { genre: 92, rationale: "虽然题材名不同，但内核都是都市异能的现代升级爽感", confidence: "high" }
+    }
+  }), "utf8");
+  const { result, payload } = runJson(["recommend", "--root", root, "--json", "--dry-run"]);
+  assert.equal(result.status, 0, result.stderr);
+  const city = payload.books.find((book) => book.name === "都市书");
+  const xian = payload.books.find((book) => book.name === "仙侠书");
+  assert.equal(xian.genreSource, "model");
+  assert.equal(xian.scores.genre, 92);
+  assert.equal(city.genreSource, "keyword");
+  assert.equal(city.scores.genre, 100);
+  assert.deepEqual(payload.semantic.books, ["仙侠书"]);
+});
+
+test("model semantic complement drives secondary selection", async (t) => {
+  const root = await makeWorkspace(t);
+  await writeBook(root, "主书", { characterCount: 8, summaryCount: 120 });
+  await writeBook(root, "副书", { characterCount: 4, summaryCount: 30, genre: "悬疑探险" });
+  const file = path.join(root, ".oh-story", "benchmark", "_workspace", "语义评估.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1,
+    books: {
+      "主书": { genre: 80 },
+      "副书": { genre: 70, complement: 95, rationale: "补悬疑线与探险场景" }
+    }
+  }), "utf8");
+  const { result, payload } = runJson(["recommend", "--root", root, "--json", "--dry-run"]);
+  assert.equal(result.status, 0, result.stderr);
+  const secondary = payload.books.find((book) => book.name === "副书");
+  assert.equal(secondary.complement, 95);
+  assert.equal(secondary.complementSource, "model");
+});

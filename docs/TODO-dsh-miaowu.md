@@ -5,6 +5,21 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第三批：判断归模型（伏笔语义核对 + 题材语义评估）
+
+- **伏笔候选不再靠标题/关键词**：删除 `buildAutoReview` 的标题查找；新增 `oh_story_foreshadow_review`（`prepare` 读待核对清单与正文，`submit` 提交 planted/echoed/absent + 逐字证据）。插件只校验证据确实出现在本章、条目存在，写 `.oh-story/auto-review/{书}/{章}.json` 与 `latest.json`（`foreshadowReview.status="submitted"`），不改 `foreshadows.json`。
+- **写后触发**：`tools/post-execute` 在正文保存后发现 `planned/planted` 伏笔时注入语义核对提醒；`story-long-write` / `story-short-write` 的 DSH 覆盖说明写明不得用标题匹配。
+- **题材与副对标语义分**：`benchmark_recommend` 读 `.oh-story/benchmark/{slug}/语义评估.json`（模型写 `genre` / `complement` / `rationale` / `confidence`），题材分优先用模型分、副对标排序优先用模型互补分；缺失时才退回关键词/结构预筛，并在 `推荐.json`（`genreSource`/`complementSource`/`semantic`）与 `基准卡.md` 明标。
+- **文档**：新增 `docs/语义判断与确定性边界.md`，逐项列明哪些判断归模型、哪些是确定性测量、哪些只剩兜底预筛。
+- **验证**：见下方真机结果。
+
+### 真机验证（2026-12-08）
+
+- **伏笔语义提交**：`拆文库/希灵帝国/正文/第1章 梦.md` 用真实 service 走保存 + 提交：F1「三颗巨球」以原文「悬挂于天空的那三个无比巨大的灰色球体」判 planted（第 3 行），F2/F3 判 absent；`latest.json` 从 `pending`（3 条待核对）变 `submitted`。随后第 2 章提交 F2 echoed（原文「调用天顶远程空间打击系统，准备试探性攻击」，第 21 行），`latest.json` 候选更新为 F2；两个章节各自落 `第1章 梦.json`、`第2章 危险的苏醒.json`，`foreshadows.json` 字节前后完全一致。
+- **证据校验**：伪造引用「林远掏出一把枪」被拒；空白差异引用能定位到行号；全无效提交抛错且零写入；嵌套书目录（`拆文库/{书}/正文/`）与根级书目录都写对 `.oh-story/auto-review/{书目录}/`。
+- **题材语义**：给四本书写真 `语义评估.json` 后重跑：主对标《我的尤物老婆》82 分（模型题材 88，`genreSource="model"`）；《希灵帝国》74 分（题材 62）但互补分 35，未进副对标；副对标《遮天》72（互补 70）、《仙逆》67（互补 55），均标 `complementSource="model"`；卡片顶部注明「题材匹配来自模型语义评估」。
+- **命令**：`pnpm test:benchmark` 19/19、`auto-review` 12/12、`foreshadow-review-tool` 3/3、`native-hooks` 38/38，随后全量 `pnpm verify`。
+
 ## 2026-12-08 对标选书（benchmark）M1/M2 已交付
 
 - **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/benchmark/`（`/benchmark`，触发「对标选书」「挑对标」「三本书当基准」）。只读 `拆文库/` 元数据（禁读 `原文/`），产物写 `.oh-story/benchmark/{slug}/`：`推荐.json` + `基准卡.md`；`设定/题材定位.md` 的对标登记与 `对标/{书名}/` 复制仍由 story-long-write 做。设计规格见 `docs/superpowers/specs/2026-12-08-benchmark-recommender-design.md`。
@@ -39,7 +54,7 @@
 - **文风**：`style_calibrate` 报「对话占比 9.8%，低于对标 18%」。
 - **写后闭环**：`reviewChapter` 真实落 `latest.json`（chars 2197、注入一致性 finding 被摘要）；`confirmForeshadowCandidates` 把 F1/F2 置 `planted`，F3 保持 `planned`。
 - **补拆**：把副本 `_progress.md` 的 stage3 改为 pending 后，`analysis_run plan` 报 1 本 1 缺口，`execute` 以正确 argv 调起 runner。
-- **已知限制**：伏笔候选是标题精确匹配，真实章节未直接出现「三颗巨球」时不会命中，需模糊匹配才能提升召回。
+- **已知限制（已被第三批替换）**：当时伏笔候选是标题精确匹配，真实章节未直接出现「三颗巨球」时不会命中；第三批已删除该逻辑，改为模型语义判断。
 
 ## 2026-12-08 十个方向：运营与写作链路（M1 批量交付）
 

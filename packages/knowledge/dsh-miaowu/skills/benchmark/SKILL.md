@@ -14,7 +14,8 @@ user-invocable: true
 ## 0. 底线（先读再动）
 
 - **只读**：`拆文库/{书名}/` 的元数据与小文件（`概要.md`、`chapter_index.csv`、`_progress.md`、`拆文报告.md`、`文风.md`、`剧情/*.md`、`角色/`、`设定/`、`章节/` 的文件名与计数）。**禁止打开** `原文/` 与章节全文。
-- **只写**：`.oh-story/benchmark/{新书 slug}/`（`推荐.json`、`基准卡.md`）。不写 `设定/`、`大纲/`、`正文/`，不复制 `对标/`。
+- **只写**：`.oh-story/benchmark/{新书 slug}/`（模型写 `语义评估.json`；脚本写 `推荐.json`、`基准卡.md`）。不写 `设定/`、`大纲/`、`正文/`，不复制 `对标/`。
+- **语义判断归模型**：题材契合与副对标互补由你读候选书的 `概要.md`、`拆文报告.md`、`文风.md`、`剧情/*.md` 后判断，写进 `语义评估.json`；脚本只校验范围与合并，关键词重合只作缺省预筛。
 - **导入自拆不算对标**：工作区里存在同名书目录且带 `.story/work/导入记录.md` 的书，脚本会直接剔除；不要手工放行。
 - **只借结构**：基准卡里的「借什么」只能是文风参数、节奏基线、情绪模块/节奏循环编号、人物反差模板这类结构位；专有设定、人物关系、事件链、场面与原句一律进「禁用清单」。
 - **不替作者拍板**：推荐是建议，最终登记哪几本由作者确认；作者否掉的书用 `--exclude` 或 profile 排除，不要反复推荐。
@@ -48,6 +49,29 @@ node {skill根}/scripts/benchmark_recommend.mjs scan --root "{工作区}"
 - 被剔除的书按原因码解释：`incomplete` 缺阶段、`short` 章数不足、`self` 与目标书同名、`imported` 导入自拆、`stale-sidecar` 分析数据过期、`excluded` 被排除。
 - 给作者补拆清单：缺哪一阶段、先跑 `/story-long-analyze` 的哪一步；不要替作者跳过门槛。
 
+### Phase 1.5 语义评估（模型判断，推荐前必做）
+
+脚本不会替你判断「题材像不像」。先逐本读候选书的 `概要.md`、`拆文报告.md`、`文风.md`、`剧情/情绪模块.md`、`剧情/节奏.md`（不读 `原文/`），再写 `.oh-story/benchmark/{slug}/语义评估.json`：
+
+```json
+{
+  "schemaVersion": 1,
+  "books": {
+    "示例书": {
+      "genre": 0,
+      "complement": 0,
+      "rationale": "为什么与新书定位契合/能补主对标缺口，一句话",
+      "confidence": "high"
+    }
+  }
+}
+```
+
+- `genre`（0–100）：候选书与新书定位的题材/情绪/读者承诺契合度，按语义判断，不按题材标签字面重合。
+- `complement`（0–100）：当副对标时能补主对标什么（题材、情绪、结构、场面），没有明显互补就给低分。
+- 两栏都可省略，但省略后该项会退回关键词/结构预筛，基准卡会标注「关键词预筛」。
+- 不要为了凑分改数字；`rationale` 要能对作者复述。脚本只读该文件，不写它。
+
 ### Phase 2 推荐
 
 ```bash
@@ -55,6 +79,8 @@ node {skill根}/scripts/benchmark_recommend.mjs recommend --root "{工作区}" -
 ```
 
 可选：`--preset style-first|structure-first|velocity`、`--exclude "书A,书B"`、`--genre`、`--platform`、`--target-chapters`、`--json`、`--dry-run`。
+
+- 读 `推荐.json` 的 `semantic` 与每本 `genreSource`：`model` 表示用了语义评估；`keyword` 表示该本缺语义分数、只做了关键词粗排。有 `keyword` 就补 `语义评估.json` 后重跑，不要直接向作者推荐。
 
 - 产物：`.oh-story/benchmark/{slug}/推荐.json` 与 `基准卡.md`。
 - 先读 `基准卡.md` 再回话：主对标是谁、每维多少分、依据是哪一行、副对标补了什么、哪些书被剔了。

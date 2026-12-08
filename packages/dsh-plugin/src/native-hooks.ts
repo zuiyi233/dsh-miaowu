@@ -5,6 +5,7 @@ import type {} from "@deepseek-ai/dsh-session";
 import type { PostToolDecision, PreToolDecision, ToolExecution } from "@deepseek-ai/dsh-tools";
 import { observeOhStoryRoleDescriptor, ohStoryRoleOfSession } from "./role-identity.js";
 import { boundToEnvironment } from "./tool-environment.js";
+import { OH_STORY_FORESHADOW_REVIEW_TOOL_NAME } from "./foreshadow-review-tool.js";
 
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap {
@@ -620,6 +621,36 @@ async function inspectWrittenProse(
   return findings;
 }
 
+const FORESHADOW_REVIEW_MAX_BYTES = 512 * 1024;
+
+/** 只数条数；语义判断由模型通过 oh_story_foreshadow_review 完成。 */
+async function pendingForeshadowCount(fs: StoryFileSystem, root: string, signal?: AbortSignal): Promise<number> {
+  if (fs.readBytes === undefined) return 0;
+  try {
+    const file = await target(fs, root, ".oh-story/foreshadows.json", signal);
+    const bytes = await fs.readBytes(file, signal, FORESHADOW_REVIEW_MAX_BYTES);
+    const payload = JSON.parse(new TextDecoder("utf-8").decode(bytes)) as { items?: unknown };
+    if (!Array.isArray(payload.items)) return 0;
+    return payload.items.filter((item) => {
+      if (typeof item !== "object" || item === null) return false;
+      const status = (item as { status?: unknown }).status;
+      return status === undefined || status === "planned" || status === "planted";
+    }).length;
+  } catch {
+    return 0;
+  }
+}
+
+export function foreshadowReviewReminderText(path: string, pending: number): string {
+  return [
+    `<oh-story-foreshadow-review chapter="${path}">`,
+    `本章已保存，清单里有 ${pending} 条待核对伏笔。`,
+    `调用 ${OH_STORY_FORESHADOW_REVIEW_TOOL_NAME}（op: "prepare", chapter: "${path}"）读待核对清单与正文，逐条按语义判断（planted 埋设 / echoed 呼应 / absent 未出现），不要用标题或关键词字面匹配。`,
+    `判断完用 op: "submit" 提交；planted/echoed 必须附本章原文的逐字引用作为 evidence，插件会校验引用，作者确认后才改 foreshadows.json。`,
+    "</oh-story-foreshadow-review>"
+  ].join("\n");
+}
+
 export interface PostWriteReminderOptions {
   /** The book has no 追踪/_tracking-state.json and no import signal. */
   readonly trackingUninitialized?: boolean;
@@ -687,23 +718,35 @@ export function registerOhStoryHooks(context: Context): void {
         longFormTrackingBook ? hasImportSignal(fs, root, book, exec.signal) : Promise.resolve(false),
         inspectWrittenProse(fs, root, book, mutation.path, kind, exec.signal)
       ]);
-      if (!longFormTrackingBook && hardDefects.length === 0) continue;
-      const trackingUninitialized = longFormTrackingBook && !trackingPresent && !importing;
-      reminders.push(createUserMessage({
-        source: {
-          kind: "oh-story-post-write",
-          form: "notice",
-          summary: boundContextSummary(hardDefects.length > 0 ? `正文 ${mutation.path} 已变更（含硬伤提醒）` : `正文 ${mutation.path} 已变更`)
-        },
-        content: [{
-          type: "text",
-          text: postWriteReminderText(mutation.path, {
-            trackingUninitialized,
-            hardDefects,
-            hardDefectsOnly: !longFormTrackingBook
-          })
-        }]
-      }));
+      const pendingForeshadows = await pendingForeshadowCount(fs, root, exec.signal);
+      if (longFormTrackingBook || hardDefects.length > 0) {
+        const trackingUninitialized = longFormTrackingBook && !trackingPresent && !importing;
+        reminders.push(createUserMessage({
+          source: {
+            kind: "oh-story-post-write",
+            form: "notice",
+            summary: boundContextSummary(hardDefects.length > 0 ? `正文 ${mutation.path} 已变更（含硬伤提醒）` : `正文 ${mutation.path} 已变更`)
+          },
+          content: [{
+            type: "text",
+            text: postWriteReminderText(mutation.path, {
+              trackingUninitialized,
+              hardDefects,
+              hardDefectsOnly: !longFormTrackingBook
+            })
+          }]
+        }));
+      }
+      if (pendingForeshadows > 0) {
+        reminders.push(createUserMessage({
+          source: {
+            kind: "oh-story-post-write",
+            form: "notice",
+            summary: boundContextSummary(`正文 ${mutation.path} 已变更（伏笔待语义核对）`)
+          },
+          content: [{ type: "text", text: foreshadowReviewReminderText(mutation.path, pendingForeshadows) }]
+        }));
+      }
     }
     if (reminders.length === 0) return downstream;
     return {

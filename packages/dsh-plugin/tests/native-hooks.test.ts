@@ -11,6 +11,7 @@ import {
   decideStoryMutation,
   detectProseHardDefects,
   detectStoryMutation,
+  foreshadowReviewReminderText,
   IMPORT_MARKER,
   postWriteReminderText,
   registerOhStoryHooks,
@@ -611,6 +612,31 @@ describe("registered native hooks", () => {
     const committed = await reminderFor(book);
     expect(committed).toContain(escaped(postWriteReminderText("正文/第001章.md")));
     expect(committed).not.toContain("tracking-protocol.md");
+  });
+
+  it("adds a model-driven foreshadow review reminder when pending items exist", async () => {
+    const handlers = registered();
+    const postExecute = handlers.get("tools/post-execute")![0]!;
+    const accept = async (): Promise<PostToolDecision> => ({ kind: "accept" } as PostToolDecision);
+    const book = await project();
+    await mkdir(join(book, "正文"));
+    await mkdir(join(book, ".oh-story"));
+    await writeFile(join(book, "正文", "第001章.md"), CLEAN_CHAPTER);
+    await writeFile(join(book, ".oh-story", "foreshadows.json"), JSON.stringify({
+      schemaVersion: 1,
+      items: [
+        { id: "F1", title: "铜钥匙", status: "planned" },
+        { id: "F2", title: "半块玉", status: "planted" },
+        { id: "F3", title: "旧王印", status: "resolved" }
+      ]
+    }));
+    const write = execution("write", { file_path: "正文/第001章.md", content: "x" }, agentOn(book, localDshFs()));
+    const decision = await postExecute(write, { isError: false }, accept) as PostToolDecision & { readonly additionalContexts?: readonly unknown[] };
+    expect(decision.additionalContexts).toHaveLength(2);
+    const payload = JSON.stringify(decision.additionalContexts);
+    expect(payload).toContain(JSON.stringify(foreshadowReviewReminderText("正文/第001章.md", 2)).slice(1, -1));
+    expect(payload).toContain("oh_story_foreshadow_review");
+    expect(payload).not.toContain("旧王印");
   });
 
   it("keeps the reminder out of oh_story_role children", async () => {
