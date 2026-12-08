@@ -83,6 +83,7 @@ describe("chapter gate", () => {
     expect(gate.status).toBe("warn");
     expect(gate.overridden).toBe(true);
     expect(gate.override?.reason).toBe("作者确认这是回忆");
+    expect(gate.overrides).toHaveLength(1);
     expect(store.get("C:/book/.oh-story/gates/overrides.jsonl")).toContain("回忆");
     await expect(recordGateOverride(realm, { book: "长夜行", chapter: 3, reason: "", confirm: true })).rejects.toThrow(/原因/u);
   });

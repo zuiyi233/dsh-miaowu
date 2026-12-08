@@ -51,16 +51,16 @@ export async function resolveChapterPath(realm: WorkspaceRealm, book: string, ch
   return match === undefined ? null : `${book}/正文/${match}`;
 }
 
-async function loadOverride(realm: WorkspaceRealm, chapterPath: string): Promise<ChapterGateOverride | undefined> {
+async function loadOverrides(realm: WorkspaceRealm, chapterPath: string): Promise<ChapterGateOverride[]> {
   const raw = await readText(realm, OVERRIDE_FILE);
-  if (raw === null) return undefined;
-  let found: ChapterGateOverride | undefined;
+  if (raw === null) return [];
+  const found: ChapterGateOverride[] = [];
   for (const line of raw.split(/\r?\n/u)) {
     if (line.trim() === "") continue;
     try {
       const record = JSON.parse(line) as { chapterPath?: unknown; reason?: unknown; at?: unknown };
       if (record.chapterPath === chapterPath && typeof record.reason === "string" && typeof record.at === "string") {
-        found = { reason: record.reason, at: record.at };
+        found.push({ reason: record.reason, at: record.at });
       }
     } catch {
       // 坏行跳过。
@@ -164,7 +164,8 @@ export async function buildChapterGate(
   }
 
   const computed = reasons.some((reason) => reason.severity === "block") ? "block" : reasons.length > 0 ? "warn" : "pass";
-  const override = chapterPath === null ? undefined : await loadOverride(realm, chapterPath);
+  const overrides = chapterPath === null ? [] : await loadOverrides(realm, chapterPath);
+  const override = overrides.at(-1);
   const overridden = computed === "block" && override !== undefined;
   const status = overridden ? "warn" : computed;
   if (overridden && override !== undefined) {
@@ -179,6 +180,7 @@ export async function buildChapterGate(
     status,
     overridden,
     override,
+    overrides,
     reasons
   };
 }

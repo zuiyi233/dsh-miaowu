@@ -44,5 +44,6 @@ export interface ChapterGatePayload {
   readonly status: ChapterGateStatus;
   readonly overridden: boolean;
   readonly override?: ChapterGateOverride | undefined;
+  readonly overrides: readonly ChapterGateOverride[];
   readonly reasons: readonly ChapterGateReason[];
 }

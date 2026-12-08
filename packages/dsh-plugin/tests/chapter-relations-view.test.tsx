@@ -26,6 +26,7 @@ const PAYLOAD: ChapterRelationsPayload = {
     chapterPath: "长夜行/正文/第3章 门后.md",
     status: "warn",
     overridden: false,
+    overrides: [],
     reasons: [
       { code: "semantic-missing", severity: "warn", message: "本章还没有提交语义审阅。", path: "长夜行/正文/第3章 门后.md" }
     ]
@@ -63,7 +64,7 @@ describe("ChapterRelationsView", () => {
   it("offers an audited override only while the gate is blocking", () => {
     const gate = PAYLOAD.gate!;
     const html = renderToStaticMarkup(<ChapterRelationsView
-      payload={{ ...PAYLOAD, gate: { ...gate, status: "block", reasons: [{ code: "p1-open", severity: "block", message: "P1 未关" }] } }}
+      payload={{ ...PAYLOAD, gate: { ...gate, status: "block", reasons: [{ code: "p1-open", severity: "block", message: "P1 未关" }], overrides: [{ reason: "作者确认", at: "2026-12-08T12:00:00.000Z" }] } }}
       books={BOOKS}
       book="长夜行"
       chapter={3}
@@ -76,6 +77,7 @@ describe("ChapterRelationsView", () => {
     expect(html).toContain("门禁：阻止");
     expect(html).toContain("覆盖门禁");
     expect(html).toContain("覆盖原因");
+    expect(html).toContain("作者确认");
   });
 
   it("shows a helpful empty state before loading", () => {

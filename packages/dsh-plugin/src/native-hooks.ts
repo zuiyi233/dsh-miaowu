@@ -7,6 +7,8 @@ import { observeOhStoryRoleDescriptor, ohStoryRoleOfSession } from "./role-ident
 import { boundToEnvironment } from "./tool-environment.js";
 import { OH_STORY_FORESHADOW_REVIEW_TOOL_NAME } from "./foreshadow-review-tool.js";
 import { OH_STORY_SEMANTIC_REVIEW_TOOL_NAME } from "./semantic-review-tool.js";
+import { buildChapterGate } from "./services/chapter-gate.js";
+import type { WorkspaceRealm } from "./workspace-route.js";
 
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap {
@@ -664,6 +666,34 @@ async function readPendingForeshadows(fs: StoryFileSystem, root: string, nextCha
   }
 }
 
+async function chapterGateSummary(
+  exec: ToolExecution,
+  fs: StoryFileSystem,
+  book: string,
+  chapter: number | undefined
+): Promise<{ readonly status: "pass" | "warn" | "block"; readonly reasons: readonly string[] } | undefined> {
+  if (chapter === undefined || book === "" || fs.readBytes === undefined) return undefined;
+  const agent = exec.agent;
+  const cwd = agent?.session.header.cwd;
+  const sandboxPolicy = agent?.ctx.get("sandboxPolicy");
+  if (agent === undefined || cwd === undefined || sandboxPolicy === undefined) return undefined;
+  try {
+    const root = await fs.resolve(cwd);
+    const realm = {
+      agent,
+      fs: fs as unknown as FileSystem,
+      sandboxPolicy,
+      cwd,
+      root
+    } as WorkspaceRealm;
+    const gate = await buildChapterGate(realm, { book, chapter }, { skipBenchmark: true });
+    return { status: gate.status, reasons: gate.reasons.map((reason) => reason.message) };
+  } catch (error) {
+    console.error("[oh-story-post-write] 门禁摘要读取失败:", error);
+    return undefined;
+  }
+}
+
 export function foreshadowReviewReminderText(path: string, pending: number, nextPayoffs: readonly string[] = []): string {
   return [
     `<oh-story-foreshadow-review chapter="${path}">`,
@@ -686,6 +716,8 @@ export interface PostWriteReminderOptions {
   readonly trackingLastCommitted?: number | undefined;
   /** 刚写入的章号。 */
   readonly chapterNumber?: number | undefined;
+  /** 写后即时门禁摘要；只读，不阻止保存。 */
+  readonly gate?: { readonly status: "pass" | "warn" | "block"; readonly reasons: readonly string[] } | undefined;
 }
 
 export function postWriteReminderText(path: string, options: PostWriteReminderOptions = {}): string {
@@ -708,6 +740,12 @@ export function postWriteReminderText(path: string, options: PostWriteReminderOp
       ? [`追踪只提交到第 ${String(options.trackingLastCommitted)} 章，本章是第 ${String(options.chapterNumber)} 章；收尾时按 Tracking commit 流程补上，别让正文跑在追踪前面。`]
       : []),
     "每次写入正文都会出现这条提醒，一章写到一半时也会；它不表示本章已经完成，也不是作者的新写作要求，继续当前步骤即可。",
+    ...options.gate === undefined
+      ? []
+      : [
+          `当前门禁：${options.gate.status}${options.gate.status === "block" ? "（阻断项先处理，或由作者显式覆盖）" : options.gate.status === "warn" ? "（可继续，收尾前确认）" : "（可以标完成）"}。`,
+          ...options.gate.reasons.slice(0, 6).map((reason) => `- ${reason}`)
+        ],
     ...options.trackingUninitialized === true
       ? [
           "本书还没有 追踪/_tracking-state.json。新书写第一章时，draft 之前先按 story-long-write references/flow-drafting.md 与 references/tracking-protocol.md 的初始化步骤，构造 last_chapter=0 的初始化事务存书目录 .story/work/init.json，运行 scripts/tracking_commit.js init，再运行 tracking_commit.js check，通过后删掉 init.json；",
@@ -756,6 +794,7 @@ export function registerOhStoryHooks(context: Context): void {
       const pendingInfo = await readPendingForeshadows(fs, root, nextChapter, exec.signal);
       const pendingForeshadows = pendingInfo.count;
       const lastCommitted = trackingPresent ? await trackingLastCommitted(fs, root, book, exec.signal) : null;
+      const gate = longFormTrackingBook ? await chapterGateSummary(exec, fs, book, mutation.chapter) : undefined;
       if (longFormTrackingBook || hardDefects.length > 0) {
         const trackingUninitialized = longFormTrackingBook && !trackingPresent && !importing;
         reminders.push(createUserMessage({
@@ -771,7 +810,8 @@ export function registerOhStoryHooks(context: Context): void {
               hardDefects,
               hardDefectsOnly: !longFormTrackingBook,
               trackingLastCommitted: lastCommitted ?? undefined,
-              chapterNumber: mutation.chapter
+              chapterNumber: mutation.chapter,
+              gate
             })
           }]
         }));

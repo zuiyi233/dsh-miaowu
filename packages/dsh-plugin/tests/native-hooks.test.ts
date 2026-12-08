@@ -661,6 +661,18 @@ describe("registered native hooks", () => {
     expect(text).toContain("写下一章前先确认");
   });
 
+  it("carries an instant gate summary without blocking the save", () => {
+    const text = postWriteReminderText("正文/第003章.md", {
+      trackingLastCommitted: 2,
+      chapterNumber: 3,
+      gate: { status: "block", reasons: ["追踪只提交到第 2 章。", "待处理 P1：老人位置矛盾"] }
+    });
+    expect(text).toContain("当前门禁：block");
+    expect(text).toContain("追踪只提交到第 2 章。");
+    expect(text).toContain("待处理 P1：老人位置矛盾");
+    expect(text.endsWith("</oh-story-post-write>")).toBe(true);
+  });
+
   it("flags a Tracking commit that lags behind the written chapter", () => {
     const text = postWriteReminderText("正文/第003章.md", { trackingLastCommitted: 2, chapterNumber: 3 });
     expect(text).toContain("追踪只提交到第 2 章，本章是第 3 章");

@@ -105,6 +105,12 @@ export function ChapterRelationsView({
         {payload.gate.overridden ? <span className="oh-relation-badge" data-tone="due">作者已覆盖</span> : null}
         <span className="oh-diag-meta">{String(payload.gate.reasons.length)} 项</span>
       </div>
+      {payload.gate.overrides.length > 0 ? <ul className="oh-relation-gate-overrides">
+        {payload.gate.overrides.map((record) => <li key={`${record.at}:${record.reason}`}>
+          <span className="oh-diag-meta">{record.at}</span>
+          <span>{record.reason}</span>
+        </li>)}
+      </ul> : null}
       {payload.gate.status === "block" && !payload.gate.overridden && onOverride !== undefined
         ? <div className="oh-relation-override">
           <input
