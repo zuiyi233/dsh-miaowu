@@ -21,7 +21,9 @@ import {
   type StateEvent,
   type StateEvidence,
   type StateLedger,
+  type StateLedgerDraft,
   type StateLedgerPayload,
+  type StateLedgerVersion,
   type StateRelation,
   type StateRelationStatus,
   type StateRule,
@@ -378,6 +380,12 @@ function makeId(prefix: string, value: string): string {
   return `${prefix}-${shortHash(value)}`;
 }
 
+/** 供草案生成/应用复用同一套稳定 id 规则。 */
+export function stateEntityIdFor(type: StateEntityType, name: string): string {
+  return makeId(PREFIX[type], `${type}
+${name.trim()}`);
+}
+
 function entityId(input: StateEntityInput): string {
   const provided = asString(input.id).trim();
   if (/^[a-z]+-[a-z0-9-]{4,40}$/u.test(provided)) return provided;
@@ -600,6 +608,7 @@ export async function submitStateLedger(
     events: events.sort((left, right) => left.chapter - right.chapter),
     updatedAt: new Date(now).toISOString()
   };
+  await snapshotLedger(realm, book);
   await writeJson(realm, ledgerPath(book), ledger);
   return { entities: entityCount, relations: relationCount, rules: ruleCount, events: eventCount };
 }
@@ -617,6 +626,7 @@ export async function setStateEntityStatus(
   if (index < 0) throw new Error(`没有找到实体：${id}`);
   const status: StateEntityStatus = input.action === "activate" ? "active" : "archived";
   const entities = ledger.entities.map((entity, position) => position === index ? { ...entity, status, updatedAt: Date.now() } : entity);
+  await snapshotLedger(realm, book);
   await writeJson(realm, ledgerPath(book), { ...ledger, entities, updatedAt: new Date().toISOString() });
   return { id, status };
 }
@@ -651,6 +661,171 @@ async function settingDocs(realm: WorkspaceRealm, book: string): Promise<BookDoc
     }
   }
   return docs;
+}
+
+function safeBook(book: string): string {
+  return book.replaceAll("/", "~");
+}
+
+function draftPath(book: string): string {
+  return `.oh-story/state/drafts/${safeBook(book)}.json`;
+}
+
+function historyDir(book: string): string {
+  return `.oh-story/state/history/${safeBook(book)}`;
+}
+
+async function snapshotLedger(realm: WorkspaceRealm, book: string): Promise<void> {
+  const raw = await readText(realm, ledgerPath(book));
+  if (raw === null) return;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return; }
+  const id = new Date().toISOString().replace(/[:.]/gu, "-");
+  await writeJson(realm, `${historyDir(book)}/${id}.json`, parsed);
+}
+
+export async function listStateLedgerVersions(realm: WorkspaceRealm, bookInput: unknown): Promise<StateLedgerVersion[]> {
+  const book = bookOf(bookInput);
+  const names = (await listNames(realm, historyDir(book))).filter((name) => name.endsWith(".json")).sort().reverse().slice(0, 50);
+  const versions: StateLedgerVersion[] = [];
+  for (const name of names) {
+    const raw = await readText(realm, `${historyDir(book)}/${name}`);
+    if (raw === null) continue;
+    try {
+      const payload = JSON.parse(raw) as Partial<StateLedger>;
+      versions.push({
+        id: name.replace(/\.json$/u, ""),
+        at: typeof payload.updatedAt === "string" ? payload.updatedAt : name.replace(/\.json$/u, ""),
+        entities: Array.isArray(payload.entities) ? payload.entities.length : 0,
+        relations: Array.isArray(payload.relations) ? payload.relations.length : 0,
+        rules: Array.isArray(payload.rules) ? payload.rules.length : 0,
+        events: Array.isArray(payload.events) ? payload.events.length : 0
+      });
+    } catch {
+      // 坏版本跳过。
+    }
+  }
+  return versions;
+}
+
+export async function rollbackStateLedger(
+  realm: WorkspaceRealm,
+  input: { readonly book: unknown; readonly version: unknown; readonly confirm: unknown }
+): Promise<StateLedgerVersion[]> {
+  if (input.confirm !== true) throw new Error("回滚台账需要 confirm: true");
+  const book = bookOf(input.book);
+  const version = asString(input.version).trim();
+  if (!/^[0-9TZ_.-]+$/u.test(version)) throw new Error("version 必须是历史版本 id");
+  const raw = await readText(realm, `${historyDir(book)}/${version}.json`);
+  if (raw === null) throw new Error(`没有历史版本：${version}`);
+  let payload: StateLedger;
+  try { payload = JSON.parse(raw) as StateLedger; } catch { throw new Error("历史版本不是合法 JSON"); }
+  if (payload.book !== book || payload.schemaVersion !== STATE_LEDGER_SCHEMA_VERSION) throw new Error("历史版本与当前书不匹配");
+  await snapshotLedger(realm, book);
+  await writeJson(realm, ledgerPath(book), payload);
+  return listStateLedgerVersions(realm, book);
+}
+
+export async function createStateLedgerDraft(realm: WorkspaceRealm, bookInput: unknown): Promise<StateLedgerDraft> {
+  const book = bookOf(bookInput);
+  const docs = await settingDocs(realm, book);
+  const draftEntities: StateLedgerDraft["entities"][number][] = [];
+  const seen = new Set<string>();
+  for (const item of extractEntities(docs).slice(0, 40)) {
+    const type: StateEntityType = item.type === "power" ? "rule" : item.type;
+    if (!STATE_ENTITY_TYPES.includes(type)) continue;
+    const name = item.name.trim();
+    if (name === "") continue;
+    const id = stateEntityIdFor(type, name);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const quote = item.evidenceText.trim().slice(0, 300);
+    if (quote === "") continue;
+    draftEntities.push({
+      id, type, name, aliases: item.aliases.slice(0, 10),
+      evidence: item.evidence.slice(0, 3).map((ref) => ({ path: ref.path, line: ref.line, quote }))
+    });
+  }
+  const byName = new Map(draftEntities.map((entity) => [entity.name, entity]));
+  const draftRelations: StateLedgerDraft["relations"][number][] = [];
+  for (const item of extractRelations(docs).slice(0, 40)) {
+    const from = byName.get(item.from.trim());
+    const to = byName.get(item.to.trim());
+    if (from === undefined || to === undefined || from.id === to.id) continue;
+    const quote = item.evidenceText.trim().slice(0, 300);
+    if (quote === "") continue;
+    draftRelations.push({
+      id: makeId("rel", `${from.id}\n${to.id}\n${item.kind}`),
+      from: from.id,
+      to: to.id,
+      kind: item.kind,
+      evidence: item.evidence.slice(0, 3).map((ref) => ({ path: ref.path, line: ref.line, quote }))
+    });
+  }
+  const draft: StateLedgerDraft = {
+    schemaVersion: STATE_LEDGER_SCHEMA_VERSION,
+    book,
+    createdAt: new Date().toISOString(),
+    status: "pending",
+    entities: draftEntities,
+    relations: draftRelations
+  };
+  await writeJson(realm, draftPath(book), draft);
+  return draft;
+}
+
+export async function loadStateLedgerDraft(realm: WorkspaceRealm, bookInput: unknown): Promise<StateLedgerDraft | null> {
+  const book = bookOf(bookInput);
+  const raw = await readText(realm, draftPath(book));
+  if (raw === null) return null;
+  try {
+    const payload = JSON.parse(raw) as StateLedgerDraft;
+    if (payload.book !== book || !Array.isArray(payload.entities) || !Array.isArray(payload.relations)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function draftSubmitInput(draft: StateLedgerDraft): StateSubmitInput {
+  return {
+    book: draft.book,
+    entities: draft.entities.map((entity) => ({
+      id: entity.id, type: entity.type, name: entity.name, aliases: entity.aliases,
+      evidence: entity.evidence.map((item) => ({ path: item.path, line: item.line, quote: item.quote }))
+    })),
+    relations: draft.relations.map((relation) => ({
+      id: relation.id, from: relation.from, to: relation.to, kind: relation.kind,
+      evidence: relation.evidence.map((item) => ({ path: item.path, line: item.line, quote: item.quote }))
+    }))
+  };
+}
+
+export async function applyStateLedgerDraft(
+  realm: WorkspaceRealm,
+  input: { readonly book: unknown; readonly confirm: unknown }
+): Promise<{ readonly entities: number; readonly relations: number; readonly rules: number; readonly events: number }> {
+  if (input.confirm !== true) throw new Error("应用草案需要 confirm: true");
+  const draft = await loadStateLedgerDraft(realm, input.book);
+  if (draft === null || draft.status !== "pending") throw new Error("没有待确认的台账草案");
+  const result = await submitStateLedger(realm, draftSubmitInput(draft));
+  await writeJson(realm, draftPath(draft.book), { ...draft, status: "applied", appliedAt: new Date().toISOString() });
+  return result;
+}
+
+export async function rejectStateLedgerDraft(
+  realm: WorkspaceRealm,
+  input: { readonly book: unknown; readonly reason?: unknown; readonly confirm: unknown }
+): Promise<void> {
+  if (input.confirm !== true) throw new Error("驳回草案需要 confirm: true");
+  const draft = await loadStateLedgerDraft(realm, input.book);
+  if (draft === null || draft.status !== "pending") throw new Error("没有待确认的台账草案");
+  await writeJson(realm, draftPath(draft.book), {
+    ...draft,
+    status: "rejected",
+    rejectedAt: new Date().toISOString(),
+    reason: asString(input.reason).slice(0, 200)
+  });
 }
 
 export async function prepareStateLedger(

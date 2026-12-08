@@ -1,6 +1,6 @@
 import type { FileSystem, FsTarget, FsVersion } from "@deepseek-ai/dsh-fs";
 import { describe, expect, it } from "vitest";
-import { listStateLedger, prepareStateLedger, setStateEntityStatus, submitStateLedger } from "../src/services/state-ledger.js";
+import { applyStateLedgerDraft, createStateLedgerDraft, listStateLedger, listStateLedgerVersions, loadStateLedgerDraft, prepareStateLedger, rejectStateLedgerDraft, rollbackStateLedger, setStateEntityStatus, submitStateLedger } from "../src/services/state-ledger.js";
 import type { WorkspaceRealm } from "../src/workspace-route.js";
 
 const CHAPTER = "第1章 雨夜\n\n林远把铜钥匙按在桌上。\n\n“钥匙的来历，你迟早要知道。”老人说完就咳嗽起来。";
@@ -58,6 +58,46 @@ describe("state ledger", () => {
     });
     const prepared = await prepareStateLedger(realm, { book: "长夜行" });
     expect(prepared.message).toContain("林远");
+  });
+
+  it("stages, applies and rejects a ledger draft with audit status", async () => {
+    const { realm, store } = setup({
+      "C:/book/长夜行/设定/角色.md": "# 角色\n\n## 林远\n- 目标：找回妹妹\n"
+    });
+    const draft = await createStateLedgerDraft(realm, "长夜行");
+    expect(draft.status).toBe("pending");
+    expect(draft.entities.length).toBeGreaterThan(0);
+    expect(await loadStateLedgerDraft(realm, "长夜行")).toMatchObject({ status: "pending" });
+    const applied = await applyStateLedgerDraft(realm, { book: "长夜行", confirm: true });
+    expect(applied.entities).toBeGreaterThan(0);
+    expect(store.get("C:/book/.oh-story/state/drafts/长夜行.json")).toContain("applied");
+    expect((await listStateLedger(realm, "长夜行")).entities.map((entity) => entity.name)).toContain("林远");
+
+    await createStateLedgerDraft(realm, "长夜行");
+    await rejectStateLedgerDraft(realm, { book: "长夜行", reason: "候选不准", confirm: true });
+    expect(await loadStateLedgerDraft(realm, "长夜行")).toMatchObject({ status: "rejected", reason: "候选不准" });
+  });
+
+  it("snapshots ledger writes and rolls back to a previous version", async () => {
+    const { realm } = setup({
+      "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER,
+      "C:/book/长夜行/正文/第2章 钥匙.md": "第2章\n\n老人推门。\n"
+    });
+    await submitStateLedger(realm, {
+      book: "长夜行",
+      entities: [{ type: "character", name: "林远", evidence: [{ path: TARGET, quote: "林远把铜钥匙按在桌上" }] }]
+    });
+    await submitStateLedger(realm, {
+      book: "长夜行",
+      entities: [{ type: "character", name: "老人", evidence: [{ path: "长夜行/正文/第2章 钥匙.md", quote: "老人推门" }] }]
+    });
+    const versions = await listStateLedgerVersions(realm, "长夜行");
+    expect(versions.length).toBeGreaterThan(0);
+    const before = versions[0]!;
+    expect(before.entities).toBe(1);
+    const after = await rollbackStateLedger(realm, { book: "长夜行", version: before.id, confirm: true });
+    expect(after.length).toBeGreaterThan(0);
+    expect((await listStateLedger(realm, "长夜行")).entities.map((entity) => entity.name)).toEqual(["林远"]);
   });
 
   it("prepares candidates from 设定 and the requested chapter", async () => {

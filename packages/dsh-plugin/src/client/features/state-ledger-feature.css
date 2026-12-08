@@ -106,3 +106,40 @@
 .oh-state-arrow {
   opacity: 0.6;
 }
+
+.oh-state-draft {
+  border: 1px solid #d90;
+  border-radius: 10px;
+  margin: 8px 2px;
+  padding: 8px 12px;
+}
+
+.oh-state-draft-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-state-history {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 10px;
+  margin: 8px 2px;
+  padding: 8px 12px;
+}
+
+.oh-state-history ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.oh-state-history li {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

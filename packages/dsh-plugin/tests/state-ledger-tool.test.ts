@@ -49,7 +49,15 @@ describe("oh_story_state native tool", () => {
   it("declares prepare/submit", () => {
     const tool = createOhStoryStateTool();
     expect(tool.name).toBe(OH_STORY_STATE_TOOL_NAME);
-    expect(OH_STORY_STATE_OPS).toEqual(["prepare", "submit"]);
+    expect(OH_STORY_STATE_OPS).toEqual(["prepare", "draft", "submit"]);
+  });
+
+  it("draft writes a pending draft for author review", async () => {
+    const { files, agent } = setup();
+    const tool = createOhStoryStateTool();
+    const drafted = (await tool.execute({ op: "draft", book: "长夜行" }, { agent } as unknown as ToolRunContext)) as { message: string };
+    expect(drafted.message).toContain("草案未写入台账");
+    expect(JSON.parse(files.get("C:/book/.oh-story/state/drafts/长夜行.json")!)).toMatchObject({ status: "pending", book: "长夜行" });
   });
 
   it("prepare returns ledger context and submit writes entities", async () => {

@@ -2,11 +2,11 @@ import type { Agent } from "@deepseek-ai/dsh-agent";
 import type { Context } from "@deepseek-ai/cordis";
 import { defineTool, type ToolDefinition } from "@deepseek-ai/dsh-tools";
 import type { WorkspaceRealm } from "./workspace-route.js";
-import { prepareStateLedger, submitStateLedger } from "./services/state-ledger.js";
+import { createStateLedgerDraft, prepareStateLedger, submitStateLedger } from "./services/state-ledger.js";
 import { STATE_ENTITY_TYPES } from "./services/state-ledger-contract.js";
 
 export const OH_STORY_STATE_TOOL_NAME = "oh_story_state";
-export const OH_STORY_STATE_OPS = ["prepare", "submit"] as const;
+export const OH_STORY_STATE_OPS = ["prepare", "draft", "submit"] as const;
 
 async function realmForAgent(agent: Agent): Promise<WorkspaceRealm> {
   const cwd = agent.session.header.cwd;
@@ -33,7 +33,7 @@ const EVIDENCE_SCHEMA = {
 export function createOhStoryStateTool(): ToolDefinition {
   return defineTool({
     name: OH_STORY_STATE_TOOL_NAME,
-    description: "Structured state ledger for a novel: characters, locations, factions, rules and timeline events with stable ids and verbatim evidence. op=\"prepare\" lists the current ledger plus rule-based candidates from 设定/ and optionally one chapter's text; op=\"submit\" upserts entries after validating every evidence quote, relation endpoint and event participant. Writes .oh-story/state/{book}.json; never edits chapters or 设定/ files.",
+    description: "Structured state ledger for a novel: characters, locations, factions, rules and timeline events with stable ids and verbatim evidence. op=\"prepare\" lists the current ledger plus rule-based candidates from 设定/ and optionally one chapter's text; op=\"draft\" writes .oh-story/state/drafts/{book}.json for author review; op=\"submit\" upserts entries after validating every evidence quote, relation endpoint and event participant. Writes .oh-story/state/{book}.json; never edits chapters or 设定/ files.",
     parameters: {
       op: { type: "string", required: true, enum: [...OH_STORY_STATE_OPS] },
       book: { type: "string", required: true, description: "工作区相对书目录，如 长夜行。" },
@@ -126,6 +126,18 @@ export function createOhStoryStateTool(): ToolDefinition {
       if (args.op === "prepare") {
         const prepared = await prepareStateLedger(realm, { book: args.book, chapterPath: args.chapterPath });
         return { op: args.op, message: prepared.message };
+      }
+      if (args.op === "draft") {
+        const draft = await createStateLedgerDraft(realm, args.book);
+        return {
+          op: args.op,
+          message: [
+            `<oh-story-state-draft book="${draft.book}" status="${draft.status}">`,
+            `已生成 .oh-story/state/drafts：实体 ${String(draft.entities.length)}、关系 ${String(draft.relations.length)}。`,
+            "草案未写入台账；作者可在「设定台账」面板应用或驳回，应用前会再校验逐字证据。",
+            "</oh-story-state-draft>"
+          ].join("\n")
+        };
       }
       const result = await submitStateLedger(realm, {
         book: args.book,

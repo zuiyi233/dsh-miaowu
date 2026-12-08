@@ -2,7 +2,12 @@ export const STATE_LEDGER_SCHEMA_VERSION = 1;
 
 export const STATE_LEDGER_ROUTES = {
   get: "/oh-story/state-ledger",
-  entity: "/oh-story/state-ledger/entity"
+  entity: "/oh-story/state-ledger/entity",
+  draft: "/oh-story/state-ledger/draft",
+  draftApply: "/oh-story/state-ledger/draft/apply",
+  draftReject: "/oh-story/state-ledger/draft/reject",
+  history: "/oh-story/state-ledger/history",
+  rollback: "/oh-story/state-ledger/rollback"
 } as const;
 
 export const STATE_ENTITY_TYPES = ["character", "location", "faction", "rule", "item", "concept"] as const;
@@ -85,6 +90,45 @@ export interface StateLedger {
   readonly rules: readonly StateRule[];
   readonly events: readonly StateEvent[];
   readonly updatedAt: string;
+}
+
+export type StateLedgerDraftStatus = "pending" | "applied" | "rejected";
+
+export interface StateLedgerDraftEntity {
+  readonly id: string;
+  readonly type: StateEntityType;
+  readonly name: string;
+  readonly aliases: readonly string[];
+  readonly evidence: readonly StateEvidence[];
+}
+
+export interface StateLedgerDraftRelation {
+  readonly id: string;
+  readonly from: string;
+  readonly to: string;
+  readonly kind: string;
+  readonly evidence: readonly StateEvidence[];
+}
+
+export interface StateLedgerDraft {
+  readonly schemaVersion: number;
+  readonly book: string;
+  readonly createdAt: string;
+  readonly status: StateLedgerDraftStatus;
+  readonly entities: readonly StateLedgerDraftEntity[];
+  readonly relations: readonly StateLedgerDraftRelation[];
+  readonly appliedAt?: string | undefined;
+  readonly rejectedAt?: string | undefined;
+  readonly reason?: string | undefined;
+}
+
+export interface StateLedgerVersion {
+  readonly id: string;
+  readonly at: string;
+  readonly entities: number;
+  readonly relations: number;
+  readonly rules: number;
+  readonly events: number;
 }
 
 export interface StateLedgerPayload extends StateLedger {

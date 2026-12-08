@@ -5,7 +5,9 @@ import {
   type StateEntity,
   type StateEntityStatus,
   type StateEntityType,
-  type StateLedgerPayload
+  type StateLedgerDraft,
+  type StateLedgerPayload,
+  type StateLedgerVersion
 } from "../../services/state-ledger-contract.js";
 import { endpoint } from "../workbench-ui.js";
 import { registerWorkbenchFeature, type WorkbenchFeatureProps } from "./registry.js";
@@ -51,9 +53,14 @@ export interface StateLedgerViewProps {
   readonly busy: boolean;
   readonly error?: string | undefined;
   readonly notice?: string | undefined;
+  readonly draft?: StateLedgerDraft | null | undefined;
+  readonly versions?: readonly StateLedgerVersion[] | undefined;
   readonly onSelectBook: (path: string) => void;
   readonly onRefresh: () => void;
   readonly onToggleEntity: (id: string, status: StateEntityStatus) => void;
+  readonly onDraftApply?: (() => void) | undefined;
+  readonly onDraftReject?: (() => void) | undefined;
+  readonly onRollback?: ((version: string) => void) | undefined;
   readonly onReveal?: ((path: string, line: number, offset: number) => void) | undefined;
 }
 
@@ -71,9 +78,14 @@ export function StateLedgerView({
   busy,
   error,
   notice,
+  draft,
+  versions,
   onSelectBook,
   onRefresh,
   onToggleEntity,
+  onDraftApply,
+  onDraftReject,
+  onRollback,
   onReveal
 }: StateLedgerViewProps): JSX.Element {
   const names = useMemo(() => new Map((payload?.entities ?? []).map((entity) => [entity.id, entity.name])), [payload]);
@@ -93,6 +105,32 @@ export function StateLedgerView({
     </div>
     {error !== undefined ? <p className="oh-diag-error" role="alert">{error}</p> : null}
     {notice !== undefined ? <p className="oh-diag-notice">{notice}</p> : null}
+    {draft?.status === "pending" ? <div className="oh-state-draft">
+      <div className="oh-state-draft-head">
+        <strong>台账草案待确认</strong>
+        <span className="oh-diag-meta">实体 {String(draft.entities.length)} · 关系 {String(draft.relations.length)} · {draft.createdAt}</span>
+      </div>
+      <p className="oh-diag-meta">草案来自 设定/ 与 追踪/ 的确定性提取，应用前会再次校验逐字证据；不会覆盖已有实体。</p>
+      <div className="oh-diag-actions">
+        <button type="button" className="oh-diag-action" disabled={busy} onClick={onDraftApply}>应用草案</button>
+        <button type="button" className="oh-diag-action" disabled={busy} onClick={onDraftReject}>驳回草案</button>
+      </div>
+    </div> : null}
+    {versions !== undefined && versions.length > 0 ? <details className="oh-state-history">
+      <summary>历史版本 · {String(versions.length)}</summary>
+      <ul>
+        {versions.map((version) => <li key={version.id}>
+          <span className="oh-diag-meta">{version.at}</span>
+          <span>{String(version.entities)} 实体 / {String(version.relations)} 关系 / {String(version.rules)} 规则</span>
+          {onRollback === undefined ? null : <button
+            type="button"
+            className="oh-diag-action"
+            disabled={busy}
+            onClick={() => { onRollback(version.id); }}
+          >回滚</button>}
+        </li>)}
+      </ul>
+    </details> : null}
     {payload === undefined
       ? <div className="oh-diag-empty"><p>{busy ? "正在读取台账…" : "选择一本书后点「重新读取」。"}</p></div>
       : payload.entities.length === 0 && payload.relations.length === 0 && payload.rules.length === 0 && payload.events.length === 0
@@ -178,6 +216,8 @@ function StateLedgerPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<string | undefined>(undefined);
+  const [draft, setDraft] = useState<StateLedgerDraft | null | undefined>(undefined);
+  const [versions, setVersions] = useState<readonly StateLedgerVersion[]>([]);
 
   const load = useCallback(async (nextBook: string) => {
     if (nextBook === "") return;
@@ -188,6 +228,13 @@ function StateLedgerPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
       url.searchParams.set("book", nextBook);
       const response = await fetch(`${url.pathname}${url.search}`);
       setPayload(await jsonOrThrow<StateLedgerPayload>(response));
+      const draftUrl = new URL(endpoint(STATE_LEDGER_ROUTES.draft.replace(/^\/oh-story\//u, ""), sessionId), "http://localhost");
+      draftUrl.searchParams.set("book", nextBook);
+      setDraft(await jsonOrThrow<StateLedgerDraft | null>(await fetch(`${draftUrl.pathname}${draftUrl.search}`)));
+      const historyUrl = new URL(endpoint(STATE_LEDGER_ROUTES.history.replace(/^\/oh-story\//u, ""), sessionId), "http://localhost");
+      historyUrl.searchParams.set("book", nextBook);
+      const history = await jsonOrThrow<{ readonly versions: readonly StateLedgerVersion[] }>(await fetch(`${historyUrl.pathname}${historyUrl.search}`));
+      setVersions(history.versions);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "读取设定台账失败。");
     } finally {
@@ -236,6 +283,48 @@ function StateLedgerPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
     }
   }, [book, load, sessionId]);
 
+  const draftAction = useCallback(async (action: "apply" | "reject") => {
+    if (!window.confirm(action === "apply" ? "把草案实体/关系写入台账？写入前会校验证据，旧台账会留历史版本。" : "驳回这份草案？")) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const path = action === "apply" ? STATE_LEDGER_ROUTES.draftApply : STATE_LEDGER_ROUTES.draftReject;
+      const response = await fetch(endpoint(path.replace(/^\/oh-story\//u, ""), sessionId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ book, confirm: true })
+      });
+      await jsonOrThrow(response);
+      setNotice(action === "apply" ? "草案已应用。" : "草案已驳回。");
+      await load(book);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "草案操作失败。");
+    } finally {
+      setBusy(false);
+    }
+  }, [book, load, sessionId]);
+
+  const rollback = useCallback(async (version: string) => {
+    if (!window.confirm("回滚到该历史版本？当前台账会先留一份历史。")) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const response = await fetch(endpoint(STATE_LEDGER_ROUTES.rollback.replace(/^\/oh-story\//u, ""), sessionId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ book, version, confirm: true })
+      });
+      const result = await jsonOrThrow<{ readonly versions: readonly StateLedgerVersion[] }>(response);
+      setVersions(result.versions);
+      setNotice("台账已回滚。");
+      await load(book);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "回滚失败。");
+    } finally {
+      setBusy(false);
+    }
+  }, [book, load, sessionId]);
+
   return <div className="oh-diag-panel">
     <style>{STYLES}</style>
     <StateLedgerView
@@ -245,9 +334,14 @@ function StateLedgerPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
       busy={busy}
       error={error}
       notice={notice}
+      draft={draft}
+      versions={versions}
       onSelectBook={setBook}
       onRefresh={() => { void load(book); }}
       onToggleEntity={(id, status) => { void toggle(id, status); }}
+      onDraftApply={() => { void draftAction("apply"); }}
+      onDraftReject={() => { void draftAction("reject"); }}
+      onRollback={(version) => { void rollback(version); }}
       onReveal={onReveal}
     />
   </div>;
