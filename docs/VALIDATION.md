@@ -631,3 +631,11 @@ phase commit. Rows marked 🔒 are enforced by `pnpm verify`.
 - **路由/导出**：`POST /oh-story/book-plan/export` 无 `confirm: true` 报错；确认后只写 `.oh-story/book-plan/长夜行.md`，写入带 sandbox policy，测试断言路径与内容。
 - **真实 `dsh web`**：隔离 home6 的「全书编舞」面板列出 3 章任务（完成 0 / 待办 3 / 阻止 0），「看下游」返回 2 章影响，导出成功并显示 `.oh-story/book-plan/长夜行.md`；无 pageerror/console error。
 - **边界**：v1 只编译计划、影响分析与 Markdown 导出，不自动批量改写，也没有断点续跑；影响分析按章节顺序与任务类型估算，不是正文级 diff。
+
+## 2026-12-09 Prose Git v1
+
+- **本地门禁**：`pnpm verify` 退出 0，150 个测试文件 / 1471 用例通过；lint、两套 tsc、资产 parity、boundary、build 全绿；浏览器包 594,130 字节（预算 600,000）。
+- **本地测试**：`revisions.test.ts` 4 条覆盖分支创建、章节提交、干净合并、冲突未选择拒绝、选择主稿/分支稿、越界路径与放弃分支；`revisions-view.test.tsx` 2 条覆盖分支列表、冲突选择与空状态。
+- **真实 `dsh web`**：隔离 home6「稿件分支」面板读出预置分支 `line-a`，面板新建 `smoke-new` 成功；对 `line-a` 预览得到「可直接合并 0 / 冲突 1」，默认「保留主稿」应用后显示「写入 0，保留主稿 1」，分支状态变「已合并」；无 pageerror/console error。
+- **安全边界**：`apply` 必须 `confirm: true`，每个冲突必须显式选 `branch`/`main`，写入前重读主稿比对预览值；分支记录写 `.oh-story/revisions/{book}/`，apply 前不改正文。
+- **限制**：v1 按整章选择冲突，不做行级三方合并或冲突块标记；分支 diff 与批注联动未做。

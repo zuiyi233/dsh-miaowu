@@ -88,6 +88,7 @@
 - 跨书总览：`GET /oh-story/state-ledger/cross-book` 只读汇总工作区各书台账，列出跨书同名实体与状态冲突；不合并系列、不写文件。
 - 留存体检：`oh_story_retention` 与 `GET /oh-story/retention?book=` 用确定性启发式给每章开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分并排序，标注「不代表真实读者留存」。
 - 全书编舞：`oh_story_book_plan` 与 `GET /oh-story/book-plan?book=` 把全书门禁、到期伏笔、待关闭线索编译成逐章任务链，标出完成/待办/阻止；`GET /oh-story/book-plan/impact?book=&chapter=` 估算改动影响的下游章节；`POST /oh-story/book-plan/export` 必须 `confirm: true`，只写 `.oh-story/book-plan/{book}.md`，不自动改正文。工作台「全书编舞」面板展示逐章任务、下游影响并导出任务链。
+- 稿件分支：`oh_story_prose_branch` 与 `/oh-story/revisions*` 提供章节目录级分支。`create` 记录当前章节目录哈希基线，`commit` 只把章节改动写进分支，`preview` 做 base/main/branch 三方检查（主稿未动则快进，双方都动则冲突），`apply` 必须 `confirm: true` 且每个冲突显式选 `branch`/`main`，应用前重读主稿拒绝覆盖；分支记录写 `.oh-story/revisions/{book}/`，不碰正文直到 apply。工作台「稿件分支」面板可建分支、预览、逐冲突选择、合并或放弃。
 
 ## 有声剧（N4-D）
 

@@ -25,6 +25,7 @@ import "./book-gate-feature.js";
 import "./cross-book-feature.js";
 import "./retention-feature.js";
 import "./book-plan-feature.js";
+import "./revisions-feature.js";
 import "./vault-feature.js";
 
 export function registerClientFeatures(): void {
