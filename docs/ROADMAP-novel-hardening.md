@@ -1,0 +1,264 @@
+# 小说功能加固路线图
+
+> 依据 2026-12-08 的小说功能审计：技能/流程层厚、状态层薄、收尾链不强制、拆书质量无度量、交付只有清单。
+> 本路线图只覆盖**小说工作台**，不改短剧 / 游戏 / 视频；所有批次沿用仓库规则：`pnpm verify`、真实 `dsh web` 受控冒烟、知识 manifest 重建、独立提交。
+
+## 0. 完成定义
+
+每个批次做完必须同时满足：
+
+- [ ] 设计写入本文件对应小节，接口与状态文件有 schema 版本。
+- [ ] 旧数据可读：新增字段可选，读取时归一化，不批量改用户文件。
+- [ ] 单测覆盖正常路径、坏数据、边界与旧格式。
+- [ ] `pnpm verify` 全绿；`docs/FORK-FEATURES.md` 与相关 SKILL 更新。
+- [ ] 真实 `dsh web` 冒烟：面板能打开、数据来自真实文件、无 pageerror/console error。
+- [ ] 单独提交并推送，提交信息写清用户可见行为。
+
+## 1. 状态台账（P1，底座）
+
+**要解决的问题**：角色、地点、势力、规则、时间线现在只存在于 markdown；一致性引擎用正则把文档再解析一遍，自由文本一多就漏。所有下游（一致性、蓝图、审阅、发布）都在重复“让模型重新读文档”。
+
+**目标**：给每本书一份可确认、可追溯、可增量更新的结构化状态；markdown 仍是作者可读视图，台账是机器可用的规范状态。
+
+### 1.1 数据模型
+
+存放：`.oh-story/state/{book}.json`（插件管理，随工作区；不写 `~/.dsh`）。
+
+```json
+{
+  "schemaVersion": 1,
+  "book": "长夜行",
+  "entities": [
+    {
+      "id": "char-linyuan-3f2a",
+      "type": "character",
+      "name": "林远",
+      "aliases": ["小远"],
+      "status": "active",
+      "firstChapter": 1,
+      "lastChapter": 37,
+      "fields": { "goal": "找回妹妹", "faction": "faction-qingyun" },
+      "evidence": [{ "path": "长夜行/正文/第1章 雨夜.md", "line": 3, "quote": "林远把铜钥匙按在桌上" }]
+    }
+  ],
+  "relations": [
+    { "id": "rel-linyuan-laoren-1a2b", "from": "char-linyuan-3f2a", "to": "char-laoren-9c1d", "kind": "师徒", "sinceChapter": 3, "status": "active", "evidence": [] }
+  ],
+  "rules": [
+    { "id": "rule-key-once-7e4f", "title": "铜钥匙只能开门一次", "scope": "world", "evidence": [] }
+  ],
+  "events": [
+    { "id": "evt-ch12-...", "chapter": 12, "storyTime": "第三日黄昏", "participants": ["char-linyuan-3f2a"], "location": "loc-old-house-2b3c", "summary": "林远第一次开门", "evidence": [] }
+  ]
+}
+```
+
+- `id` 稳定：`{type}-{slug}-{hash8}`；改名/别名不换 id。
+- 所有证据复用 `evidence-anchor.ts`：path + quote + 行号 + 上下文哈希；读取时重定位，失效标 stale。
+- `status`：实体 `active | dead | missing | sealed`；关系 `active | broken | secret`；规则 `active | broken | retired`。
+- 旧数据：首次读取时从 `设定/` 与 `追踪/_tracking-state.json` 生成“待确认草案”，不直接覆盖。
+
+### 1.2 工具与面板
+
+- 新工具 `oh_story_state`：
+  - `op:"prepare"`：读一章正文 + 现有台账，返回候选实体/关系/事件与已有冲突，要求逐字证据。
+  - `op:"submit"`：校验证据逐字存在、id 合法、引用实体存在；写台账；返回新增/更新/冲突。
+  - 不提供 `delete`；实体废弃用 `status`，保留历史。
+- 新路由 `/oh-story/state-ledger`：GET 台账 + 冲突摘要；POST `apply`/`reject` 候选（作者确认）。
+- 新工作台面板「设定台账」：实体卡（别名、首末章、状态、证据）、关系列表、时间线、未决冲突；每条可跳证据行。
+- 面板默认只读；写操作必须 `confirm: true`，与候选/伏笔同样的作者确认模型。
+
+### 1.3 一致性引擎接台账
+
+保留现有 3 条确定性规则，新增按台账驱动的检查：
+
+- [ ] `character-state`：已死亡/失踪角色在本章行动或说话（P1）。
+- [ ] `character-location`：同一场景内角色被放在两个地点，或瞬移（P1/P2）。
+- [ ] `relation-asymmetry`：A→B 与 B→A 的关系类型冲突（P2）。
+- [ ] `rule-violation`：正文违反 active 规则，且无“例外”说明（P1）。
+- [ ] `timeline-order`：事件章号/故事时间倒置（P1）。
+- [ ] `alias-drift`：同一实体在近章使用未登记别名，或别名指向两个实体（P2）。
+
+规则只报“台账与正文可对照”的冲突；台账没有的事实不猜，交给语义审阅。
+
+### 1.4 迁移与验收
+
+- [ ] 用 3 本已有拆文/设定样本生成台账草案，人工确认至少 1 本。
+- [ ] 实体/关系抽取对样本的召回 ≥ 90%（以证据行为准），坏数据不崩。
+- [ ] 干净章节 0 条 P1 假阳性；故意构造的 6 类冲突各命中 1 条。
+- [ ] 「设定台账」面板真实 `dsh web` 冒烟通过。
+
+## 2. 收尾链门禁（P2）
+
+**要解决的问题**：五步收尾链只是状态投影；P1 未清、伏笔逾期、审阅未提交都不会阻止“本章完成”。
+
+### 2.1 门禁判定
+
+新增 `chapter-gate.ts`，输入书/章，输出：
+
+```json
+{
+  "chapterPath": "长夜行/正文/第12章 ....md",
+  "status": "pass | warn | block",
+  "reasons": [
+    { "code": "p1-open", "severity": "block", "message": "还有 2 条 P1 finding 未关闭", "path": "...", "line": 5 }
+  ],
+  "checkedAt": "..."
+}
+```
+
+判定表：
+
+| 条件 | 级别 | 动作 |
+| --- | --- | --- |
+| 本章 P1 finding open/regressed | block | 跳到语义审阅 |
+| 本章证据 stale 且 finding 为 P1 | block | 先修证据或忽略 |
+| tracking `last_committed_chapter` < 本章 | block | 提交追踪 |
+| 语义审阅缺失 | warn | 提示提交 |
+| 伏笔到期未判断 | warn | 打开伏笔面板 |
+| 伏笔逾期（计划章 < 当前章） | warn | 打开伏笔/线索 |
+| P2/P3 finding | warn | 可继续 |
+| 对标过期 | warn | 重跑基准 |
+
+### 2.2 执行点
+
+- [ ] 新路由 `/oh-story/chapter-gate?book=&chapter=`，只读。
+- [ ] 创作索引每本加 `gateStatus`；「创作总览」显示 block/warn。
+- [ ] 正文保存后的写后提醒附带 gate 结果；不阻断保存，但明确告诉模型/作者。
+- [ ] `oh_story_task` 或新增 `oh_story_chapter_gate` 工具：模型在宣布“本章完成”前必须查一次。
+- [ ] 作者显式覆盖：`POST /oh-story/chapter-gate/override`，必须 `confirm: true` + `reason`，写 `.oh-story/gates/overrides.jsonl`，面板可查。
+- [ ] 不做自动改稿、不自动提交追踪；门禁只给判定与入口。
+
+### 2.3 验收
+
+- [ ] P1 未清 → block；清掉 → pass。
+- [ ] 过期伏笔 → warn；作者覆盖 → warn + override 记录。
+- [ ] 门禁结果与真实 `dsh web` 面板一致；无 pageerror。
+
+## 3. 拆书质量评估（P3）
+
+**要解决的问题**：质量分是模型自己写 0–100，再与结构分加权；没有抽样复核与回归，无法证明“拆得深”。
+
+### 3.1 固定评估集
+
+- [ ] 选 3–5 本样本（版权允许的本地样本，不入库；只记录书目哈希与指标）。
+- [ ] 每本人工写一份“最低可接受答案”清单：关键角色、主线阶段、爽点节奏、文风特征、伏笔回收。
+- [ ] 评估集放 `~/.capy/work/analysis-eval/`，仓库只放脚本与匿名基线数字。
+
+### 3.2 指标
+
+脚本 `analysis_eval.mjs`（只读拆文库，禁止读原文）：
+
+| 指标 | 口径 |
+| --- | --- |
+| 覆盖 | Stage 完成数、摘要数/章数、报告小节数、角色/设定文件数 |
+| 证据密度 | 每千字结论里带 locator/引用的比例 |
+| 自洽 | 别名冲突、关系不对称、时间线倒置、伏笔重复登记 |
+| 信息密度 | 模型按固定 rubric 打分（0–100），附一句依据 |
+| 可迁移性 | 基准卡/任务包是否真的用到该书的参数与结构 |
+| 可信度 | 结论能否在原文章节定位（抽样 20 条） |
+
+输出 `.oh-story/analysis-quality/eval.json` + `eval.md`；与基线对比，给出回归/提升。
+
+### 3.3 验收
+
+- [ ] 3 本样本可重复跑出同一组确定性指标。
+- [ ] 模型 rubric 与人工抽样至少 1 轮校准，记录分歧。
+- [ ] 任何“拆书质量提升”的改动必须附基线对比，不再只看文件齐不齐。
+
+## 4. 交付格式（P4）
+
+**要解决的问题**：`publishing` / `finalize` 是清单，没有真正的 EPUB/DOCX/平台格式校验。
+
+### 4.1 导出
+
+- [ ] `export-epub.ts`：EPUB 3（zip：mimetype、container.xml、OPF、NCX/NAV、XHTML 章节），封面可选。
+- [ ] `export-docx.ts`：最小 OOXML（document.xml、styles、numbering），章节标题分页。
+- [ ] `export-txt.ts`：平台友好纯文本（章节分隔、无 markdown）。
+- [ ] 自写 store-only ZIP writer，不引第三方依赖；大文件流式写，内存上限明确。
+- [ ] 路由 `/oh-story/delivery/export`（`confirm: true`）与 `format-check`；产物写 `书/发布/`，不覆盖已有文件。
+
+### 4.2 平台格式检查
+
+| 平台 | 检查 |
+| --- | --- |
+| 起点 | 章名格式、单章字数、段落缩进、无 markdown |
+| 番茄 | 章名、字数区间、段落长度、标题/正文分离 |
+| 七猫 | 同上 + 章节连续性 |
+| 晋江 | 段落、标点、标题格式 |
+| 知乎盐选/小程序 | 短篇模板、导语长度、付费断点标记 |
+
+- [ ] `format-check` 输出 `pass | warn | fail` 与逐条位置。
+- [ ] `publishing` SKILL 改为调用脚本并读取结果，不再只写清单。
+
+### 4.3 验收
+
+- [ ] EPUB 通过 `unzip -t` 与 XML 解析；至少一个阅读器能打开（人工确认）。
+- [ ] DOCX 通过 `unzip -t` 与 `document.xml` 解析；LibreOffice/Word 至少一个能打开。
+- [ ] 平台检查对构造的坏样本给出 fail，对干净样本给出 pass。
+- [ ] 真实 `dsh web` 导出面板冒烟。
+
+## 5. 顺序、依赖与提交
+
+1. **S1** 台账 schema + 只读面板 + 迁移草案。
+2. **S2** 一致性规则接台账。
+3. **S3** 门禁服务 + 面板 + 覆盖记录。
+4. **S4** 拆书评估脚本 + 基线。
+5. **S5** EPUB/DOCX/TXT + 平台检查。
+
+依赖：S3 依赖 S1/S2 的台账与 finding 状态；S4 独立；S5 独立但最后做，避免过早陷入格式细节。每批单独 verify + 冒烟 + 提交。
+
+## 6. 风险与边界
+
+- **台账与 markdown 双份事实**：台账只存“已确认”的结构，markdown 仍是作者视图；冲突时以台账 + 证据为准，面板显示差异，不静默改稿。
+- **模型抽取错误**：所有条目必须逐字证据 + 作者确认；抽取失败只报缺口，不补编。
+- **门禁过度阻断**：block 只用于 P1/证据失效/tracking 断裂；其余 warn；作者可覆盖并留痕。
+- **导出格式**：先做最小合法 EPUB/DOCX，不追求排版精美；平台规则以官方最新要求为准，脚本只做可核验的格式项。
+- **评估样本版权**：样本与原文不入库，仓库只保留匿名指标与脚本。
+
+## 7. 明确不做（本轮）
+
+- 跨书/系列状态合并。
+- 读者评论、平台后台数据接入。
+- 多章批量自动重写与自动发布。
+- 用关键词替代模型判断；台账抽取也不靠关键词硬猜。
+
+## 8. 待办总表
+
+### S1 状态台账
+
+- [ ] schema + 读写 + 归一化 + 旧数据草案
+- [ ] `oh_story_state` prepare/submit
+- [ ] `/oh-story/state-ledger` 路由
+- [ ] 「设定台账」面板
+- [ ] 3 本样本迁移与验收
+
+### S2 一致性
+
+- [ ] 6 条台账规则
+- [ ] 证据锚点接入
+- [ ] 冲突去重与忽略
+- [ ] 假阳性/命中测试
+
+### S3 门禁
+
+- [ ] `chapter-gate.ts` + 路由
+- [ ] 创作索引 gateStatus
+- [ ] 写后提醒 + 工具
+- [ ] 覆盖记录与面板
+- [ ] 真实面板冒烟
+
+### S4 拆书评估
+
+- [ ] 评估集与最低答案清单
+- [ ] `analysis_eval.mjs`
+- [ ] rubric 校准
+- [ ] 基线报告
+
+### S5 交付
+
+- [ ] ZIP writer
+- [ ] EPUB / DOCX / TXT
+- [ ] 平台格式检查
+- [ ] 导出路由与发布面板
+- [ ] 阅读器/解析验收
