@@ -89,6 +89,7 @@
 - 留存体检：`oh_story_retention` 与 `GET /oh-story/retention?book=` 用确定性启发式给每章开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分并排序，标注「不代表真实读者留存」。
 - 全书编舞：`oh_story_book_plan` 与 `GET /oh-story/book-plan?book=` 把全书门禁、到期伏笔、待关闭线索编译成逐章任务链，标出完成/待办/阻止；`GET /oh-story/book-plan/impact?book=&chapter=` 估算改动影响的下游章节；`POST /oh-story/book-plan/export` 必须 `confirm: true`，只写 `.oh-story/book-plan/{book}.md`，不自动改正文。工作台「全书编舞」面板展示逐章任务、下游影响并导出任务链。
 - 稿件分支：`oh_story_prose_branch` 与 `/oh-story/revisions*` 提供章节目录级分支。`create` 记录当前章节目录哈希基线，`commit` 只把章节改动写进分支，`preview` 做 base/main/branch 三方检查（主稿未动则快进，双方都动则冲突），`apply` 必须 `confirm: true` 且每个冲突显式选 `branch`/`main`，应用前重读主稿拒绝覆盖；分支记录写 `.oh-story/revisions/{book}/`，不碰正文直到 apply。工作台「稿件分支」面板可建分支、预览、逐冲突选择、合并或放弃。
+- 审阅管线：`oh_story_review_pipeline` 与 `GET /oh-story/review-pipeline?book=&chapter=` 把确定性规则 findings 与未关闭语义 findings 合成一条队列，按等级、证据锚点置信度、复发次数和作者反馈排序；`POST /oh-story/review-pipeline/feedback` 必须 `confirm: true`，按签名把 `false-positive` / `wont-fix` / `style` / `deferred` 记到 `.oh-story/review-feedback.json`，只降权不删除审阅记录。工作台「审阅管线」面板可逐条登记反馈并即时重排。
 
 ## 有声剧（N4-D）
 

@@ -639,3 +639,11 @@ phase commit. Rows marked 🔒 are enforced by `pnpm verify`.
 - **真实 `dsh web`**：隔离 home6「稿件分支」面板读出预置分支 `line-a`，面板新建 `smoke-new` 成功；对 `line-a` 预览得到「可直接合并 0 / 冲突 1」，默认「保留主稿」应用后显示「写入 0，保留主稿 1」，分支状态变「已合并」；无 pageerror/console error。
 - **安全边界**：`apply` 必须 `confirm: true`，每个冲突必须显式选 `branch`/`main`，写入前重读主稿比对预览值；分支记录写 `.oh-story/revisions/{book}/`，apply 前不改正文。
 - **限制**：v1 按整章选择冲突，不做行级三方合并或冲突块标记；分支 diff 与批注联动未做。
+
+## 2026-12-09 审阅管线 2.0 v1
+
+- **本地门禁**：`pnpm verify` 退出 0，152 个测试文件 / 1476 用例通过；lint、两套 tsc、资产 parity、boundary、build 全绿；浏览器包 598,921 字节（预算 600,000）。
+- **本地测试**：`review-pipeline.test.ts` 3 条覆盖规则+语义合并、置信度/优先级、反馈降权与非法原因/未知 key；`review-pipeline-view.test.tsx` 2 条覆盖队列展示与空状态。
+- **真实 `dsh web`**：隔离 home6「审阅管线」读出规则 1 / 语义 1（两条 P1，置信度 0.85），点「误报」后反馈数变 1，该条降到另一条之后并显示「已反馈：false-positive」；无 pageerror/console error。
+- **安全边界**：反馈必须 `confirm: true`，原因限定四类，未知 key/原因返回 400；反馈只写 `.oh-story/review-feedback.json`，不删除语义审阅记录，不改正文。
+- **限制**：v1 是两阶段结果合并与排序，不是抽取→规则→语义→裁判的完整编排；置信度是启发式，未做人工校准基准。

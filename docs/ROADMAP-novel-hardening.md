@@ -297,3 +297,12 @@
 - [x] 工具 `oh_story_prose_branch`、路由 `/oh-story/revisions*`、「稿件分支」面板。
 - [ ] 行级三方合并与冲突块标记（当前按整章选择，不做行级自动合并）。
 - [ ] 分支 diff 视图与变更集审阅批注联动（当前只列可合并/冲突文件）。
+
+## 12. 下一阶段：审阅管线 2.0 v1（2026-12-09）
+
+- [x] 合并确定性规则与语义审阅 findings，统一 key、等级、证据与出现次数。
+- [x] 置信度按证据锚点（current/moved/stale）与复发次数估算；排序 = 等级 + 置信度 + 复发 - 反馈降权。
+- [x] 作者反馈原因 `false-positive` / `wont-fix` / `style` / `deferred`，写 `.oh-story/review-feedback.json`，同一签名只降权不删除审阅记录。
+- [x] 工具 `oh_story_review_pipeline`、路由 `/oh-story/review-pipeline*`、「审阅管线」面板。
+- [ ] 真正多阶段编排（抽取→规则→语义→裁判）与审阅预算/失败降级（当前合并两阶段结果，不代替模型审阅）。
+- [ ] 置信度校准基准（需要人工标注集）与误报分类统计导出。
