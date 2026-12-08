@@ -53,6 +53,7 @@ export interface ConsistencyViewProps {
   readonly onRefresh: () => void;
   readonly onSelectChapter: (path: string) => void;
   readonly onSnooze: (finding: ConsistencyFinding) => void;
+  readonly onException?: ((finding: ConsistencyFinding) => void) | undefined;
   readonly onReveal?: ((path: string, line: number, offset: number) => void) | undefined;
   readonly notice?: string | undefined;
   readonly error?: string | undefined;
@@ -65,6 +66,7 @@ export function ConsistencyView({
   onRefresh,
   onSelectChapter,
   onSnooze,
+  onException,
   onReveal,
   notice,
   error
@@ -141,12 +143,20 @@ export function ConsistencyView({
                   onClick={() => { onReveal?.(evidence.path, evidence.line, 0); }}
                 >{evidence.path}:{String(evidence.line)}</button>)}
               </div>
-              <button
-                type="button"
-                className="oh-consistency-snooze"
-                disabled={busy}
-                onClick={() => { onSnooze(finding); }}
-              >忽略此条</button>
+              <div className="oh-consistency-actions">
+                <button
+                  type="button"
+                  className="oh-consistency-snooze"
+                  disabled={busy}
+                  onClick={() => { onSnooze(finding); }}
+                >忽略此条</button>
+                {onException === undefined || finding.evidence[0]?.text === undefined ? null : <button
+                  type="button"
+                  className="oh-consistency-snooze"
+                  disabled={busy}
+                  onClick={() => { onException(finding); }}
+                >登记例外</button>}
+              </div>
             </article>)}
           </div>}
       </section>
@@ -239,6 +249,29 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
     }
   }, [load, report, sessionId]);
 
+  const registerException = useCallback(async (finding: ConsistencyFinding) => {
+    const evidence = finding.evidence[0];
+    if (evidence === undefined || evidence.text === undefined) return;
+    const reason = window.prompt("登记为作者确认的例外，写一句原因：", "作者确认这是设定内的例外");
+    if (reason === null || reason.trim() === "") return;
+    setPending("exception");
+    setError(undefined);
+    try {
+      const response = await fetch(endpoint("consistency/exceptions", sessionId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chapterPath: evidence.path, quote: evidence.text, reason: reason.trim(), confirm: true })
+      });
+      await jsonOrThrow(response);
+      setNotice("已登记例外；重新检查后同类段落会被跳过。");
+      await load(activeChapter.current);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "登记例外失败。");
+    } finally {
+      setPending(undefined);
+    }
+  }, [load, sessionId]);
+
   return <div className="oh-diag-panel">
     <style>{STYLES}</style>
     {report === undefined
@@ -255,6 +288,7 @@ function ConsistencyPanel({ sessionId, onReveal }: WorkbenchFeatureProps): JSX.E
         busy={busy}
         onRefresh={refresh}
         onSelectChapter={selectChapter}
+        onException={(finding) => { void registerException(finding); }}
         onSnooze={(finding) => { void snooze(finding); }}
         onReveal={onReveal}
         notice={notice}

@@ -5,6 +5,7 @@
  * `.oh-story/consistency-snooze.json`（schemaVersion 1）。
  * 设定缺失、追踪损坏、章节不可读都降级为空报告 + skipped，不返回 500。
  */
+import { createHash } from "node:crypto";
 import type { FsVersion } from "@deepseek-ai/dsh-fs";
 import type { WorkspaceRealm } from "../workspace-route.js";
 import {
@@ -17,6 +18,7 @@ import {
   CONSISTENCY_SCHEMA_VERSION,
   type ConsistencyCheckOptions,
   type ConsistencyChapter,
+  type ConsistencyException,
   type ConsistencyFinding,
   type ConsistencyReport,
   type ConsistencySnoozeInput,
@@ -37,6 +39,7 @@ import { listStateLedger } from "./state-ledger.js";
 import { runStateLedgerRules } from "./state-ledger-rules.js";
 
 export const CONSISTENCY_SNOOZE_FILE = ".oh-story/consistency-snooze.json";
+export const CONSISTENCY_EXCEPTIONS_FILE = ".oh-story/consistency-exceptions.json";
 export const CONSISTENCY_SNOOZE_SCHEMA_VERSION = 1;
 const SNOOZE_MAX_ITEMS = 2_000;
 const FINGERPRINT_MAX_LENGTH = 200;
@@ -236,10 +239,13 @@ export async function checkConsistency(
       });
       const ledgerBook = detection.root === "" ? basenameOf(realm.cwd) : detection.root;
       const ledger = await listStateLedger(realm, ledgerBook);
+      const exceptions = await loadExceptions(realm, maxBytes);
+      skipped.push(...exceptions.skipped);
       const ledgerResult = runStateLedgerRules({
         chapterPath: selected.path,
         chapterText: read.content,
-        ledger
+        ledger,
+        exceptions: exceptions.records
       });
       const seen = new Set<string>();
       findings = [...result.findings, ...ledgerResult.findings].filter((finding) => {
@@ -302,6 +308,74 @@ function validateSnoozeInput(input: ConsistencySnoozeInput): void {
   if (input.untilMs !== undefined && !Number.isFinite(input.untilMs)) {
     throw new WorkspaceHttpError(400, "untilMs 必须是有限数字。");
   }
+}
+
+async function loadExceptions(realm: WorkspaceRealm, maxBytes: number): Promise<{ records: ConsistencyException[]; skipped: string[] }> {
+  const read = await readWorkspaceText(realm, CONSISTENCY_EXCEPTIONS_FILE, maxBytes);
+  if (read.kind === "missing") return { records: [], skipped: [] };
+  if (read.kind !== "content") return { records: [], skipped: [`一致性例外无法读取（${read.reason}），已按无例外继续。`] };
+  try {
+    const value = JSON.parse(read.content) as { items?: unknown };
+    if (!Array.isArray(value.items)) return { records: [], skipped: ["一致性例外结构不合法，已按无例外继续。"] };
+    const records: ConsistencyException[] = [];
+    for (const item of value.items) {
+      if (typeof item !== "object" || item === null) continue;
+      const record = item as Record<string, unknown>;
+      if (typeof record.chapterPath !== "string" || typeof record.quote !== "string" || typeof record.reason !== "string") continue;
+      records.push({
+        id: typeof record.id === "string" ? record.id : createHash("sha256").update(`${record.chapterPath}
+${record.quote}`).digest("hex").slice(0, 16),
+        chapterPath: record.chapterPath,
+        quote: record.quote,
+        reason: record.reason,
+        createdAt: typeof record.createdAt === "string" ? record.createdAt : ""
+      });
+    }
+    return { records, skipped: [] };
+  } catch {
+    return { records: [], skipped: ["一致性例外不是合法 JSON，已按无例外继续。"] };
+  }
+}
+
+export async function listConsistencyExceptions(realm: WorkspaceRealm, maxBytes: number = CONSISTENCY_DEFAULT_MAX_BYTES): Promise<ConsistencyException[]> {
+  return (await loadExceptions(realm, maxBytes)).records;
+}
+
+export async function addConsistencyException(
+  realm: WorkspaceRealm,
+  input: { readonly chapterPath: unknown; readonly quote: unknown; readonly reason: unknown; readonly confirm: unknown },
+  maxBytes: number = CONSISTENCY_DEFAULT_MAX_BYTES
+): Promise<{ readonly added: boolean; readonly total: number }> {
+  if (input.confirm !== true) throw new WorkspaceHttpError(400, "登记一致性例外需要显式确认（confirm: true）。");
+  const chapterPath = typeof input.chapterPath === "string" ? input.chapterPath.trim() : "";
+  const quote = typeof input.quote === "string" ? input.quote.trim() : "";
+  const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+  if (chapterPath === "" || !safeWorkspacePath(chapterPath)) throw new WorkspaceHttpError(400, "chapterPath 必须是工作区相对路径。");
+  if (quote === "" || quote.length > 200) throw new WorkspaceHttpError(400, "quote 必须非空且不超过 200 字。");
+  if (reason === "" || reason.length > 300) throw new WorkspaceHttpError(400, "reason 必须非空且不超过 300 字。");
+  const chapter = await readWorkspaceText(realm, chapterPath, maxBytes);
+  if (chapter.kind !== "content" || !chapter.content.includes(quote)) throw new WorkspaceHttpError(400, "quote 没有出现在目标章节里，必须逐字引用。");
+  const loaded = await loadExceptions(realm, maxBytes);
+  if (loaded.records.some((record) => record.chapterPath === chapterPath && record.quote === quote)) {
+    return { added: false, total: loaded.records.length };
+  }
+  const record: ConsistencyException = {
+    id: createHash("sha256").update(`${chapterPath}
+${quote}`).digest("hex").slice(0, 16),
+    chapterPath, quote, reason, createdAt: new Date().toISOString()
+  };
+  const target = await realm.fs.resolve(CONSISTENCY_EXCEPTIONS_FILE, { cwd: realm.cwd });
+  if (!realm.fs.contains(realm.root, target)) throw new WorkspaceHttpError(403, "例外文件路径离开了工作区。");
+  const items = [...loaded.records, record].slice(-500);
+  await realm.fs.writeText(
+    target,
+    `${JSON.stringify({ schemaVersion: CONSISTENCY_SCHEMA_VERSION, updatedAt: new Date().toISOString(), items }, null, 2)}
+`,
+    undefined,
+    undefined,
+    realm.sandboxPolicy.resolve({ session: realm.agent.session })
+  );
+  return { added: true, total: items.length };
 }
 
 export async function snoozeConsistencyFinding(

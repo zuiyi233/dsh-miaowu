@@ -6,13 +6,14 @@
  * “正文违反 active 规则”依赖语义判断，交语义审阅，不用关键词冒充。
  */
 import { createHash } from "node:crypto";
-import type { ConsistencyEvidence, ConsistencyFinding } from "./consistency-contract.js";
+import type { ConsistencyEvidence, ConsistencyException, ConsistencyFinding } from "./consistency-contract.js";
 import type { StateEntity, StateLedger } from "./state-ledger-contract.js";
 
 export interface StateLedgerRuleInput {
   readonly chapterPath: string;
   readonly chapterText: string;
   readonly ledger: StateLedger;
+  readonly exceptions?: readonly ConsistencyException[] | undefined;
 }
 
 export interface StateLedgerRuleOutput {
@@ -67,14 +68,24 @@ function namesOf(entity: StateEntity): string[] {
   return [entity.name, ...entity.aliases].map((name) => name.trim()).filter((name) => name.length >= 2);
 }
 
-function characterState(ledger: StateLedger, chapterPath: string, text: string): ConsistencyFinding[] {
+function characterState(
+  ledger: StateLedger,
+  chapterPath: string,
+  text: string,
+  exceptions: readonly ConsistencyException[]
+): ConsistencyFinding[] {
   const paragraphs = paragraphsOf(text);
   const findings: ConsistencyFinding[] = [];
   for (const entity of ledger.entities) {
     if (entity.type !== "character" || !DEAD_STATUSES.has(entity.status) || entity.status === "archived") continue;
     const names = namesOf(entity);
+    const excused = exceptions.some((exception) =>
+      exception.chapterPath === chapterPath
+      && paragraphs.some((paragraph) => paragraph.text.includes(exception.quote) && names.some((name) => paragraph.text.includes(name))));
+    if (excused) continue;
     for (const paragraph of paragraphs) {
       if (SUPPRESS.test(paragraph.text) || !ACTION.test(paragraph.text)) continue;
+      if (exceptions.some((exception) => exception.chapterPath === chapterPath && paragraph.text.includes(exception.quote))) continue;
       if (!names.some((name) => paragraph.text.includes(name))) continue;
       const evidence: ConsistencyEvidence[] = [{ path: chapterPath, line: paragraph.line, text: paragraph.text.slice(0, 200) }];
       const origin = evidenceOf(entity);
@@ -223,7 +234,7 @@ export function runStateLedgerRules(input: StateLedgerRuleInput): StateLedgerRul
   }
   return {
     findings: [
-      ...characterState(ledger, input.chapterPath, input.chapterText),
+      ...characterState(ledger, input.chapterPath, input.chapterText, input.exceptions ?? []),
       ...characterLocation(ledger, input.chapterPath),
       ...aliasConflicts(ledger, input.chapterPath),
       ...relationConflicts(ledger, input.chapterPath),

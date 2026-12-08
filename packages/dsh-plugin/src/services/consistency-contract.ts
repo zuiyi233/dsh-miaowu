@@ -9,9 +9,18 @@
  * unreadable/mismatched sidecars degrade silently and never block the v1 rules.
  */
 
+export interface ConsistencyException {
+  readonly id: string;
+  readonly chapterPath: string;
+  readonly quote: string;
+  readonly reason: string;
+  readonly createdAt: string;
+}
+
 export const CONSISTENCY_ROUTES = {
   check: "/oh-story/consistency",
   snooze: "/oh-story/consistency/snooze",
+  exceptions: "/oh-story/consistency/exceptions"
 } as const;
 
 export const CONSISTENCY_SCHEMA_VERSION = 1;

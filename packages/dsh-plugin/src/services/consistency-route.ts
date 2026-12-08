@@ -9,7 +9,7 @@ import {
 } from "../workspace-route.js";
 import { registerWorkspaceExtension } from "./registry.js";
 import { CONSISTENCY_ROUTES } from "./consistency-contract.js";
-import { checkConsistency, snoozeConsistencyFinding } from "./consistency.js";
+import { addConsistencyException, checkConsistency, listConsistencyExceptions, snoozeConsistencyFinding } from "./consistency.js";
 
 const BODY_LIMIT = 64 * 1024;
 
@@ -28,6 +28,22 @@ export async function handleConsistencyRequest(
         ...(chapter === undefined ? {} : { chapter }),
         maxBytes: options.maxBytes
       }));
+      return true;
+    }
+    if (url.pathname === CONSISTENCY_ROUTES.exceptions && request.method === "GET") {
+      const realm = await workspaceRealm(context, url);
+      send(response, 200, { items: await listConsistencyExceptions(realm, options.maxBytes) });
+      return true;
+    }
+    if (url.pathname === CONSISTENCY_ROUTES.exceptions && request.method === "POST") {
+      const body = await jsonBody(request, BODY_LIMIT);
+      const realm = await workspaceRealm(context, url);
+      send(response, 200, await addConsistencyException(realm, {
+        chapterPath: body.chapterPath,
+        quote: body.quote,
+        reason: body.reason,
+        confirm: body.confirm
+      }, options.maxBytes));
       return true;
     }
     if (url.pathname === CONSISTENCY_ROUTES.snooze && request.method === "POST") {

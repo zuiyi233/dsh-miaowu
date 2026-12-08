@@ -56,6 +56,22 @@ describe("state ledger consistency rules", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("skips a paragraph covered by an author exception", () => {
+    const result = runStateLedgerRules({
+      chapterPath: CHAPTER_PATH,
+      chapterText: TEXT,
+      ledger: ledger({ entities: [entity({ id: "char-laoren", name: "老人", status: "dead", lastChapter: 3 })] }),
+      exceptions: [{
+        id: "ex-1",
+        chapterPath: CHAPTER_PATH,
+        quote: "林远推开门，看见老人站在屋里。",
+        reason: "作者确认这是回忆段",
+        createdAt: "2026-12-09T00:00:00.000Z"
+      }]
+    });
+    expect(result.findings.filter((finding) => finding.rule === "character-state")).toEqual([]);
+  });
+
   it("produces no P1 findings for a clean chapter", () => {
     const result = runStateLedgerRules({
       chapterPath: CHAPTER_PATH,
