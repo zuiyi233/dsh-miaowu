@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const PLAN = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_plan.mjs", import.meta.url));
 const QUALITY = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_quality.mjs", import.meta.url));
+const EVAL = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_eval.mjs", import.meta.url));
 const MAP = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/market_map.mjs", import.meta.url));
 const TOPIC = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/topic_opportunities.mjs", import.meta.url));
 
@@ -124,6 +125,27 @@ test("analysis_quality merges the model quality evaluation and marks its source"
   assert.ok(shell.score < shell.structureScore);
   const markdown = run(QUALITY, ["--root", root]);
   assert.match(markdown.stdout, /模型\+结构/u);
+});
+
+test("analysis_eval writes deterministic metrics and compares a baseline", async (t) => {
+  const root = await workspace(t);
+  await book(root, "完整书", { chapters: 3, summaries: 3, em: 1, rh: 1 });
+  const first = run(EVAL, ["--root", root, "--json"]);
+  assert.equal(first.status, 0, first.stderr);
+  const payload = JSON.parse(first.stdout);
+  const evaluated = payload.books[0];
+  assert.equal(evaluated.metrics.coverage.summaries, 3);
+  assert.equal(evaluated.metrics.credibility.ratio, 1);
+  assert.ok(evaluated.metrics.evidenceDensity > 0);
+  assert.equal(evaluated.hash.length, 16);
+  const saved = JSON.parse(await readFile(path.join(root, ".oh-story", "analysis-quality", "eval.json"), "utf8"));
+  assert.equal(saved.tool, "analysis-eval");
+  const second = run(EVAL, ["--root", root, "--baseline", path.join(root, ".oh-story", "analysis-quality", "eval.json"), "--json"]);
+  assert.equal(second.status, 0, second.stderr);
+  const compared = JSON.parse(second.stdout);
+  assert.equal(compared.deltas.books["完整书"].status, "same");
+  assert.equal(compared.deltas.books["完整书"].score, 0);
+  assert.match(await readFile(path.join(root, ".oh-story", "analysis-quality", "eval.md"), "utf8"), /拆书质量评估/u);
 });
 
 test("market_map aggregates genre, scale and payoff", async (t) => {

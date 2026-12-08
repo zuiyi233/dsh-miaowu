@@ -57,6 +57,18 @@ node {skill根}/scripts/analysis_run.mjs execute --root "{工作区}" --runner "
 - `execute`：对每本缺口的书调用真实 `manage_analysis_run.js plan --intent continue`，打印下一批的范围；**不生成摘要**，摘要仍由 `/story-long-analyze` 的模型阶段完成。
 - 失败的书保留 stderr，退出码 2；全部成功退出码 0。
 
+## 2.5 质量评估与回归
+
+质量分只回答“文件齐不齐 + 模型 rubric”，不足以证明拆得深。需要基线回归时跑：
+
+```bash
+node {skill根}/scripts/analysis_eval.mjs --root "{工作区}" [--baseline <上一份 eval.json>] [--json] [--dry-run]
+```
+
+- 只读拆文产物（`_progress.md`、`chapter_index.csv`、`章节/*.md`、`拆文报告.md`、`角色/`、`设定/`、`剧情/`），**不读 `原文/`**。
+- 输出 `.oh-story/analysis-quality/eval.json` + `eval.md`：覆盖、证据密度、可信度抽样、别名冲突、时间线倒置、伏笔重复、可迁移性；有基线时附逐书 Δ。
+- 改动拆文流程或 rubric 后必须附基线对比，不再只看“产物齐不齐”。
+
 ## 3. 题材-结构图谱
 
 ```bash

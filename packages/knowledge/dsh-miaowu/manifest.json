@@ -6,6 +6,11 @@
       "bytes": 1260
     },
     {
+      "path": "skills/analysis-ops/scripts/analysis_eval.mjs",
+      "sha256": "b31ae7c7043cf8ef858c53334c4227e60d08f60c4e8a830074ed07ec188bfac1",
+      "bytes": 12233
+    },
+    {
       "path": "skills/analysis-ops/scripts/analysis_plan.mjs",
       "sha256": "2b3dd5ca6ecf6c51304b45f2cc58c378a69c3880346abe6a19bc44c2d2231200",
       "bytes": 10955
@@ -32,8 +37,8 @@
     },
     {
       "path": "skills/analysis-ops/SKILL.md",
-      "sha256": "ddc4e22e942cb9664d25861674f61528a1bb9c5df1a60683862e8aa5d20cd393",
-      "bytes": 5692
+      "sha256": "e3b4e373115363d5ac4838398d04ff6ec516dae25b926bc69060cbe5c9c294d3",
+      "bytes": 6420
     },
     {
       "path": "skills/benchmark/references/权重与门槛.md",
@@ -156,7 +161,7 @@
       "bytes": 8964
     }
   ],
-  "generatedAt": "2026-12-08T14:29:38.196Z",
+  "generatedAt": "2026-12-08T15:10:31.848Z",
   "package": "@dsh-miaowu/knowledge-dsh-miaowu",
   "schemaVersion": 1,
   "selfOwned": true,
@@ -169,5 +174,5 @@
     "worldbuilding",
     "writing-ops"
   ],
-  "version": "0.10.0"
+  "version": "0.10.1"
 }
