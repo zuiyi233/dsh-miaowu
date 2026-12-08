@@ -1,0 +1,88 @@
+.oh-semantic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  padding: 4px 2px 16px;
+}
+
+.oh-semantic-record {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.oh-semantic-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.oh-semantic-title {
+  font-size: 13px;
+  margin: 0 0 2px;
+  word-break: break-all;
+}
+
+.oh-semantic-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.oh-semantic-finding {
+  border-left: 3px solid color-mix(in srgb, currentColor 25%, transparent);
+  padding: 6px 10px;
+}
+
+.oh-semantic-finding[data-level="P1"] {
+  border-left-color: #d44;
+}
+
+.oh-semantic-finding[data-level="P2"] {
+  border-left-color: #d90;
+}
+
+.oh-semantic-finding[data-dismissed="true"] {
+  opacity: 0.55;
+}
+
+.oh-semantic-finding-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.oh-semantic-level {
+  font-weight: 600;
+}
+
+.oh-semantic-category {
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.oh-semantic-message {
+  flex: 1 1 240px;
+}
+
+.oh-semantic-evidence {
+  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
+  font-size: 12px;
+  margin: 6px 0;
+  opacity: 0.85;
+  padding-left: 8px;
+  white-space: pre-wrap;
+}
+
+.oh-semantic-suggestion {
+  font-size: 12px;
+  margin: 4px 0;
+  opacity: 0.85;
+}

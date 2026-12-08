@@ -458,3 +458,37 @@ test("model semantic complement drives secondary selection", async (t) => {
   assert.equal(secondary.complement, 95);
   assert.equal(secondary.complementSource, "model");
 });
+
+test("semantic basis invalidates stale model evaluations", async (t) => {
+  const root = await makeWorkspace(t);
+  await writeBook(root, "参考书", { genre: "都市异能", characterCount: 4, summaryCount: 30 });
+  await writeProfile(root, { schemaVersion: 1, genre: ["都市异能"], platform: "番茄" });
+  const scan = runJson(["scan", "--root", root, "--json"]);
+  assert.equal(scan.result.status, 0, scan.result.stderr);
+  const basis = scan.payload.books[0].semanticBasis;
+  assert.match(basis, /^[0-9a-f]{16}$/u);
+  const file = path.join(root, ".oh-story", "benchmark", "_workspace", "语义评估.json");
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1,
+    books: {
+      "参考书": { genre: 90, framework: 70, style: 65, basis, rationale: "同类系统流" }
+    }
+  }), "utf8");
+  const fresh = runJson(["recommend", "--root", root, "--json", "--dry-run"]);
+  assert.equal(fresh.result.status, 0, fresh.result.stderr);
+  const book = fresh.payload.books[0];
+  assert.equal(book.genreSource, "model");
+  assert.equal(book.frameworkSource, "model+structure");
+  assert.equal(book.styleSource, "model+structure");
+  assert.equal(book.scores.genre, 90);
+  await writeFile(file, JSON.stringify({
+    schemaVersion: 1,
+    books: { "参考书": { genre: 90, basis: "0000000000000000" } }
+  }), "utf8");
+  const stale = runJson(["recommend", "--root", root, "--json", "--dry-run"]);
+  assert.equal(stale.result.status, 0, stale.result.stderr);
+  assert.equal(stale.payload.books[0].semanticStale, true);
+  assert.equal(stale.payload.books[0].genreSource, "keyword");
+  assert.ok(stale.payload.pick.warnings.some((warning) => warning.includes("basis")));
+});

@@ -42,10 +42,10 @@ user-invocable: true
 ### Phase 1 体检
 
 ```bash
-node {skill根}/scripts/benchmark_recommend.mjs scan --root "{工作区}"
+node {skill根}/scripts/benchmark_recommend.mjs scan --root "{工作区}" --json
 ```
 
-- 输出每本书的章数、字数、完成阶段数与「可用/剔除(原因码)」。
+- 输出每本书的章数、字数、完成阶段数、「可用/剔除(原因码)」与 `semanticBasis`（写语义评估时原样带回）。
 - 被剔除的书按原因码解释：`incomplete` 缺阶段、`short` 章数不足、`self` 与目标书同名、`imported` 导入自拆、`stale-sidecar` 分析数据过期、`excluded` 被排除。
 - 给作者补拆清单：缺哪一阶段、先跑 `/story-long-analyze` 的哪一步；不要替作者跳过门槛。
 
@@ -60,6 +60,9 @@ node {skill根}/scripts/benchmark_recommend.mjs scan --root "{工作区}"
     "示例书": {
       "genre": 0,
       "complement": 0,
+      "framework": 0,
+      "style": 0,
+      "basis": "从 scan --json 的 semanticBasis 复制",
       "rationale": "为什么与新书定位契合/能补主对标缺口，一句话",
       "confidence": "high"
     }
@@ -69,7 +72,9 @@ node {skill根}/scripts/benchmark_recommend.mjs scan --root "{工作区}"
 
 - `genre`（0–100）：候选书与新书定位的题材/情绪/读者承诺契合度，按语义判断，不按题材标签字面重合。
 - `complement`（0–100）：当副对标时能补主对标什么（题材、情绪、结构、场面），没有明显互补就给低分。
-- 两栏都可省略，但省略后该项会退回关键词/结构预筛，基准卡会标注「关键词预筛」。
+- `framework` / `style`（可选 0–100）：框架与文风对**这本书**的可迁移性。给了就与结构测量各占 50%，`frameworkSource/styleSource="model+structure"`；不给就只用结构测量。
+- `basis`：从同一次 `scan --json` 每本书的 `semanticBasis` 复制。脚本发现 basis 与当前拆文产物不一致会整条忽略模型分并在 warnings 说明（缓存失效）。
+- 各栏都可省略，但省略后该项会退回关键词/结构预筛，基准卡会标注来源。
 - 不要为了凑分改数字；`rationale` 要能对作者复述。脚本只读该文件，不写它。
 
 ### Phase 2 推荐

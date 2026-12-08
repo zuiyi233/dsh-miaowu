@@ -35,7 +35,12 @@ node {skill根}/scripts/analysis_plan.mjs --root "{工作区}" [--batch-size 30]
 node {skill根}/scripts/analysis_quality.mjs --root "{工作区}" [--json] [--dry-run]
 ```
 
-- 七项加权：阶段 30、摘要覆盖 20、结构产物（EM/RH）20、证据行 10、报告小节 10、文风 6、角色/设定 4。
+- 结构分七项加权：阶段 30、摘要覆盖 20、结构产物（EM/RH）20、证据行 10、报告小节 10、文风 6、角色/设定 4。
+- **模型质量评估（必做，避免「文件齐但内容是空壳」）**：先逐本读拆文产物（`摘要.md`、`拆文报告.md`、`文风.md`、`剧情/*.md`，不读 `原文/`），写 `.oh-story/analysis-quality/{书名}.json`：
+  ```json
+  { "schemaVersion": 1, "informationDensity": 0, "transferability": 0, "credibility": 0, "rationale": "一句话依据", "confidence": "high" }
+  ```
+  三项 0–100 分别表示信息密度（摘要是否有可执行细节）、可迁移性（结构/节奏能否用于新书）、可信度（结论是否有证据、是否自洽）。脚本按信息密度 0.4 / 可迁移性 0.35 / 可信度 0.25 合成模型分，再与结构分按 60/40 合并，输出 `scoreSource="model"`；模型分 <50 时不可当对标。缺文件时退回 `scoreSource="structure"` 并在表里标「仅结构」。
 - 输出 `质量分.json` + `质量分.md`，并给 `usableAsBenchmark` / `usableAsMain` 两个布尔结论：
   - 可当对标：≥60 分、至少 3 章摘要、报告 ≥5 个小节；
   - 可当主对标：在可当对标基础上 `文风可用：是`。

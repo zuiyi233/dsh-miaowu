@@ -12,13 +12,13 @@
     },
     {
       "path": "skills/analysis-ops/scripts/analysis_quality.mjs",
-      "sha256": "e5030c639d62752a651681ae99f09ce8430e4cf3b83d5a09746e1c261a5d24c2",
-      "bytes": 9634
+      "sha256": "c64f1c19b8e8b94f56c3c075e6933dce865485e7f066979397e455d9099332f7",
+      "bytes": 11630
     },
     {
       "path": "skills/analysis-ops/scripts/analysis_run.mjs",
-      "sha256": "63693df793bffe72df721b954d94607dd8c2baa96e84f7139c8a959e27214bdc",
-      "bytes": 6812
+      "sha256": "f49fe2bcaf80883c5e74f02785f73ec630be982f962e6ec98727176d8bd38f3e",
+      "bytes": 9789
     },
     {
       "path": "skills/analysis-ops/scripts/market_map.mjs",
@@ -27,8 +27,8 @@
     },
     {
       "path": "skills/analysis-ops/SKILL.md",
-      "sha256": "10d8a774f08875184d0f72f49dd434d7656a2b2b3125b2fa876a41440f2c0b7e",
-      "bytes": 4170
+      "sha256": "c21527d27afbcf5812d8f77e648b69a27ed2378066769b8b45ac6dab9a9d01e5",
+      "bytes": 5029
     },
     {
       "path": "skills/benchmark/references/权重与门槛.md",
@@ -52,13 +52,13 @@
     },
     {
       "path": "skills/benchmark/scripts/benchmark_recommend.mjs",
-      "sha256": "460e4274286279d3c5b8bc8230e515c030660e6f7772ae7bb467f86584d48514",
-      "bytes": 48366
+      "sha256": "cac484a19f4bd1b557f2cb9204728245fd3fde3f09fb638c99621881d64dad5d",
+      "bytes": 50242
     },
     {
       "path": "skills/benchmark/SKILL.md",
-      "sha256": "39ef574e1ca258603819a595f03856f119887f6369484386c4d256a0c78eaa2b",
-      "bytes": 10714
+      "sha256": "11f0b755ac2717c46820e5e308e09236120187d43ad9c7a5a61b21b7571c4c26",
+      "bytes": 11267
     },
     {
       "path": "skills/finalize/references/完结结算清单.md",
@@ -147,11 +147,11 @@
     },
     {
       "path": "skills/writing-ops/SKILL.md",
-      "sha256": "f6a2252a01e9bf6765fe11dc1ac7bc3f9ba5cb2910735e4d9ddd10a1cee75428",
-      "bytes": 4867
+      "sha256": "c8943dcf626a4c0ba5ade72ca5beb58edc87d33307a8529a5da7be862195124e",
+      "bytes": 5580
     }
   ],
-  "generatedAt": "2026-12-08T10:51:54.379Z",
+  "generatedAt": "2026-12-08T11:08:13.731Z",
   "package": "@dsh-miaowu/knowledge-dsh-miaowu",
   "schemaVersion": 1,
   "selfOwned": true,
@@ -164,5 +164,5 @@
     "worldbuilding",
     "writing-ops"
   ],
-  "version": "0.7.0"
+  "version": "0.8.0"
 }

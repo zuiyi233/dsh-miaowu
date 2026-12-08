@@ -17,6 +17,7 @@
  * Zero dependencies; ESM; Node 18+.
  */
 
+import { createHash } from "node:crypto";
 import { mkdir, open, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
@@ -310,13 +311,18 @@ export function parseSemantic(text) {
     if (typeof value !== "object" || value === null) continue;
     const genre = semanticScore(value.genre);
     const complement = semanticScore(value.complement);
-    if (genre === null && complement === null) {
+    const framework = semanticScore(value.framework);
+    const style = semanticScore(value.style);
+    if (genre === null && complement === null && framework === null && style === null) {
       warnings.push(`语义评估.json 的 ${name} 没有可用分数，已忽略`);
       continue;
     }
     books.set(name, {
       genre,
       complement,
+      framework,
+      style,
+      basis: typeof value.basis === "string" && value.basis !== "" ? value.basis : null,
       rationale: typeof value.rationale === "string" ? value.rationale : "",
       confidence: ["high", "medium", "low"].includes(value.confidence) ? value.confidence : "medium"
     });
@@ -516,6 +522,11 @@ async function gatherBook({ library, name, newBookName, workspaceRoot }) {
 
   const { tags, labels: tagLabels } = parseTags({ emotionText: emotionRaw?.text, rhythmText: rhythmRaw?.text, plotTexts });
   const chapterChars = chapters.map((row) => row.chars).filter((value) => value > 0);
+  const semanticBasis = createHash("sha256").update([
+    summaryRaw?.text ?? "", reportRaw?.text ?? "", styleRaw?.text ?? "",
+    progressRaw?.text ?? "", emotionRaw?.text ?? "", rhythmRaw?.text ?? "",
+    String(chapters.length)
+  ].join("\n")).digest("hex").slice(0, 16);
 
   return {
     name,
@@ -552,6 +563,7 @@ async function gatherBook({ library, name, newBookName, workspaceRoot }) {
     sidecar,
     tags,
     tagLabels,
+    semanticBasis,
     evidence: {
       genre: evidence("拆文报告.md", findLine(reportRaw?.text, /^\s*题材\s*[:：]/u)) ?? evidence("概要.md", findLine(summaryRaw?.text, /^\s*题材\s*[:：]/u)),
       platform: evidence("拆文报告.md", findLine(reportRaw?.text, /^\s*目标平台\s*[:：]/u)),
@@ -596,11 +608,24 @@ function scoreBand(value, bands) {
   return 0;
 }
 
+function usableSemantic(book, warnings) {
+  const semantic = book.semantic;
+  if (!semantic) return null;
+  if (semantic.basis !== null && semantic.basis !== undefined && semantic.basis !== book.semanticBasis) {
+    warnings.push(`语义评估 basis=${semantic.basis} 与当前拆文产物 ${book.semanticBasis} 不一致，已忽略模型分`);
+    book.semanticStale = true;
+    return null;
+  }
+  book.semanticStale = false;
+  return semantic;
+}
+
 export function scoreBook(book, profile) {
   const warnings = [];
+  const semantic = usableSemantic(book, warnings);
   const profileGenre = normalizeGenreText(profile.genre.join("/"));
   const bookGenre = normalizeGenreText(book.genreText);
-  const semanticGenre = semanticScore(book.semantic?.genre);
+  const semanticGenre = semanticScore(semantic?.genre);
   let genreScore;
   let genreSource;
   if (semanticGenre !== null) {
@@ -629,7 +654,7 @@ export function scoreBook(book, profile) {
   const settingScore = ratio(book.settingFiles, 6);
   const coverageScore = book.totals.chapters > 0 ? clamp01(ratio(book.chapterFiles, book.totals.chapters) / 0.8) : (book.chapterFiles > 0 ? 1 : 0);
   const entityScore = ratio(book.sidecar?.entities ?? 0, 10);
-  const frameworkScore = round(100 * (
+  const structureFrameworkScore = round(100 * (
     0.30 * stageScore +
     0.15 * emScore +
     0.10 * rhythmScore +
@@ -638,6 +663,8 @@ export function scoreBook(book, profile) {
     0.10 * coverageScore +
     0.10 * entityScore
   ));
+  const modelFramework = semanticScore(semantic?.framework);
+  const frameworkScore = modelFramework === null ? structureFrameworkScore : round(structureFrameworkScore * 0.5 + modelFramework * 0.5);
 
   const targetChapterChars = profile.targetChapterChars > 0 ? profile.targetChapterChars : 2800;
   const medianChars = median(book.chapterChars);
@@ -663,13 +690,15 @@ export function scoreBook(book, profile) {
     0.10 * chapterScaleScore
   ));
 
-  const styleScore = round(100 * (
+  const structureStyleScore = round(100 * (
     0.30 * (book.files.style ? 1 : 0) +
     0.20 * (book.style.usable === true ? 1 : book.style.usable === false ? 0 : 0.5) +
     0.20 * ratio(book.style.metricHits, 4) +
     0.20 * ratio(book.style.snippets, 4) +
     0.10 * (book.files.styleSample ? 1 : 0)
   ));
+  const modelStyle = semanticScore(semantic?.style);
+  const styleScore = modelStyle === null ? structureStyleScore : round(structureStyleScore * 0.5 + modelStyle * 0.5);
 
   const wordsWan = book.totals.wordsWan > 0 ? book.totals.wordsWan : 0;
   const targetWordsWan = (profile.targetChapters * targetChapterChars) / 10000;
@@ -685,6 +714,8 @@ export function scoreBook(book, profile) {
   };
   book.semanticGenre = semanticGenre;
   book.genreSource = genreSource;
+  book.frameworkSource = modelFramework === null ? "structure" : "model+structure";
+  book.styleSource = modelStyle === null ? "structure" : "model+structure";
   const weightTotal = DIMENSIONS.reduce((sum, key) => sum + (profile.weights[key] > 0 ? profile.weights[key] : 0), 0);
   const total = weightTotal > 0
     ? round(DIMENSIONS.reduce((sum, key) => sum + scores[key] * (profile.weights[key] > 0 ? profile.weights[key] : 0), 0) / weightTotal)
@@ -721,7 +752,7 @@ export function selectBooks(scored, profile) {
         const difference = structureDifference(main, candidate);
         const diversity = selected.every((picked) => structureDifference(picked, candidate).total >= 15);
         if (!diversity) continue;
-        const semanticComplement = semanticScore(candidate.semantic?.complement);
+        const semanticComplement = candidate.semanticStale === true ? null : semanticScore(candidate.semantic?.complement);
         const complement = semanticComplement ?? difference.total;
         const rank = 0.5 * candidate.scores.total + 0.5 * complement;
         if (!best || rank > best.rank || (rank === best.rank && candidate.name < best.book.name)) {
@@ -1083,6 +1114,10 @@ function toJsonBook(book) {
     gates: book.gates,
     scores: book.scores,
     genreSource: book.genreSource ?? "keyword",
+    frameworkSource: book.frameworkSource ?? "structure",
+    styleSource: book.styleSource ?? "structure",
+    semanticBasis: book.semanticBasis,
+    semanticStale: book.semanticStale === true,
     semantic: book.semantic ?? null,
     styleUsable: book.styleUsable,
     totals: book.totals,

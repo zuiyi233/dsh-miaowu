@@ -655,6 +655,13 @@ describe("registered native hooks", () => {
     expect((main as { readonly additionalContexts?: readonly unknown[] }).additionalContexts).toHaveLength(1);
   });
 
+  it("flags a Tracking commit that lags behind the written chapter", () => {
+    const text = postWriteReminderText("正文/第003章.md", { trackingLastCommitted: 2, chapterNumber: 3 });
+    expect(text).toContain("追踪只提交到第 2 章，本章是第 3 章");
+    expect(postWriteReminderText("正文/第003章.md", { trackingLastCommitted: 3, chapterNumber: 3 }))
+      .not.toContain("追踪只提交到");
+  });
+
   it("says when the reminder fires and which scripts own Tracking", () => {
     const text = postWriteReminderText("正文/第003章.md");
     expect(text.startsWith("<oh-story-post-write>正文 正文/第003章.md 已变更。")).toBe(true);

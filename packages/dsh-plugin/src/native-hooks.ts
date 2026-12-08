@@ -6,6 +6,7 @@ import type { PostToolDecision, PreToolDecision, ToolExecution } from "@deepseek
 import { observeOhStoryRoleDescriptor, ohStoryRoleOfSession } from "./role-identity.js";
 import { boundToEnvironment } from "./tool-environment.js";
 import { OH_STORY_FORESHADOW_REVIEW_TOOL_NAME } from "./foreshadow-review-tool.js";
+import { OH_STORY_SEMANTIC_REVIEW_TOOL_NAME } from "./semantic-review-tool.js";
 
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap {
@@ -258,6 +259,18 @@ const TRACKING_STATE_READ_LIMIT = 2 * 1024 * 1024;
  * `tracking_commit.js init` and `check` succeed.
  */
 export const IMPORT_MARKER = ".story/work/导入中.md";
+
+async function trackingLastCommitted(fs: StoryFileSystem, root: string, book: string, signal?: AbortSignal): Promise<number | null> {
+  if (fs.readBytes === undefined) return null;
+  try {
+    const file = await target(fs, root, book === "" ? "追踪/_tracking-state.json" : `${book}/追踪/_tracking-state.json`, signal);
+    const bytes = await fs.readBytes(file, signal, 512 * 1024);
+    const payload = JSON.parse(new TextDecoder("utf-8").decode(bytes)) as { last_committed_chapter?: unknown };
+    return typeof payload.last_committed_chapter === "number" ? payload.last_committed_chapter : null;
+  } catch {
+    return null;
+  }
+}
 
 async function hasTrackingState(fs: StoryFileSystem, root: string, book: string, signal?: AbortSignal): Promise<boolean> {
   return exists(fs, root, inBook(book, TRACKING_STATE), signal);
@@ -658,6 +671,10 @@ export interface PostWriteReminderOptions {
   readonly hardDefects?: readonly string[];
   /** Omit long-form Tracking commit instructions (short stories or setup-only books). */
   readonly hardDefectsOnly?: boolean;
+  /** Tracking 已提交到第几章；小于当前章时提醒补提交。 */
+  readonly trackingLastCommitted?: number | undefined;
+  /** 刚写入的章号。 */
+  readonly chapterNumber?: number | undefined;
 }
 
 export function postWriteReminderText(path: string, options: PostWriteReminderOptions = {}): string {
@@ -667,6 +684,7 @@ export function postWriteReminderText(path: string, options: PostWriteReminderOp
       ...(options.hardDefects !== undefined && options.hardDefects.length > 0
         ? [`检测到疑似硬伤（${options.hardDefects.join("；")}），请在收尾或继续前核查并修正正文，勿将占位词或工程词留到成稿。`]
         : []),
+      `本章收尾时用 ${OH_STORY_SEMANTIC_REVIEW_TOOL_NAME}（op:"prepare", kind:"consistency", target:"${path}"）做一次语义复核；规则引擎查不出的语义矛盾要由你判断并附逐字证据提交。`,
       "</oh-story-post-write>"
     ].join("");
   }
@@ -674,6 +692,9 @@ export function postWriteReminderText(path: string, options: PostWriteReminderOp
     `<oh-story-post-write>正文 ${path} 已变更。`,
     ...(options.hardDefects !== undefined && options.hardDefects.length > 0
       ? [`检测到疑似硬伤（${options.hardDefects.join("；")}），请在收尾或继续前核查并修正正文，勿将占位词或工程词留到成稿。`]
+      : []),
+    ...(options.trackingLastCommitted !== undefined && options.chapterNumber !== undefined && options.trackingLastCommitted < options.chapterNumber
+      ? [`追踪只提交到第 ${String(options.trackingLastCommitted)} 章，本章是第 ${String(options.chapterNumber)} 章；收尾时按 Tracking commit 流程补上，别让正文跑在追踪前面。`]
       : []),
     "每次写入正文都会出现这条提醒，一章写到一半时也会；它不表示本章已经完成，也不是作者的新写作要求，继续当前步骤即可。",
     ...options.trackingUninitialized === true
@@ -685,6 +706,7 @@ export function postWriteReminderText(path: string, options: PostWriteReminderOp
     "等本章写完收尾时再提交追踪：新章先用 story-long-write 的 scripts/tracking_commit.js draft 生成本章草稿，填好后执行 scripts/storyctl.js chapter commit（作者接受当前长度时用 chapter accept-current-length）；",
     "若 commit 返回 review_required（软门禁重点复核），优先修改对应处；如确认剧情需要保留，重新执行 commit 并附 `--ack <rule-id>:<理由>`（或 `--ack-all <理由>`）。",
     "修改已提交的章节按 references/flow-revision.md 提交一次 mode=revision 事务；导入既有正文时由 story-import 在迁移后用 tracking_commit.js init 统一初始化。",
+    `本章收尾时用 ${OH_STORY_SEMANTIC_REVIEW_TOOL_NAME}（op:"prepare", kind:"consistency", target:"${path}"）做一次语义复核：规则引擎只查别名/位置/提前揭示，人物动机、时间线跳跃、规则被绕开这类问题由你判断，提交时附本章逐字证据。`,
     "追踪/_tracking-state.json 以及 上下文.md、角色状态/、伏笔.md、时间线/、逐章记录/ 等派生 Tracking 视图只由这些脚本写入，绝不手改。</oh-story-post-write>"
   ].join("");
 }
@@ -719,6 +741,7 @@ export function registerOhStoryHooks(context: Context): void {
         inspectWrittenProse(fs, root, book, mutation.path, kind, exec.signal)
       ]);
       const pendingForeshadows = await pendingForeshadowCount(fs, root, exec.signal);
+      const lastCommitted = trackingPresent ? await trackingLastCommitted(fs, root, book, exec.signal) : null;
       if (longFormTrackingBook || hardDefects.length > 0) {
         const trackingUninitialized = longFormTrackingBook && !trackingPresent && !importing;
         reminders.push(createUserMessage({
@@ -732,7 +755,9 @@ export function registerOhStoryHooks(context: Context): void {
             text: postWriteReminderText(mutation.path, {
               trackingUninitialized,
               hardDefects,
-              hardDefectsOnly: !longFormTrackingBook
+              hardDefectsOnly: !longFormTrackingBook,
+              trackingLastCommitted: lastCommitted ?? undefined,
+              chapterNumber: mutation.chapter
             })
           }]
         }));

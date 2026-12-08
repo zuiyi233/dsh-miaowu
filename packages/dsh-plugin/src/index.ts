@@ -13,6 +13,7 @@ import { registerOhStoryRoleTool } from "./role-tool.js";
 import { registerOhStoryProductionTool } from "./production-tool.js";
 import { registerOhStoryTaskTool } from "./task-tool.js";
 import { registerOhStoryForeshadowReviewTool } from "./foreshadow-review-tool.js";
+import { registerOhStorySemanticReviewTool } from "./semantic-review-tool.js";
 import { registerWorkspaceRoute } from "./workspace-route.js";
 import { registerWorkspaceServices } from "./services/index.js";
 import { runStartupPrecheck } from "./services/startup-precheck.js";
@@ -25,6 +26,7 @@ export { createOhStoryRoleTool, OH_STORY_ROLE_TOOL_NAME, registerOhStoryRoleTool
 export { createOhStoryProductionTool, registerOhStoryProductionTool } from "./production-tool.js";
 export { createOhStoryTaskTool, OH_STORY_TASK_OPS, OH_STORY_TASK_STATUSES, OH_STORY_TASK_TOOL_NAME, registerOhStoryTaskTool } from "./task-tool.js";
 export { createOhStoryForeshadowReviewTool, OH_STORY_FORESHADOW_REVIEW_OPS, OH_STORY_FORESHADOW_REVIEW_TOOL_NAME, registerOhStoryForeshadowReviewTool } from "./foreshadow-review-tool.js";
+export { createOhStorySemanticReviewTool, OH_STORY_SEMANTIC_REVIEW_OPS, OH_STORY_SEMANTIC_REVIEW_TOOL_NAME, registerOhStorySemanticReviewTool } from "./semantic-review-tool.js";
 export { OH_STORY_PRODUCTION_TOOL_NAME, validateProductionIntent, type ProductionIntentArgs, type ValidatedProductionIntent } from "./production-intent.js";
 export { bundledReferenceGuard, createOhStoryReferenceTool, OH_STORY_REFERENCE_TOOL_NAME } from "./reference-tool.js";
 export {
@@ -104,6 +106,7 @@ export async function apply(context: Context, config: Config = {}): Promise<void
   registerOhStoryProductionTool(context);
   registerOhStoryTaskTool(context);
   registerOhStoryForeshadowReviewTool(context);
+  registerOhStorySemanticReviewTool(context);
   registerWorkspaceServices({ maxBytes: config.editorMaxBytes ?? 2_097_152 });
   runStartupPrecheck(context);
   registerWorkspaceRoute(context, {

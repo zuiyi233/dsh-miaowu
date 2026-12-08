@@ -50,6 +50,8 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 - `blueprint_check`：七字段是否齐、章号是否连续、字数目标是否贴合基准、爽点章数量是否按间隔出现；有缺口退出码 2 并列出。
 - `rhythm_check`：读完本卷正文，对比章长中位、明显偏短的章、卷章数是否超基准；有偏差退出码 2。
 - 两者都只读，不改稿；校验不过先修蓝图/正文，再谈写作阶段推进。
+- `blueprint_check` 只查字段与数量，不判断剧情是否成立。字段过了以后必须用 `oh_story_semantic_review`（`kind: "blueprint"`, `target` 为蓝图路径）做语义校验：对照本书 `设定/`、卷纲与其他 `大纲/`，检查核心事件是否互相矛盾、人物动机是否成立、爽点是否真的成立、章首钩子是否独立可读。每条 finding 附蓝图里的逐字证据，提交后由作者在「语义审阅」面板处理。
+- 一致性同理：正文收尾时用 `oh_story_semantic_review`（`kind: "consistency"`, `target` 为本章路径）；规则引擎的 findings 会随 prepare 一并给出，不要重复报、也不要用关键词替代语义判断。
 
 ## 2.2 写后伏笔语义核对（模型判断）
 

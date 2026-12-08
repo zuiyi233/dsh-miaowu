@@ -2,8 +2,9 @@
 /**
  * analysis_quality: 拆文质量分与「能不能当对标」判定。
  *
- * 只读 `拆文库/{书名}/` 产物，按可核验的信号打分（阶段、摘要覆盖、EM/RH、证据行、
- * 报告小节、文风、角色/设定），写 `.oh-story/analysis-quality.json` 与 `.md`。
+ * 结构分只读 `拆文库/{书名}/` 产物，按可核验的信号打分（阶段、摘要覆盖、EM/RH、证据行、
+ * 报告小节、文风、角色/设定）。模型可读拆文产物后写 `.oh-story/analysis-quality/{书名}.json`
+ * 提供信息密度/可迁移性/可信度（0–100），脚本按 60/40 合并结构分与模型分并标来源。
  *
  * 用法：node analysis_quality.mjs --root <工作区> [--json] [--dry-run]
  */
@@ -16,6 +17,8 @@ import { fileURLToPath } from "node:url";
 export const SCHEMA_VERSION = 1;
 export const LIBRARY_DIR = "拆文库";
 export const QUALITY_DIR = path.join(".oh-story", "analysis-quality");
+export const MODEL_QUALITY_FILE_SUFFIX = ".json";
+const MODEL_DIMENSIONS = { informationDensity: 0.4, transferability: 0.35, credibility: 0.25 };
 export const STAGES = ["stage1", "stage2", "stage3", "stage4", "stage5", "stage6"];
 const MAX_READ = 200 * 1024;
 
@@ -76,6 +79,29 @@ const REPORT_SECTIONS = [
   /##\s*写法技巧/u, /##\s*文风一句话/u, /##\s*不建议模仿/u
 ];
 
+
+function parseModelQuality(text) {
+  if (!text) return null;
+  let payload;
+  try { payload = JSON.parse(text); } catch { return null; }
+  if (typeof payload !== "object" || payload === null) return null;
+  const parts = {};
+  for (const key of Object.keys(MODEL_DIMENSIONS)) {
+    const value = payload[key];
+    if (!Number.isFinite(value)) continue;
+    parts[key] = Math.max(0, Math.min(100, Math.round(value)));
+  }
+  if (Object.keys(parts).length === 0) return null;
+  const weightTotal = Object.keys(parts).reduce((sum, key) => sum + MODEL_DIMENSIONS[key], 0);
+  const score = Math.round(Object.entries(parts).reduce((sum, [key, value]) => sum + value * MODEL_DIMENSIONS[key], 0) / weightTotal);
+  return {
+    score,
+    parts,
+    rationale: typeof payload.rationale === "string" ? payload.rationale : "",
+    confidence: ["high", "medium", "low"].includes(payload.confidence) ? payload.confidence : "medium"
+  };
+}
+
 /** 质量分：阶段 30、摘要覆盖 20、结构产物 20、证据 10、报告 10、文风 6、角色/设定 4。 */
 export async function scoreBook(root, name) {
   const dir = path.join(root, LIBRARY_DIR, name);
@@ -103,6 +129,7 @@ export async function scoreBook(root, name) {
   const styleMetrics = [/段长/u, /对话/u, /句长|单句/u, /章名/u].filter((pattern) => pattern.test(style)).length;
   const characters = await countFiles(path.join(dir, "角色"), ".md");
   const settings = await countFiles(path.join(dir, "设定"), ".md");
+  const model = parseModelQuality(await readHead(path.join(root, QUALITY_DIR, `${name}${MODEL_QUALITY_FILE_SUFFIX}`)));
 
   const parts = {
     stages: 30 * (completedStages / STAGES.length),
@@ -113,12 +140,17 @@ export async function scoreBook(root, name) {
     style: 6 * ((styleUsable ? 1 : 0) * 0.6 + ratio(styleMetrics, 4) * 0.4),
     corpus: 4 * (ratio(characters, 2) * 0.5 + ratio(settings, 2) * 0.5)
   };
-  const score = Math.round(Object.values(parts).reduce((sum, value) => sum + value, 0));
-  const usableAsBenchmark = score >= 60 && summaries >= Math.min(3, chapters) && reportSections >= 5;
+  const structureScore = Math.round(Object.values(parts).reduce((sum, value) => sum + value, 0));
+  const score = model === null ? structureScore : Math.round(structureScore * 0.6 + model.score * 0.4);
+  const usableAsBenchmark = score >= 60 && summaries >= Math.min(3, chapters) && reportSections >= 5 && (model === null || model.score >= 50);
   const usableAsMain = usableAsBenchmark && styleUsable;
   return {
     name,
     score,
+    structureScore,
+    scoreSource: model === null ? "structure" : "model",
+    modelScore: model?.score ?? null,
+    model,
     parts: Object.fromEntries(Object.entries(parts).map(([key, value]) => [key, Math.round(value * 10) / 10])),
     usableAsBenchmark,
     usableAsMain,
@@ -134,11 +166,13 @@ function renderMarkdown(payload) {
   const lines = [
     "# 拆文质量分",
     "",
-    "| 书名 | 分数 | 可当对标 | 可当主对标 | 阶段 | 摘要 | EM/RH | 报告小节 |",
-    "|---|---|---|---|---|---|---|---|"
+    "| 书名 | 分数 | 来源 | 结构/模型 | 可当对标 | 可当主对标 | 阶段 | 摘要 | EM/RH | 报告小节 |",
+    "|---|---|---|---|---|---|---|---|---|---|"
   ];
   for (const book of payload.books) {
-    lines.push(`| ${book.name} | ${book.score} | ${book.usableAsBenchmark ? "是" : "否"} | ${book.usableAsMain ? "是" : "否"} | ${book.facts.completedStages}/6 | ${book.facts.summaries}/${book.facts.chapters} | ${book.facts.emCount}/${book.facts.rhCount} | ${book.facts.reportSections}/7 |`);
+    const source = book.scoreSource === "model" ? "模型+结构" : "仅结构";
+    const split = book.modelScore === null ? `${book.structureScore}/—` : `${book.structureScore}/${book.modelScore}`;
+    lines.push(`| ${book.name} | ${book.score} | ${source} | ${split} | ${book.usableAsBenchmark ? "是" : "否"} | ${book.usableAsMain ? "是" : "否"} | ${book.facts.completedStages}/6 | ${book.facts.summaries}/${book.facts.chapters} | ${book.facts.emCount}/${book.facts.rhCount} | ${book.facts.reportSections}/7 |`);
   }
   lines.push("");
   const weak = payload.books.filter((book) => !book.usableAsBenchmark);
@@ -149,6 +183,7 @@ function renderMarkdown(payload) {
       if (book.facts.completedStages < 3) gaps.push(`阶段 ${book.facts.completedStages}/6`);
       if (book.facts.summaries < book.facts.chapters) gaps.push("摘要未覆盖全部章节");
       if (book.facts.reportSections < 5) gaps.push(`报告缺小节（${book.facts.reportSections}/7）`);
+      if (book.modelScore !== null && book.modelScore < 50) gaps.push(`模型质量分 ${book.modelScore} < 50`);
       lines.push(`- ${book.name}：${gaps.join("；") || "综合分不足"} → 先跑 \`/story-long-analyze\` 补拆。`);
     }
     lines.push("");

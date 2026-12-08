@@ -99,6 +99,32 @@ test("analysis_quality separates usable from incomplete books", async (t) => {
   assert.equal(half.usableAsMain, false);
 });
 
+test("analysis_quality merges the model quality evaluation and marks its source", async (t) => {
+  const root = await workspace(t);
+  await book(root, "完整书", {});
+  await book(root, "空壳书", {});
+  await mkdir(path.join(root, ".oh-story", "analysis-quality"), { recursive: true });
+  await writeFile(path.join(root, ".oh-story", "analysis-quality", "完整书.json"), JSON.stringify({
+    schemaVersion: 1, informationDensity: 90, transferability: 85, credibility: 80, rationale: "摘要细节可执行", confidence: "high"
+  }), "utf8");
+  await writeFile(path.join(root, ".oh-story", "analysis-quality", "空壳书.json"), JSON.stringify({
+    schemaVersion: 1, informationDensity: 10, transferability: 10, credibility: 10, rationale: "摘要只有占位词", confidence: "low"
+  }), "utf8");
+  const result = run(QUALITY, ["--root", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  const full = payload.books.find((item) => item.name === "完整书");
+  const shell = payload.books.find((item) => item.name === "空壳书");
+  assert.equal(full.scoreSource, "model");
+  assert.equal(full.modelScore, 86);
+  assert.equal(full.score, Math.round(full.structureScore * 0.6 + 86 * 0.4));
+  assert.equal(shell.scoreSource, "model");
+  assert.equal(shell.usableAsBenchmark, false);
+  assert.ok(shell.score < shell.structureScore);
+  const markdown = run(QUALITY, ["--root", root]);
+  assert.match(markdown.stdout, /模型\+结构/u);
+});
+
 test("market_map aggregates genre, scale and payoff", async (t) => {
   const root = await workspace(t);
   await book(root, "都市书", { genre: "都市异能", payoff: 3, em: 4, rh: 5 });
@@ -135,6 +161,10 @@ test("analysis_run plan writes batch commands for incomplete books", async (t) =
   assert.match(text, /半成品/u);
   assert.match(text, /"manage_analysis_run\.js" plan --root "拆文库\/半成品"/u);
   assert.doesNotMatch(text, /完整书/u);
+  const taskPackage = await readFile(path.join(root, ".oh-story", "analysis-plan", "任务包", "半成品.md"), "utf8");
+  assert.match(taskPackage, /缺口阶段/u);
+  assert.match(taskPackage, /validate_long_output\.js/u);
+  assert.match(taskPackage, /missingStages` 为空/u);
 });
 
 test("analysis_run execute calls the real runner contract", async (t) => {
@@ -147,4 +177,10 @@ test("analysis_run execute calls the real runner contract", async (t) => {
   assert.equal(result.status, 0, result.stderr);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.results[0].plan.remaining_batches, 2);
+  assert.equal(payload.results[0].taskPackage, ".oh-story/analysis-plan/任务包/半成品.md");
+  assert.equal(payload.packages.length, 1);
+  const ledger = JSON.parse(await readFile(path.join(root, ".oh-story", "analysis-plan", "执行记录.json"), "utf8"));
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].name, "半成品");
+  assert.equal(ledger[0].status, 0);
 });

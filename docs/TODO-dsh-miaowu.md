@@ -5,6 +5,23 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 第四批：统一语义审阅、拆文模型质量分、补拆任务包与语义缓存
+
+- **统一语义审阅层**：新增 `services/semantic-review.ts`、工具 `oh_story_semantic_review`（`prepare`/`submit`、kind=`consistency|blueprint`）、`/oh-story/semantic-review/list|dismiss` 与工作台「语义审阅」面板。模型按语义提交 findings，每条必须带目标文件逐字证据；插件校验证据存在与行号，写 `.oh-story/semantic-review/{kind}/{书目录}/`，不改目标文件、不覆盖规则结果。面板可定位证据行、逐条忽略（`confirm: true`）。
+- **触发**：正文写后提醒加入一致性语义复核指令（规则引擎只覆盖别名/位置/提前揭示）；`writing-ops` 要求 `blueprint_check` 通过后再做蓝图语义校验。
+- **拆文质量模型分**：`analysis-quality/{书名}.json`（信息密度/可迁移性/可信度 0–100）由模型写；`analysis_quality` 按 0.4/0.35/0.25 合成模型分，与结构分 60/40 合并，输出 `scoreSource`/`modelScore`，模型分 <50 不可当对标；缺文件退回「仅结构」。
+- **补拆批次**：`analysis_run plan` 为每本缺口书写 `.oh-story/analysis-plan/任务包/{书名}.md`（缺口、批次估算、执行步骤、验收口径）；`execute` 生成任务包、调 runner、把结果追加到 `执行记录.json`（最多 100 条）。真正拆文仍由模型/子代理按任务包执行。
+- **语义评估缓存与扩展**：`scan --json` 输出每本书 `semanticBasis`（拆文产物哈希），`语义评估.json` 可带 `basis`、`framework`、`style`；basis 不一致整条忽略并 warning，framework/style 与结构测量各占 50% 并标 `model+structure`。
+- **追踪滞后提醒**：正文写后若 `追踪/_tracking-state.json` 的 `last_committed_chapter` 小于当前章，提醒收尾补提交 Tracking。
+
+### 真机验证（2026-12-08，`~/.capy/work/benchmark-e2e`）
+
+- **语义审阅**：`拆文库/希灵帝国/正文/第2章 危险的苏醒.md` 提交 P2「不了解权限体系却触发战略打击」证据落第 21 行；`新书样本/大纲/蓝图草案-填充-第1-2章.md` 提交 P2「爽点依赖系统权限但第1章没交代来源」落第 19 行；`list` 返回 2 条记录，两个目标文件哈希前后一致。
+- **拆文质量**：四本书写模型评估后重跑：希灵 94（结构 100 / 模型 84）、我的尤物老婆 94（84）、遮天 91（77）、仙逆 90（75），全部 `scoreSource="model"`；无模型文件的 `希灵帝国-补拆` 显示「仅结构」。
+- **补拆**：`analysis_run plan` 对 `希灵帝国-补拆`（stage3 pending）生成 1 份任务包；`execute` 调 runner 退出 0，`执行记录.json` 追加 1 条。
+- **测试**：`auto-review` 13、`semantic-review` 5、`semantic-review-tool` 2、`semantic-review-view` 3、`native-hooks` 39、`foreshadow-review-tool` 3、`analysis-ops` 8、`benchmark` 20；全量 `pnpm verify` 见提交记录。
+- **限制**：一致性规则引擎仍并列保留；补拆批次的实际模型执行由 Agent 按任务包完成，脚本只负责排期、任务包与验收账本；语义审阅面板的路由/视图已测，未在真实 `dsh web` 里做浏览器冒烟。
+
 ## 2026-12-08 第三批：判断归模型（伏笔语义核对 + 题材语义评估）
 
 - **伏笔候选不再靠标题/关键词**：删除 `buildAutoReview` 的标题查找；新增 `oh_story_foreshadow_review`（`prepare` 读待核对清单与正文，`submit` 提交 planted/echoed/absent + 逐字证据）。插件只校验证据确实出现在本章、条目存在，写 `.oh-story/auto-review/{书}/{章}.json` 与 `latest.json`（`foreshadowReview.status="submitted"`），不改 `foreshadows.json`。

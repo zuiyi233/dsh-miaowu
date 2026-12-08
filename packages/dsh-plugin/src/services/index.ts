@@ -17,6 +17,7 @@ import "./consistency-route.js";
 import "./benchmark-route.js";
 import "./auto-review.js";
 import "./auto-review-route.js";
+import "./semantic-review-route.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {
