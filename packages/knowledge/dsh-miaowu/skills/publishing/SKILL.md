@@ -35,7 +35,10 @@ user-invocable: true
    - `大纲.md`：长篇从 `大纲/大纲.md` + 各卷纲提炼全书梗概与阶段爽点（不泄露终局底牌细节）；短篇写一页故事梗概 + 付费点位置说明。
    - `样章/`：平台要求篇幅（常见开篇 3 章/1 万字或全文），从 `正文/` 原样复制，不改写；短篇样章即全文，付费点断点位置按 `submission-craft.md`「付费点」标注。
    - `投稿说明.md`：笔名、联系方式、首发/独家声明、更新计划（长篇日更字数承诺量力而行）。
-2. 组装前后跑一次格式门禁：短篇正文须通过 `short-format.md`「写完每段快速检查」（单换行/无缩进/禁 Markdown/标点红线）；长篇样章须与 `追踪/_tracking-state.json` 的已完结章节一致，无缺章跳章。
+2. 组装前后跑一次格式门禁：
+   - 先调用 `oh_story_delivery`（`op:"check"`, `book`, `platform: qidian|fanqie|qimao|jjwxc|zhihu`）读取逐条 `pass|warn|fail`；有 `fail` 先修，`warn` 在投稿说明里记录取舍，不要只看检查表。
+   - 再调用 `oh_story_delivery`（`op:"export"`, `format: epub|docx|txt`, `confirm: true`）生成 `{作品}/发布/` 成品；EPUB/DOCX 用 store-only ZIP，导出不覆盖已有文件。
+   - 短篇正文仍须通过 `short-format.md`「写完每段快速检查」（单换行/无缩进/禁 Markdown/标点红线）；长篇样章须与 `追踪/_tracking-state.json` 的已完结章节一致，无缺章跳章。
 3. 需要润色简介/导语时，经 `oh_story_role` 调用 `story-explorer` 整理材料（prompt 自包含：作品摘要 + 平台基调 + 期望回填文件），结论由本工作流回填，不直接把角色输出当投稿成品。
 
 ## 3. 投稿执行：创作者动作指引

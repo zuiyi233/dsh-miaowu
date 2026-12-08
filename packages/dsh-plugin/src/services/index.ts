@@ -24,6 +24,7 @@ import "./threads-route.js";
 import "./relation-triage-route.js";
 import "./state-ledger-route.js";
 import "./chapter-gate-route.js";
+import "./delivery-route.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {

@@ -1,0 +1,43 @@
+.oh-delivery-select,
+.oh-delivery-format,
+.oh-delivery-platform {
+  min-width: 96px;
+}
+
+.oh-delivery-result {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 10px;
+  margin: 8px 2px;
+  padding: 8px 12px;
+}
+
+.oh-delivery-check {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 10px;
+  margin: 8px 2px;
+  padding: 8px 12px;
+}
+
+.oh-delivery-check[data-status="fail"] {
+  border-color: #d44;
+}
+
+.oh-delivery-check[data-status="warn"] {
+  border-color: #d90;
+}
+
+.oh-delivery-check ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.oh-delivery-check li {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

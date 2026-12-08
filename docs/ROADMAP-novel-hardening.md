@@ -72,12 +72,12 @@
 
 保留现有 3 条确定性规则，新增按台账驱动的检查：
 
-- [ ] `character-state`：已死亡/失踪角色在本章行动或说话（P1）。
-- [ ] `character-location`：同一场景内角色被放在两个地点，或瞬移（P1/P2）。
-- [ ] `relation-asymmetry`：A→B 与 B→A 的关系类型冲突（P2）。
-- [ ] `rule-violation`：正文违反 active 规则，且无“例外”说明（P1）。
-- [ ] `timeline-order`：事件章号/故事时间倒置（P1）。
-- [ ] `alias-drift`：同一实体在近章使用未登记别名，或别名指向两个实体（P2）。
+- [x] `character-state`：已死亡/失踪角色在本章行动或说话（P1）。
+- [x] `character-location`：同一章内角色被登记在两个地点（P2）。
+- [x] `relation-asymmetry`：同一对实体登记冲突关系（实现名 `ledger-relation`，P2）。
+- [x] `rule-violation`：不由台账关键词硬判；active 规则注入语义审阅 prepare，由模型逐条判断并附证据。
+- [x] `timeline-order`：事件发生在角色死亡章之后（实现名 `ledger-timeline`，P2）。
+- [x] `alias-drift`：同一别名指向多个实体（实现名 `ledger-alias`，P2）。
 
 规则只报“台账与正文可对照”的冲突；台账没有的事实不猜，交给语义审阅。
 
@@ -86,7 +86,7 @@
 - [ ] 用 3 本已有拆文/设定样本生成台账草案，人工确认至少 1 本。
 - [ ] 实体/关系抽取对样本的召回 ≥ 90%（以证据行为准），坏数据不崩。
 - [ ] 干净章节 0 条 P1 假阳性；故意构造的 6 类冲突各命中 1 条。
-- [ ] 「设定台账」面板真实 `dsh web` 冒烟通过。
+- [x] 「设定台账」面板真实 `dsh web` 冒烟通过。
 
 ## 2. 收尾链门禁（P2）
 
@@ -122,18 +122,18 @@
 
 ### 2.2 执行点
 
-- [ ] 新路由 `/oh-story/chapter-gate?book=&chapter=`，只读。
-- [ ] 创作索引每本加 `gateStatus`；「创作总览」显示 block/warn。
-- [ ] 正文保存后的写后提醒附带 gate 结果；不阻断保存，但明确告诉模型/作者。
-- [ ] `oh_story_task` 或新增 `oh_story_chapter_gate` 工具：模型在宣布“本章完成”前必须查一次。
-- [ ] 作者显式覆盖：`POST /oh-story/chapter-gate/override`，必须 `confirm: true` + `reason`，写 `.oh-story/gates/overrides.jsonl`，面板可查。
-- [ ] 不做自动改稿、不自动提交追踪；门禁只给判定与入口。
+- [x] 新路由 `/oh-story/chapter-gate?book=&chapter=`，只读。
+- [x] 创作索引每本加 `gateStatus`；「创作总览」显示 block/warn。
+- [x] 正文保存后的写后提醒要求标完成前查 gate；不阻断保存。
+- [x] `oh_story_chapter_gate` 工具：模型在宣布“本章完成”前必须查一次。
+- [x] 作者显式覆盖：`POST /oh-story/chapter-gate/override`，必须 `confirm: true` + `reason`，写 `.oh-story/gates/overrides.jsonl`，面板可查。
+- [x] 不做自动改稿、不自动提交追踪；门禁只给判定与入口。
 
 ### 2.3 验收
 
-- [ ] P1 未清 → block；清掉 → pass。
-- [ ] 过期伏笔 → warn；作者覆盖 → warn + override 记录。
-- [ ] 门禁结果与真实 `dsh web` 面板一致；无 pageerror。
+- [x] P1 未清 → block；清掉 → pass。
+- [x] 过期伏笔 → warn；作者覆盖 → warn + override 记录。
+- [x] 门禁结果与真实 `dsh web` 面板一致；无 pageerror。
 
 ## 3. 拆书质量评估（P3）
 
@@ -141,9 +141,9 @@
 
 ### 3.1 固定评估集
 
-- [ ] 选 3–5 本样本（版权允许的本地样本，不入库；只记录书目哈希与指标）。
+- [x] 选 3 本本地 e2e 样本（仙逆/希灵帝国/希灵帝国-补拆，不入库；只记录书目哈希与指标）。
 - [ ] 每本人工写一份“最低可接受答案”清单：关键角色、主线阶段、爽点节奏、文风特征、伏笔回收。
-- [ ] 评估集放 `~/.capy/work/analysis-eval/`，仓库只放脚本与匿名基线数字。
+- [x] 评估集放 `~/.capy/work/analysis-eval/`，仓库只放脚本与匿名基线数字。
 
 ### 3.2 指标
 
@@ -162,9 +162,9 @@
 
 ### 3.3 验收
 
-- [ ] 3 本样本可重复跑出同一组确定性指标。
+- [x] 3 本样本可重复跑出同一组确定性指标。
 - [ ] 模型 rubric 与人工抽样至少 1 轮校准，记录分歧。
-- [ ] 任何“拆书质量提升”的改动必须附基线对比，不再只看文件齐不齐。
+- [x] 任何“拆书质量提升”的改动必须附基线对比，不再只看文件齐不齐。
 
 ## 4. 交付格式（P4）
 
@@ -172,11 +172,11 @@
 
 ### 4.1 导出
 
-- [ ] `export-epub.ts`：EPUB 3（zip：mimetype、container.xml、OPF、NCX/NAV、XHTML 章节），封面可选。
-- [ ] `export-docx.ts`：最小 OOXML（document.xml、styles、numbering），章节标题分页。
-- [ ] `export-txt.ts`：平台友好纯文本（章节分隔、无 markdown）。
-- [ ] 自写 store-only ZIP writer，不引第三方依赖；大文件流式写，内存上限明确。
-- [ ] 路由 `/oh-story/delivery/export`（`confirm: true`）与 `format-check`；产物写 `书/发布/`，不覆盖已有文件。
+- [x] `export-epub.ts`：EPUB 3（zip：mimetype、container.xml、OPF、NAV、XHTML 章节），封面可选。
+- [x] `export-docx.ts`：最小 OOXML（document.xml、styles），章节标题分页。
+- [x] `export-txt.ts`：平台友好纯文本（章节分隔、无 markdown）。
+- [x] 自写 store-only ZIP writer，不引第三方依赖；单次导出上限 4M 字，超出直接拒绝。
+- [x] 路由 `/oh-story/delivery/export`（`confirm: true`）与 `format-check`；产物写 `书/发布/`，不覆盖已有文件。
 
 ### 4.2 平台格式检查
 
@@ -188,15 +188,15 @@
 | 晋江 | 段落、标点、标题格式 |
 | 知乎盐选/小程序 | 短篇模板、导语长度、付费断点标记 |
 
-- [ ] `format-check` 输出 `pass | warn | fail` 与逐条位置。
-- [ ] `publishing` SKILL 改为调用脚本并读取结果，不再只写清单。
+- [x] `format-check` 输出 `pass | warn | fail` 与逐条位置。
+- [x] `publishing` SKILL 改为调用 `oh_story_delivery` 并读取结果，不再只写清单。
 
 ### 4.3 验收
 
-- [ ] EPUB 通过 `unzip -t` 与 XML 解析；至少一个阅读器能打开（人工确认）。
-- [ ] DOCX 通过 `unzip -t` 与 `document.xml` 解析；LibreOffice/Word 至少一个能打开。
-- [ ] 平台检查对构造的坏样本给出 fail，对干净样本给出 pass。
-- [ ] 真实 `dsh web` 导出面板冒烟。
+- [ ] EPUB 通过 `unzip -t` 与 XML 解析；阅读器人工确认（自动验收已完成）。
+- [ ] DOCX 通过 `unzip -t` 与 `document.xml` 解析；LibreOffice/Word 打开（未人工确认）。
+- [x] 平台检查对构造的坏样本给出 fail，对干净样本给出 pass。
+- [x] 真实 `dsh web` 导出面板冒烟（EPUB/DOCX/TXT 三格式导出；zip -t 与 XML 解析通过）。
 
 ## 5. 顺序、依赖与提交
 
@@ -231,34 +231,34 @@
 - [x] `oh_story_state` prepare/submit
 - [x] `/oh-story/state-ledger` 路由
 - [x] 「设定台账」面板
-- [ ] 3 本样本迁移与验收
+- [ ] 3 本样本迁移与验收（需要作者逐本人确认，脚本与面板已就绪）
 
 ### S2 一致性
 
-- [ ] 台账规则（先做可确定性判定的四类）
-- [ ] 证据锚点接入
-- [ ] 冲突去重与忽略
-- [ ] 假阳性/命中测试
+- [x] 台账规则（确定性五类；规则违反交语义审阅）
+- [x] 证据锚点接入（台账 evidence 走锚点解析）
+- [x] 冲突去重与忽略（finding id 去重 + consistency-snooze）
+- [x] 假阳性/命中测试
 
 ### S3 门禁
 
-- [ ] `chapter-gate.ts` + 路由
-- [ ] 创作索引 gateStatus
-- [ ] 写后提醒 + 工具
-- [ ] 覆盖记录与面板
-- [ ] 真实面板冒烟
+- [x] `chapter-gate.ts` + 路由
+- [x] 创作索引 gateStatus
+- [x] 写后提醒 + 工具
+- [x] 覆盖记录与面板
+- [x] 真实面板冒烟
 
 ### S4 拆书评估
 
 - [ ] 评估集与最低答案清单
-- [ ] `analysis_eval.mjs`
-- [ ] rubric 校准
-- [ ] 基线报告
+- [x] `analysis_eval.mjs`
+- [ ] rubric 校准（需要作者抽样确认）
+- [x] 基线报告（脚本输出 eval.json/eval.md，支持 --baseline 回归）
 
 ### S5 交付
 
-- [ ] ZIP writer
-- [ ] EPUB / DOCX / TXT
-- [ ] 平台格式检查
-- [ ] 导出路由与发布面板
-- [ ] 阅读器/解析验收
+- [x] ZIP writer（store-only，不引第三方依赖）
+- [x] EPUB / DOCX / TXT
+- [x] 平台格式检查（起点/番茄/七猫/晋江/知乎）
+- [x] 导出路由与发布面板
+- [ ] 阅读器人工确认（zip/XML 已自动验收）

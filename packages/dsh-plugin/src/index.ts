@@ -18,6 +18,7 @@ import { registerOhStoryChapterContextTool } from "./chapter-context-tool.js";
 import { registerOhStoryThreadsTool } from "./threads-tool.js";
 import { registerOhStoryStateTool } from "./state-ledger-tool.js";
 import { registerOhStoryChapterGateTool } from "./chapter-gate-tool.js";
+import { registerOhStoryDeliveryTool } from "./delivery-tool.js";
 import { registerWorkspaceRoute } from "./workspace-route.js";
 import { registerWorkspaceServices } from "./services/index.js";
 import { runStartupPrecheck } from "./services/startup-precheck.js";
@@ -35,6 +36,7 @@ export { createOhStoryChapterContextTool, OH_STORY_CHAPTER_CONTEXT_TOOL_NAME, re
 export { createOhStoryThreadsTool, OH_STORY_THREADS_OPS, OH_STORY_THREADS_TOOL_NAME, registerOhStoryThreadsTool } from "./threads-tool.js";
 export { createOhStoryStateTool, OH_STORY_STATE_OPS, OH_STORY_STATE_TOOL_NAME, registerOhStoryStateTool } from "./state-ledger-tool.js";
 export { createOhStoryChapterGateTool, OH_STORY_CHAPTER_GATE_TOOL_NAME, registerOhStoryChapterGateTool } from "./chapter-gate-tool.js";
+export { createOhStoryDeliveryTool, OH_STORY_DELIVERY_OPS, OH_STORY_DELIVERY_TOOL_NAME, registerOhStoryDeliveryTool } from "./delivery-tool.js";
 export { OH_STORY_PRODUCTION_TOOL_NAME, validateProductionIntent, type ProductionIntentArgs, type ValidatedProductionIntent } from "./production-intent.js";
 export { bundledReferenceGuard, createOhStoryReferenceTool, OH_STORY_REFERENCE_TOOL_NAME } from "./reference-tool.js";
 export {
@@ -119,6 +121,7 @@ export async function apply(context: Context, config: Config = {}): Promise<void
   registerOhStoryThreadsTool(context);
   registerOhStoryStateTool(context);
   registerOhStoryChapterGateTool(context);
+  registerOhStoryDeliveryTool(context);
   registerWorkspaceServices({ maxBytes: config.editorMaxBytes ?? 2_097_152 });
   runStartupPrecheck(context);
   registerWorkspaceRoute(context, {

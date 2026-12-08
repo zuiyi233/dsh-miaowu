@@ -1,0 +1,103 @@
+import type { FileSystem, FsTarget, FsVersion } from "@deepseek-ai/dsh-fs";
+import { describe, expect, it } from "vitest";
+import { memoryBinaryFileStore } from "../src/services/audiobook-binary.js";
+import { checkDeliveryFormat, exportDelivery, plainText } from "../src/services/delivery-export.js";
+import { readZipStore } from "../src/services/delivery-zip.js";
+import type { WorkspaceRealm } from "../src/workspace-route.js";
+
+function targetOf(path: string): FsTarget {
+  return { targetKey: path, displayPath: path } as FsTarget;
+}
+
+function setup(seed: Readonly<Record<string, string>>): { realm: WorkspaceRealm; store: Map<string, string>; binary: ReturnType<typeof memoryBinaryFileStore> } {
+  const store = new Map(Object.entries(seed));
+  const fs = {
+    resolve: async (path: string, options?: { cwd?: string }): Promise<FsTarget> =>
+      targetOf(path.startsWith("C:/") ? path : `${options?.cwd ?? "C:/book"}/${path}`.replace(/\/{2,}/gu, "/").replace(/\/\.$/u, "")),
+    contains: (parent: FsTarget, child: FsTarget) => child.displayPath.startsWith(parent.displayPath),
+    stat: async (target: FsTarget) => {
+      if (store.has(target.displayPath)) return { version: "v" as unknown as FsVersion, type: "file", size: store.get(target.displayPath)!.length };
+      if ([...store.keys()].some((path) => path.startsWith(`${target.displayPath}/`))) return { version: "v" as unknown as FsVersion, type: "directory", size: 0 };
+      return undefined;
+    },
+    listDir: async (target: FsTarget) => {
+      const dir = `${target.displayPath}/`;
+      const names = new Set<string>();
+      for (const path of store.keys()) if (path.startsWith(dir)) names.add(path.slice(dir.length).split("/")[0]!);
+      return [...names].map((name) => ({ name }));
+    },
+    readBytes: async (target: FsTarget) => new TextEncoder().encode(store.get(target.displayPath) ?? ""),
+    writeText: async (target: FsTarget, content: string) => { store.set(target.displayPath, content); }
+  };
+  return {
+    store,
+    binary: memoryBinaryFileStore(),
+    realm: {
+      cwd: "C:/book",
+      root: targetOf("C:/book"),
+      fs: fs as unknown as FileSystem,
+      agent: { session: {} } as WorkspaceRealm["agent"],
+      sandboxPolicy: { resolve: () => ({}) } as unknown as WorkspaceRealm["sandboxPolicy"]
+    }
+  };
+}
+
+function body(count: number): string {
+  return Array.from({ length: count }, (_, index) => `第${String(index + 1)}段：${"林远推开门，看见雨落在石阶上。".repeat(8)}`).join("\n\n");
+}
+
+const SEED = {
+  "C:/book/长夜行/正文/第1章 雨夜.md": `第1章 雨夜\n\n${body(20)}`,
+  "C:/book/长夜行/正文/第2章 钥匙.md": `第2章 钥匙\n\n${body(20)}`
+};
+
+describe("delivery export", () => {
+  it("builds EPUB and DOCX containers with store-only zip", async () => {
+    const { realm, binary } = setup(SEED);
+    const epub = await exportDelivery(realm, { book: "长夜行", format: "epub", confirm: true }, binary);
+    expect(epub).toMatchObject({ format: "epub", chapters: 2, path: "长夜行/发布/长夜行-epub.epub" });
+    const epubBytes = binary.files.get("C:/book/长夜行/发布/长夜行-epub.epub")!;
+    const entries = readZipStore(epubBytes);
+    expect(entries[0]!.name).toBe("mimetype");
+    expect(new TextDecoder().decode(entries[0]!.data)).toBe("application/epub+zip");
+    expect(entries.some((entry) => entry.name === "META-INF/container.xml")).toBe(true);
+    expect(entries.some((entry) => entry.name === "OEBPS/content.opf")).toBe(true);
+    expect(entries.filter((entry) => entry.name.endsWith(".xhtml")).length).toBe(3);
+
+    const docx = await exportDelivery(realm, { book: "长夜行", format: "docx", confirm: true }, binary);
+    const docxEntries = readZipStore(binary.files.get(`C:/book/${docx.path}`)!);
+    expect(docxEntries.map((entry) => entry.name)).toEqual(expect.arrayContaining(["[Content_Types].xml", "word/document.xml", "word/styles.xml"]));
+    expect(new TextDecoder().decode(docxEntries.find((entry) => entry.name === "word/document.xml")!.data)).toContain("第1章 雨夜");
+  });
+
+  it("writes plain text and never overwrites", async () => {
+    const { realm, store } = setup(SEED);
+    const first = await exportDelivery(realm, { book: "长夜行", format: "txt", confirm: true });
+    const second = await exportDelivery(realm, { book: "长夜行", format: "txt", confirm: true });
+    expect(first.path).toBe("长夜行/发布/长夜行-txt.txt");
+    expect(second.path).toBe("长夜行/发布/长夜行-txt-2.txt");
+    const text = store.get(`C:/book/${first.path}`)!;
+    expect(text).toContain("第1章 雨夜");
+    expect(text).not.toContain("#");
+    await expect(exportDelivery(realm, { book: "长夜行", format: "txt", confirm: false })).rejects.toThrow(/confirm/u);
+  });
+
+  it("passes clean chapters and fails broken platform samples", async () => {
+    const { realm } = setup(SEED);
+    const clean = await checkDeliveryFormat(realm, { book: "长夜行", platform: "qidian" });
+    expect(clean.status).toBe("pass");
+    expect(clean.chapters).toBe(2);
+
+    const broken = setup({
+      "C:/book/坏书/正文/开头.md": "# 第1章\n\n**重点** 内容\n",
+      "C:/book/坏书/正文/第3章 跳章.md": "第3章 跳章\n\n短。\n"
+    });
+    const check = await checkDeliveryFormat(broken.realm, { book: "坏书", platform: "fanqie" });
+    expect(check.status).toBe("fail");
+    expect(check.items.map((item) => item.code)).toEqual(expect.arrayContaining(["chapter-gap", "title-format", "markdown"]));
+  });
+
+  it("strips markdown without eating dialogue", () => {
+    expect(plainText("# 标题\n\n**加粗**和`代码`\n\n> 引用\n")).toBe("标题\n\n加粗和代码\n\n引用");
+  });
+});
