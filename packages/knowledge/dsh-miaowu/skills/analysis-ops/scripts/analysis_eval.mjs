@@ -6,7 +6,10 @@
  * 明确禁止读取 `原文/`。输出 `.oh-story/analysis-quality/eval.json` + `eval.md`；
  * `--baseline` 指向上一份 eval.json 时逐书对比指标。
  *
- * 用法：node analysis_eval.mjs --root <工作区> [--baseline <eval.json>] [--json] [--dry-run]
+ * 用法：node analysis_eval.mjs --root <工作区> [--baseline <eval.json>] [--answers <answers.json>] [--json] [--dry-run]
+ *
+ * answers.json：{ books: [{ name, score?: 0-100, notes?: string }] }，用于把人工抽样分
+ * 与结构分/模型分对照，输出分歧；不写回拆文产物。
  */
 
 import { createHash } from "node:crypto";
@@ -216,12 +219,18 @@ function renderMarkdown(payload) {
       lines.push(`| ${name} | ${delta.status} | ${delta.score ?? "—"} | ${delta.evidenceDensity ?? "—"} | ${delta.credibility ?? "—"} |`);
     }
   }
+  if (payload.calibration?.length > 0) {
+    lines.push("", "## 人工校准", "", "| 书名 | 人工分 | 结构分 | 模型分 | 与结构差 | 分歧 | 备注 |", "|---|---|---|---|---|---|---|");
+    for (const item of payload.calibration) {
+      lines.push(`| ${item.name} | ${item.humanScore} | ${item.structureScore ?? "—"} | ${item.modelScore ?? "—"} | ${item.deltaStructure ?? "—"} | ${item.diverged ? "是" : "否"} | ${item.notes} |`);
+    }
+  }
   lines.push("", "> 评估只读拆文产物，不读 `原文/`；信息密度来自已有模型 rubric 记录，未跑模型时为 null。", "");
   return lines.join("\n");
 }
 
 export function parseArgs(argv) {
-  const args = { root: "", baseline: "", json: false, dryRun: false, help: false };
+  const args = { root: "", baseline: "", answers: "", json: false, dryRun: false, help: false };
   for (let index = 2; index < argv.length; index += 1) {
     const token = argv[index];
     const [flag, inline] = token.includes("=") ? token.split("=", 2) : [token, null];
@@ -235,6 +244,7 @@ export function parseArgs(argv) {
     switch (flag) {
       case "--root": args.root = value(); break;
       case "--baseline": args.baseline = value(); break;
+      case "--answers": args.answers = value(); break;
       case "--json": args.json = true; break;
       case "--dry-run": args.dryRun = true; break;
       case "--help": args.help = true; break;
@@ -247,7 +257,7 @@ export function parseArgs(argv) {
 export async function run(argv) {
   const args = parseArgs(argv);
   if (args.help) {
-    process.stdout.write("Usage:\n  node analysis_eval.mjs --root <工作区> [--baseline <eval.json>] [--json] [--dry-run]\n");
+    process.stdout.write("Usage:\n  node analysis_eval.mjs --root <工作区> [--baseline <eval.json>] [--answers <answers.json>] [--json] [--dry-run]\n");
     return 0;
   }
   if (!args.root) throw new UsageError("--root 是必填参数");
@@ -266,13 +276,36 @@ export async function run(argv) {
     if (text === null) throw new UsageError(`读不到基线：${args.baseline}`);
     try { baseline = JSON.parse(text); } catch { throw new UsageError(`基线不是合法 JSON：${args.baseline}`); }
   }
+  let calibration = null;
+  if (args.answers !== "") {
+    const text = await readHead(path.resolve(args.answers), 4 * 1024 * 1024);
+    if (text === null) throw new UsageError(`读不到人工答案：${args.answers}`);
+    let answers;
+    try { answers = JSON.parse(text); } catch { throw new UsageError(`人工答案不是合法 JSON：${args.answers}`); }
+    if (!Array.isArray(answers?.books)) throw new UsageError("人工答案缺少 books 数组");
+    calibration = answers.books.filter((item) => typeof item?.name === "string" && Number.isFinite(item?.score)).map((item) => {
+      const book = books.find((entry) => entry.name === item.name);
+      const human = Math.max(0, Math.min(100, Math.round(item.score)));
+      return {
+        name: item.name,
+        humanScore: human,
+        modelScore: book?.modelScore ?? null,
+        structureScore: book?.structureScore ?? null,
+        deltaModel: book?.modelScore === null || book?.modelScore === undefined ? null : human - book.modelScore,
+        deltaStructure: book?.structureScore === undefined ? null : human - book.structureScore,
+        diverged: book?.structureScore === undefined ? true : Math.abs(human - book.structureScore) >= 20,
+        notes: typeof item.notes === "string" ? item.notes : ""
+      };
+    });
+  }
   const payload = {
     schemaVersion: SCHEMA_VERSION,
     tool: TOOL,
     qualitySchemaVersion: QUALITY_SCHEMA_VERSION,
     generatedAt: new Date().toISOString(),
     books,
-    deltas: deltas(books, baseline)
+    deltas: deltas(books, baseline),
+    calibration
   };
   const markdown = renderMarkdown(payload);
   if (!args.dryRun) {

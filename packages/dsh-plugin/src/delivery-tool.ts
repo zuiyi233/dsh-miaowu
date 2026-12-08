@@ -27,6 +27,10 @@ export function createOhStoryDeliveryTool(): ToolDefinition {
       format: { type: "string", enum: [...DELIVERY_FORMATS] },
       platform: { type: "string", enum: [...DELIVERY_PLATFORMS] },
       cover: { type: "string", description: "EPUB 可选封面：工作区相对路径，PNG/JPEG，≤5MB。" },
+      metadata: { type: "object", additionalProperties: true, description: "可选元数据：title/author/description/language。" },
+      fromChapter: { type: "integer", description: "可选起始章号。" },
+      toChapter: { type: "integer", description: "可选结束章号。" },
+      volume: { type: "string", description: "可选分卷标签，写入产物文件名。" },
       confirm: { type: "boolean" }
     },
     output: {
@@ -63,6 +67,10 @@ export function createOhStoryDeliveryTool(): ToolDefinition {
         format: args.format,
         platform: args.platform,
         cover: args.cover,
+        metadata: args.metadata,
+        fromChapter: args.fromChapter,
+        toChapter: args.toChapter,
+        volume: args.volume,
         confirm: args.confirm
       });
       return {

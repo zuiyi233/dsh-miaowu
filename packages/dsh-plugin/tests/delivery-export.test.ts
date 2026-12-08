@@ -97,6 +97,24 @@ describe("delivery export", () => {
     await expect(exportDelivery(realm, { book: "长夜行", format: "epub", cover: "missing.png", confirm: true }, binary)).rejects.toThrow(/封面/u);
   });
 
+  it("applies metadata, chapter range and volume label", async () => {
+    const { realm, store, binary } = setup(SEED);
+    const txt = await exportDelivery(realm, {
+      book: "长夜行", format: "txt", volume: "卷一", fromChapter: 2, toChapter: 2,
+      metadata: { title: "长夜行·卷一", author: "喵呜", description: "雨夜的门" }, confirm: true
+    });
+    expect(txt.path).toBe("长夜行/发布/卷一-长夜行-txt.txt");
+    const text = store.get(`C:/book/${txt.path}`) as string;
+    expect(text).toContain("长夜行·卷一");
+    expect(text).toContain("作者：喵呜");
+    expect(text).toContain("第2章 钥匙");
+    expect(text).not.toContain("第1章 雨夜");
+    const epub = await exportDelivery(realm, { book: "长夜行", format: "epub", metadata: { title: "长夜行·卷一", author: "喵呜" }, confirm: true }, binary);
+    const opf = new TextDecoder().decode(readZipStore(binary.files.get(`C:/book/${epub.path}`)!).find((entry) => entry.name === "OEBPS/content.opf")!.data);
+    expect(opf).toContain("<dc:title>长夜行·卷一</dc:title>");
+    expect(opf).toContain("<dc:creator>喵呜</dc:creator>");
+  });
+
   it("passes clean chapters and fails broken platform samples", async () => {
     const { realm } = setup(SEED);
     const clean = await checkDeliveryFormat(realm, { book: "长夜行", platform: "qidian" });

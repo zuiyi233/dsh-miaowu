@@ -28,6 +28,10 @@ export async function handleDeliveryRequest(
         format: body.format,
         platform: body.platform,
         cover: body.cover,
+        metadata: body.metadata,
+        fromChapter: body.fromChapter,
+        toChapter: body.toChapter,
+        volume: body.volume,
         confirm: body.confirm
       }));
       return true;

@@ -25,6 +25,26 @@ const MAX_CHAPTER_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_CHARS = 4 * 1024 * 1024;
 const MAX_COVER_BYTES = 5 * 1024 * 1024;
 
+export interface DeliveryMetadata {
+  readonly title?: string | undefined;
+  readonly author?: string | undefined;
+  readonly description?: string | undefined;
+  readonly language?: string | undefined;
+}
+
+function metadataOf(value: unknown): DeliveryMetadata {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("metadata 必须是对象");
+  const record = value as Record<string, unknown>;
+  const text = (key: string, max: number): string | undefined => {
+    const raw = record[key];
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "string" || raw.length > max) throw new Error(`metadata.${key} 必须是最多 ${String(max)} 字的字符串`);
+    return raw;
+  };
+  return { title: text("title", 100), author: text("author", 80), description: text("description", 500), language: text("language", 20) };
+}
+
 export interface DeliveryChapter {
   readonly ordinal: number;
   readonly title: string;
@@ -149,7 +169,7 @@ function paragraphsOf(text: string): string[] {
   return plainText(text).split(/\n{2,}/u).map((paragraph) => paragraph.trim()).filter((paragraph) => paragraph !== "");
 }
 
-function epubEntries(book: string, chapters: readonly DeliveryChapter[], cover?: CoverImage): ZipEntry[] {
+function epubEntries(book: string, chapters: readonly DeliveryChapter[], cover?: CoverImage, metadata: DeliveryMetadata = {}): ZipEntry[] {
   const encoder = new TextEncoder();
   const text = (value: string): Uint8Array => encoder.encode(value);
   const chapterFiles = chapters.map((chapter, index) => {
@@ -172,8 +192,10 @@ function epubEntries(book: string, chapters: readonly DeliveryChapter[], cover?:
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="book-id">urn:uuid:${escapeXml(`${book}-${chapters.length}`)}</dc:identifier>
-<dc:title>${escapeXml(book)}</dc:title>
-<dc:language>zh-CN</dc:language>
+<dc:title>${escapeXml(metadata.title ?? book)}</dc:title>
+${metadata.author === undefined ? "" : `<dc:creator>${escapeXml(metadata.author)}</dc:creator>
+`}${metadata.description === undefined ? "" : `<dc:description>${escapeXml(metadata.description)}</dc:description>
+`}<dc:language>${escapeXml(metadata.language ?? "zh-CN")}</dc:language>
 <meta property="dcterms:modified">${new Date().toISOString().replace(/\.\d{3}Z$/u, "Z")}</meta>
 ${coverMeta}</metadata>
 <manifest>
@@ -203,7 +225,7 @@ ${coverItems}${chapterFiles.map((chapter) => `<item id="${chapter.id}" href="${c
   ];
 }
 
-function docxEntries(book: string, chapters: readonly DeliveryChapter[]): ZipEntry[] {
+function docxEntries(book: string, chapters: readonly DeliveryChapter[], metadata: DeliveryMetadata = {}): ZipEntry[] {
   const encoder = new TextEncoder();
   const text = (value: string): Uint8Array => encoder.encode(value);
   const body = chapters.map((chapter, index) => {
@@ -217,12 +239,17 @@ function docxEntries(book: string, chapters: readonly DeliveryChapter[]): ZipEnt
     { name: "word/document.xml", data: text(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}<w:sectPr/></w:body></w:document>`) },
     { name: "word/styles.xml", data: text(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="32"/></w:rPr></w:style></w:styles>`) },
     { name: "word/_rels/document.xml.rels", data: text(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`) },
-    { name: "docProps/core.xml", data: text(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${escapeXml(book)}</dc:title></cp:coreProperties>`) }
+    { name: "docProps/core.xml", data: text(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>${escapeXml(metadata.title ?? book)}</dc:title>${metadata.author === undefined ? "" : `<dc:creator>${escapeXml(metadata.author)}</dc:creator>`}${metadata.description === undefined ? "" : `<dc:description>${escapeXml(metadata.description)}</dc:description>`}</cp:coreProperties>`) }
   ];
 }
 
-function txtBody(chapters: readonly DeliveryChapter[]): string {
-  return `${chapters.map((chapter) => `${chapter.title}\n\n${plainText(chapter.text)}`).join("\n\n\n")}\n`;
+function txtBody(chapters: readonly DeliveryChapter[], metadata: DeliveryMetadata = {}): string {
+  const header = [
+    metadata.title === undefined && metadata.author === undefined ? "" : `${metadata.title ?? ""}${metadata.author === undefined ? "" : `\n作者：${metadata.author}`}`,
+    metadata.description ?? ""
+  ].filter((line) => line.trim() !== "").join("\n\n");
+  const body = chapters.map((chapter) => `${chapter.title}\n\n${plainText(chapter.text)}`).join("\n\n\n");
+  return `${header === "" ? "" : `${header}\n\n\n`}${body}\n`;
 }
 
 function markdownLines(chapters: readonly DeliveryChapter[]): DeliveryCheckItem[] {
@@ -311,6 +338,10 @@ export async function exportDelivery(
     readonly format: unknown;
     readonly platform?: unknown;
     readonly cover?: unknown;
+    readonly metadata?: unknown;
+    readonly fromChapter?: unknown;
+    readonly toChapter?: unknown;
+    readonly volume?: unknown;
     readonly confirm: unknown;
   },
   store: BinaryFileStore = hostBinaryFileStore(realm)
@@ -319,20 +350,28 @@ export async function exportDelivery(
   const book = normalizeBook(input.book);
   const format = assertFormat(input.format);
   const platform = input.platform === undefined || input.platform === "" ? null : assertPlatform(input.platform);
-  const chapters = await readDeliveryChapters(realm, book);
+  const allChapters = await readDeliveryChapters(realm, book);
+  const from = input.fromChapter === undefined ? Number.NEGATIVE_INFINITY : Number(input.fromChapter);
+  const to = input.toChapter === undefined ? Number.POSITIVE_INFINITY : Number(input.toChapter);
+  if (Number.isNaN(from) || Number.isNaN(to) || from > to) throw new Error("fromChapter/toChapter 范围不合法");
+  const chapters = allChapters.filter((chapter) => chapter.ordinal >= from && chapter.ordinal <= to);
+  if (chapters.length === 0) throw new Error("章节范围里没有可导出的章节");
+  const metadata = metadataOf(input.metadata);
   const cover = format === "epub" ? await readCover(realm, input.cover) : undefined;
-  const base = `${book}/发布/${book}-${format}`;
+  const volume = typeof input.volume === "string" && input.volume.trim() !== "" ? input.volume.trim().slice(0, 40) : "";
+  if (volume !== "" && /[:*?"<>|]/u.test(volume)) throw new Error("volume 不能包含路径分隔符");
+  const base = `${book}/发布/${volume === "" ? "" : `${volume}-`}${book}-${format}`;
   const extension = format === "txt" ? "txt" : format;
   const path = await freeTarget(realm, store, base, extension);
   const target = await realm.fs.resolve(path, { cwd: realm.cwd });
   if (!realm.fs.contains(realm.root, target)) throw new Error(`${path} 不在工作区内`);
   let bytes: number;
   if (format === "txt") {
-    const content = txtBody(chapters);
+    const content = txtBody(chapters, metadata);
     await realm.fs.writeText(target, content, undefined, undefined, realm.sandboxPolicy.resolve({ session: realm.agent.session }));
     bytes = new TextEncoder().encode(content).length;
   } else {
-    const entries = format === "epub" ? epubEntries(book, chapters, cover) : docxEntries(book, chapters);
+    const entries = format === "epub" ? epubEntries(book, chapters, cover, metadata) : docxEntries(book, chapters, metadata);
     const zipped = zipStore(entries);
     await store.write(target, zipped);
     bytes = zipped.length;

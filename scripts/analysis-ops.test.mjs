@@ -146,6 +146,14 @@ test("analysis_eval writes deterministic metrics and compares a baseline", async
   assert.equal(compared.deltas.books["完整书"].status, "same");
   assert.equal(compared.deltas.books["完整书"].score, 0);
   assert.match(await readFile(path.join(root, ".oh-story", "analysis-quality", "eval.md"), "utf8"), /拆书质量评估/u);
+  const answersPath = path.join(root, "answers.json");
+  await writeFile(answersPath, JSON.stringify({ books: [{ name: "完整书", score: 80, notes: "人工抽样：摘要可用" }] }), "utf8");
+  const calibrated = run(EVAL, ["--root", root, "--answers", answersPath, "--json"]);
+  assert.equal(calibrated.status, 0, calibrated.stderr);
+  const withHuman = JSON.parse(calibrated.stdout);
+  assert.equal(withHuman.calibration[0].humanScore, 80);
+  assert.equal(typeof withHuman.calibration[0].diverged, "boolean");
+  assert.match(await readFile(path.join(root, ".oh-story", "analysis-quality", "eval.md"), "utf8"), /人工校准/u);
 });
 
 test("market_map aggregates genre, scale and payoff", async (t) => {
