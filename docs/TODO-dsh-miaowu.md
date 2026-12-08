@@ -14,7 +14,8 @@
 
 ### 真机验证（2026-12-08）
 
-- 全量 `pnpm verify` 结果见提交记录。
+- 隔离 `DSH_HOME` 装 0.1.25 tarball、起真实 `dsh web`（0.2.2-rc.5），Playwright 打开「关联体检」：P0 finding、逾期伏笔、逾期线索、悬空候选与「闭环度量」全部出现，切 P1 筛选后逾期伏笔仍在；无 pageerror/console error，截图在 `~/.capy/work/panel-smoke/relation-triage.png`。
+- 全量 `pnpm verify`：131 文件 / 1411 用例，bundle 547,849 字节。
 
 ## 2026-12-08 第八批：关联韧性（锚点 + 稳定身份，1–2/4）
 
