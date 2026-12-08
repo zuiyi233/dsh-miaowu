@@ -18,6 +18,7 @@ import { registerOhStoryChapterContextTool } from "./chapter-context-tool.js";
 import { registerOhStoryThreadsTool } from "./threads-tool.js";
 import { registerOhStoryStateTool } from "./state-ledger-tool.js";
 import { registerOhStoryChapterGateTool } from "./chapter-gate-tool.js";
+import { registerOhStoryRetentionTool } from "./retention-tool.js";
 import { registerOhStoryDeliveryTool } from "./delivery-tool.js";
 import { registerWorkspaceRoute } from "./workspace-route.js";
 import { registerWorkspaceServices } from "./services/index.js";
@@ -121,6 +122,7 @@ export async function apply(context: Context, config: Config = {}): Promise<void
   registerOhStoryThreadsTool(context);
   registerOhStoryStateTool(context);
   registerOhStoryChapterGateTool(context);
+  registerOhStoryRetentionTool(context);
   registerOhStoryDeliveryTool(context);
   registerWorkspaceServices({ maxBytes: config.editorMaxBytes ?? 2_097_152 });
   runStartupPrecheck(context);
