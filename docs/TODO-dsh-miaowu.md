@@ -5,6 +5,13 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 融合前置（fusion）M1/M2 已交付
+
+- **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/fusion/`（`/fusion`，触发词「融合开书」「把旧书融进新书」「两本书合成一本」）。只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写工作区级 `融合/{slug}/`：`冲突清单.json`、人物/设定/剧情三张对照表、决策记录、`融合计划.md`、`_progress.md`；正式 `设定/`、`大纲/` 与追踪分别交给 worldbuilding、story-long-write 与 `storyctl`/`tracking_commit`。设计规格见 `docs/superpowers/specs/2026-12-08-fusion-preprocess-design.md`。
+- **确定性脚本**：`fusion/scripts/fusion_compare.mjs`（零依赖 ESM）：六类冲突（同名不同人、别名交叉、类型冲突、力量体系冲突、时间线重叠、伏笔重复）+ 三张表骨架；同输入字节一致，`--dry-run` 零写入；退出码 0/2/3/1。`mark`/`status` 维护受管进度并保留作者在标记外的备注。
+- **验证**：`pnpm test:fusion` 14/14（中文路径、损坏/过期 sidecar、幂等、零越界写入、进度保护、`--help`）；`pnpm verify` 全绿（113 个测试文件 1332 条用例、4/4 parity、构建 505,236 字节）。
+- **未做**：M3 工作台面板（规格标可选）；两本书的语义融合需作者提供自有/授权作品的拆文产物后执行。
+
 ## 2026-11-12 拆文库全量增强 + TODO 清零
 
 - **拆文库批次 A/B/C/D 与库纵深已交付**：`analysis.ts`（原 808 行）拆出无 IO 的 `analysis-extract.ts`（纯文本抽取，规则与行为不变）与 `analysis-report.ts`（报告/diff/覆盖率纯函数），路由与 IO 留在 analysis.ts 并 re-export，回到 900 行软上限内（865 行）。批次 A：解析失败清单（sidecar `failures`，reason 为 too-large/not-utf8/read-error，失败文件不进解析集）、增量/单书解析（parse 接受 `{ book?, mode?: auto|force }`，auto 按文件路径集合与 bytes+version 判等，响应 `changed`/`skipped`/`orphans`，orphans 只报告不删——DSH fs 无删除 API）、sidecar schema 过期以 `staleBooks` 报告（升版走重解析 drop-and-rebuild，不自动升版）、编辑器保存拆文库文件后 per-book 防抖后台重解析（agent 工具直写不触发）。批次 B：query 分页（limit 默认 200/上限 1000，响应 `{ hits, total, staleBooks }`）、拼音双通道（`via: "pinyin"` 徽标）、导出 JSON、时间线「第N章」序数排序。批次 C：别名等价归并（`mergedFrom`，迭代到不动点）与 `suspicions` 疑似清单（同 type、名长 ≥3、编辑距离 ≤1，只提示不自动合并）。批次 D：证据多锚点（>3 条折叠 + 展开）、空库引导文案、关系按 from 分组。纵深：覆盖率 `coverage`（未产出记录的分节清单按需读取）、重解析 diff `lastDiff`（面板提示「本次新增 X 实体 / 移除 Y 实体 / 伏笔状态变化 Z」）、Markdown 报告（`GET /oh-story/analysis/report?book=` 四节 text/markdown）、伏笔显式导入（`POST /oh-story/foreshadows/import-sidecar` 需 `confirm: true`，旧 `/import` 兼容）。

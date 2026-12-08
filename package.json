@@ -23,6 +23,7 @@
     "test:dsh:native": "tsx scripts/native-dsh-smoke.ts",
     "test:dsh:real": "tsx scripts/native-dsh-real.ts",
     "test:release": "node --test scripts/release.test.mjs",
+    "test:fusion": "node --test scripts/fusion-compare.test.mjs",
     "test:upstream-updates": "node --test scripts/upstream-updates.test.mjs",
     "test:sync-upstream": "node --test scripts/sync-upstream.test.mjs",
     "test:eval": "node --test scripts/eval-quality.test.mjs",
@@ -45,8 +46,8 @@
     "assets:sync:video": "tsx scripts/sync-video-recap-assets.ts",
     "assets:check": "tsx scripts/check-upstream-parity.ts && tsx scripts/check-drama-parity.ts && tsx scripts/check-novel-to-game-parity.ts && tsx scripts/check-video-recap-parity.ts && tsx scripts/check-dsh-miaowu-parity.ts",
     "dsh:boundary": "tsx scripts/check-dsh-boundary.ts",
-    "verify": "pnpm lint && pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm dsh:boundary && pnpm test:release && pnpm test:upstream-updates && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
-    "verify:portable": "pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm test:release && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
+    "verify": "pnpm lint && pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm dsh:boundary && pnpm test:release && pnpm test:fusion && pnpm test:upstream-updates && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
+    "verify:portable": "pnpm typecheck && pnpm typecheck:lint && pnpm assets:check && pnpm test:release && pnpm test:fusion && pnpm test:sync-upstream && pnpm test:eval && pnpm test:eval:model && pnpm test:perf && pnpm test:unit && pnpm build",
     "verify:release": "pnpm verify && pnpm test:dsh && pnpm test:dsh:alpha",
     "pack:release": "pnpm --filter @dsh-miaowu/dsh pack --pack-destination release",
     "test:dsh:alpha": "tsx scripts/native-dsh-smoke.ts 0.2.3-alpha.4"
