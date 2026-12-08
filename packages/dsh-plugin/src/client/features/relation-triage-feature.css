@@ -1,0 +1,86 @@
+.oh-triage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  overflow: auto;
+  padding: 4px 2px 12px;
+}
+
+.oh-triage-item {
+  border-left: 3px solid color-mix(in srgb, currentColor 22%, transparent);
+  padding: 6px 10px;
+}
+
+.oh-triage-item[data-severity="P0"] {
+  border-left-color: #d44;
+}
+
+.oh-triage-item[data-severity="P1"] {
+  border-left-color: #d90;
+}
+
+.oh-triage-item[data-severity="P2"] {
+  border-left-color: #2a8;
+}
+
+.oh-triage-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-triage-severity {
+  font-weight: 700;
+}
+
+.oh-triage-item[data-severity="P0"] .oh-triage-severity {
+  color: #d44;
+}
+
+.oh-triage-item[data-severity="P1"] .oh-triage-severity {
+  color: #d90;
+}
+
+.oh-triage-kind {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-triage-title {
+  flex: 1 1 280px;
+}
+
+.oh-triage-age {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.oh-triage-detail {
+  font-size: 12px;
+  margin: 4px 0;
+  opacity: 0.85;
+}
+
+.oh-triage-metrics {
+  border-top: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  margin-top: 4px;
+  padding-top: 10px;
+}
+
+.oh-triage-heading {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.oh-triage-metric-grid {
+  display: grid;
+  font-size: 12px;
+  gap: 4px 12px;
+  grid-template-columns: max-content 1fr;
+  opacity: 0.85;
+}

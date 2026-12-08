@@ -21,6 +21,7 @@ import "./semantic-review-route.js";
 import "./creative-index-route.js";
 import "./chapter-relations-route.js";
 import "./threads-route.js";
+import "./relation-triage-route.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {
