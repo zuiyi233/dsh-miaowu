@@ -1,0 +1,108 @@
+.oh-state-select {
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  padding: 2px 6px;
+}
+
+.oh-state-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  padding: 4px 2px 16px;
+}
+
+.oh-state-group {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.oh-state-heading {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.oh-state-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.oh-state-entity,
+.oh-state-relation,
+.oh-state-rule,
+.oh-state-event {
+  border-left: 3px solid color-mix(in srgb, currentColor 22%, transparent);
+  padding: 4px 10px;
+}
+
+.oh-state-entity[data-status="archived"] {
+  opacity: 0.55;
+}
+
+.oh-state-entity-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-state-name {
+  font-weight: 600;
+}
+
+.oh-state-badge {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-state-fields {
+  font-size: 12px;
+  margin: 4px 0;
+  opacity: 0.8;
+}
+
+.oh-state-evidence {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0;
+}
+
+.oh-state-quote {
+  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
+  font-size: 12px;
+  margin: 0;
+  opacity: 0.85;
+  padding-left: 8px;
+}
+
+.oh-state-anchor {
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-state-anchor[data-tone="moved"] {
+  background: color-mix(in srgb, #d90 18%, transparent);
+  color: #d90;
+}
+
+.oh-state-anchor[data-tone="stale"] {
+  background: color-mix(in srgb, #d44 18%, transparent);
+  color: #d44;
+}
+
+.oh-state-arrow {
+  opacity: 0.6;
+}

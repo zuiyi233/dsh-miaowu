@@ -84,6 +84,17 @@ oh_story_threads op:"submit" book:"长夜行" items:[...]
 - 伏笔仍然是伏笔，不在 threads.json 里复制第二份；关闭伏笔回伏笔面板。作者在「线索台账」面板查看/跳证据行/关闭模型登记的线索。
 - 不要按关键词或标题字面登记；线索是“读者还在等什么”，不是“出现过什么词”。
 
+## 2.5 设定台账
+
+```bash
+oh_story_state op:"prepare" book:"长夜行" chapterPath:"长夜行/正文/第3章 门后.md"
+oh_story_state op:"submit" book:"长夜行" entities:[...] relations:[...] rules:[...] events:[...]
+```
+
+- `prepare` 给当前台账、`设定/` 与 `追踪/` 的候选，以及可选章节原文；你只记录能被逐字证据支持的角色、地点、势力、规则与事件。
+- 每条至少带一条 `evidence`（`path` + 逐字 `quote`）；关系两端和事件参与者必须是已有实体 id，改名不换 id，别名放 `aliases`。
+- 台账写 `.oh-story/state/{book}.json`，不改 `设定/`；作者在「设定台账」面板查看、停用或恢复实体。台账没有的事实不要猜，交给语义审阅。
+
 ## 3. 接缝
 
 - 蓝图草案交给 `story-long-write` 的细纲流程；写入前跑 `outline_view.js --check --strict`。

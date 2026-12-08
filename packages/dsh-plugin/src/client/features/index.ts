@@ -19,6 +19,7 @@ import "./creative-index-feature.js";
 import "./chapter-relations-feature.js";
 import "./threads-feature.js";
 import "./relation-triage-feature.js";
+import "./state-ledger-feature.js";
 import "./vault-feature.js";
 
 export function registerClientFeatures(): void {

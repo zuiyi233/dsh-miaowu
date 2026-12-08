@@ -227,15 +227,15 @@
 
 ### S1 状态台账
 
-- [ ] schema + 读写 + 归一化 + 旧数据草案
-- [ ] `oh_story_state` prepare/submit
-- [ ] `/oh-story/state-ledger` 路由
-- [ ] 「设定台账」面板
+- [x] schema + 读写 + 归一化 + 旧数据草案
+- [x] `oh_story_state` prepare/submit
+- [x] `/oh-story/state-ledger` 路由
+- [x] 「设定台账」面板
 - [ ] 3 本样本迁移与验收
 
 ### S2 一致性
 
-- [ ] 6 条台账规则
+- [ ] 台账规则（先做可确定性判定的四类）
 - [ ] 证据锚点接入
 - [ ] 冲突去重与忽略
 - [ ] 假阳性/命中测试
