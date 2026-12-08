@@ -611,3 +611,15 @@ phase commit. Rows marked 🔒 are enforced by `pnpm verify`.
 - **S4**：`analysis_eval.mjs` 对 3 本本地 e2e 样本可重复输出覆盖、证据密度、可信度、自洽与可迁移性；基线与 Δ 落在 `~/.capy/work/analysis-eval/`，仓库只保留脚本、用例与匿名数字。人工答案清单与 rubric 校准未做，已列为待作者抽样。
 - **S5**：真实 `dsh web` 的「发布交付」面板导出 EPUB 3 / DOCX / TXT；`unzip -t` 两份容器无错，EPUB 的 OPF/NAV/XHTML 与 DOCX 的 document.xml/styles.xml 均通过 XML 解析。EPUB 支持可选 PNG/JPEG 封面，产物写 `书/发布/` 且不覆盖。阅读器/LibreOffice 人工打开未做（本机无对应程序），已如实列为未验收项。
 - **未完成/待人工**：S1 的 3 本样本草案已生成（`~/.capy/work/analysis-eval/state-drafts/`），但逐本人确认、召回 ≥90% 与六类冲突逐条人工验收仍待作者；S4 的人工最低答案清单与 rubric 校准、S5 的阅读器打开也待人工。GitHub CI 未运行，以上均为本机验证。
+
+## 2026-12-09 小说加固 10 方向切片
+
+- **本地门禁**：`pnpm verify` 退出 0，146 个测试文件 / 1460 用例通过；lint、两套 tsc、资产 parity、DSH boundary、release/fusion/benchmark/analysis-ops/writing-ops/upstream/sync/eval/eval-model/perf 全过；浏览器包 581,062 字节（预算 600,000）。
+- **台账草案/版本化**：真实 `dsh web`「设定台账」读出待确认草案（实体 1 / 关系 0）、「应用草案」「驳回草案」按钮与历史版本 1 条；草案文件只落 `.oh-story/state/drafts/`，版本快照落 `.oh-story/state/history/{book}/`，单测覆盖 apply/reject/回滚。
+- **全书门禁**：真实 `dsh web` 一次列出 3 章（提醒 3，阻止 0），逐章状态/原因可读；`oh_story_chapter_gate` 省略 chapter 返回全书总览；200 章批量回归 648ms（阈值 4s）。
+- **结构化例外**：一致性面板显示「登记例外」，服务端 `confirm: true` + 逐字 quote + 实体存在校验；单测覆盖按实体整条跳过与 400 分支。
+- **跨书总览**：真实 `dsh web` 读出 2 本书、1 个跨书同名实体「林远」，标出 `白昼行（dead） / 长夜行（active）` 状态冲突；只读，不写任何文件。
+- **留存体检**：真实 `dsh web` 对 3 章给出 38 平均分、3 章需改，并列出开篇/对白/段落/结尾/篇幅原因；评分明确标注启发式、不代表真实读者留存。
+- **交付**：元数据/章节范围/卷名单测覆盖；结构兼容矩阵见 `docs/DELIVERY-COMPATIBILITY.md`。阅读器人工打开、epubcheck 仍未执行，保持 ⬜。
+- **环境修正**：全局 `dsh` 已是 0.2.2-rc.5，隔离 home6 首次 `npm install` 拉了 0.2.3-alpha.4 peer 依赖导致启动失败；改用 `--legacy-peer-deps` 并显式安装 `dsh-base`/`dsh-web-app@0.2.2-rc.5` 后启动正常。真实 `~/.dsh` 未改动。
+- **未完成/待人工**：S1 三本草案逐本人确认、S4 人工答案清单与 rubric 抽样、阅读器/LibreOffice 打开、100 章以上真实书稿的面板滚动体验；GitHub CI 未运行。

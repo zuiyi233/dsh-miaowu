@@ -81,6 +81,12 @@
 - 「设定台账」面板与 `/oh-story/state-ledger*` 路由把每本书的结构化状态放在 `.oh-story/state/{book}.json`（schemaVersion 1）：实体（角色/地点/势力/规则/物品/概念）、关系、规则、事件各有稳定 id 与逐字证据。`oh_story_state` 的 `prepare` 读一章正文与现有台账给出候选，`submit` 校验每条 quote 逐字存在、关系端点与事件参与者存在后增量写入；没有 delete，实体废弃只改 `status`。证据复用证据锚点，读取时重定位，失效标 stale。
 - 一致性规则集升到 v2，新增台账规则：已死亡/失踪/封印角色仍行动或说话（P1）、同一章内角色被登记在两个地点（P2）、同一对实体登记冲突关系（P2）、事件发生在角色死亡之后（P2）、同一别名指向多个实体（P2）；台账证据先走锚点解析，finding 按 id 去重，仍用 `.oh-story/consistency-snooze.json` 忽略。`rule-violation` 不靠关键词硬判：active 规则会随语义审阅 prepare 一起交给模型逐条判断。
 - 收尾门禁 `oh_story_chapter_gate` / `GET /oh-story/chapter-gate` 只读判定本章能否标完成：P1 open/regressed、P1 证据 stale、tracking 缺失或落后、章节缺失为 `block`；语义审阅缺失、P2/P3、到期/逾期伏笔、对标过期、作者覆盖为 `warn`。`POST /oh-story/chapter-gate/override` 必须 `confirm: true` 且带原因，写 `.oh-story/gates/overrides.jsonl` 后只把 block 降为 warn，不静默放行。创作索引每本书带 `gateStatus`/`gateReasons`；每次写正文后的提醒附带即时门禁结果与原因（不阻断保存），本章关联面板显示原因、历史覆盖记录并可填写新覆盖。EPUB 导出支持可选 PNG/JPEG 封面（固定为 `OEBPS/images/cover.png|jpg`）。
+- 台账草案审批：`oh_story_state` 的 `draft` / `draft_load` / `draft_apply` / `draft_reject` 与 `/oh-story/state-ledger/draft*`；草案只写 `.oh-story/state/drafts/{book}.json`，apply 前逐条重验 quote，作者可拒绝。台账每次写入前快照到 `.oh-story/state/history/{book}/{timestamp}.json`，`GET /oh-story/state-ledger/history` 列表、`POST /oh-story/state-ledger/rollback` 回滚，均要求 sandbox policy 且不覆盖证据。
+- 全书门禁：`GET /oh-story/chapter-gate/book?book=` 与 `oh_story_chapter_gate`（省略 chapter）一次扫 `{book}/正文` 最多 500 章，返回逐章 pass/warn/block 与计数；面板「全书门禁」按阻止优先排序。
+- 结构化例外：`.oh-story/consistency-exceptions.json` 按 `book + entityId` 登记，`GET/POST /oh-story/consistency/exceptions`；登记后该实体整条跳过台账规则，仍保留证据与审计，`confirm: true` 才写。
+- 交付成品化：`delivery_export` 接受 `metadata`（title/author/description/language）、`fromChapter`/`toChapter` 与 `volume`，写入 EPUB OPF、DOCX core、TXT 头；章节范围过滤在导出前完成。
+- 跨书总览：`GET /oh-story/state-ledger/cross-book` 只读汇总工作区各书台账，列出跨书同名实体与状态冲突；不合并系列、不写文件。
+- 留存体检：`oh_story_retention` 与 `GET /oh-story/retention?book=` 用确定性启发式给每章开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分并排序，标注「不代表真实读者留存」。
 
 ## 有声剧（N4-D）
 

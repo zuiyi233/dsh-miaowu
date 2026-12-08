@@ -218,7 +218,7 @@
 
 ## 7. 明确不做（本轮）
 
-- 跨书/系列状态合并。
+- 跨书/系列状态合并写入（只读跨书总览已在第 9 节补上）。
 - 读者评论、平台后台数据接入。
 - 多章批量自动重写与自动发布。
 - 用关键词替代模型判断；台账抽取也不靠关键词硬猜。
@@ -262,3 +262,20 @@
 - [x] 平台格式检查（起点/番茄/七猫/晋江/知乎）
 - [x] 导出路由与发布面板
 - [ ] 阅读器人工确认（zip/XML 已自动验收）
+
+## 9. 10 方向加固切片（2026-12-09）
+
+| # | 方向 | 状态 | 交付 |
+| --- | --- | --- | --- |
+| 1 | 台账草案审批流 | 完成 | `createStateLedgerDraft` / `load` / `apply` / `reject`，草案落 `.oh-story/state/drafts/{book}.json`；面板展示草案与历史；apply 仍逐字校验 quote |
+| 2 | 全书门禁与任务链 | 完成 | `buildBookGate` 最多 500 章；`oh_story_chapter_gate` 省略 chapter 返回全书总览；「全书门禁」面板 |
+| 3 | 结构化例外/抑制 | 完成 | `.oh-story/consistency-exceptions.json`；按实体整条跳过；一致性面板「登记例外」 |
+| 4 | rubric 校准与回归门禁 | 完成（人工校准待作者） | `analysis_eval.mjs --answers` 输出 `calibration` 与 markdown「人工校准」段；`analysis-ops.test.mjs` 覆盖 |
+| 5 | 交付成品化 | 完成 | 书名/作者/简介/语言、章节范围、卷名进入 EPUB/DOCX/TXT；路由与工具透传 |
+| 6 | 阅读器兼容矩阵 | 自动验收完成，人工打开待做 | [DELIVERY-COMPATIBILITY.md](DELIVERY-COMPATIBILITY.md)；ZIP/XML/容器结构自动校验，阅读器保持 ⬜ |
+| 7 | 性能与增量 | 完成切片 | 全书门禁批量 200 章 < 4s 回归测试；500 章上限；不再逐章读全书审阅记录 |
+| 8 | 台账版本化与手工编辑 | 完成 | 写前快照到 `.oh-story/state/history/{book}/`；版本列表与回滚；面板历史 UI |
+| 9 | 系列/跨书连续性 | 只读切片完成 | `buildCrossBookOverview` 汇总各书台账，标出同名实体与状态冲突；不合并、不写文件 |
+| 10 | 读者留存/节奏模拟 | 启发式切片完成 | `buildRetentionReport` / `oh_story_retention` / 「留存体检」面板；开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分；不代表真实读者数据 |
+
+未做：跨书合并写作、真实读者数据、人工阅读器打开、S1 三本草案逐本人确认、S4 人工答案清单与 rubric 抽样。100 章以上真实书稿的整书门禁耗时与面板滚动体验仍需真机复核。
