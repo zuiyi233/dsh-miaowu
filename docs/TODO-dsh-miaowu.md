@@ -13,6 +13,13 @@
 - **定制**：`.oh-story/benchmark-profile.json`（题材、平台、目标章数/章长、爽点间隔、权重、门槛、排除）+ 四档 preset（balanced/style-first/structure-first/velocity）；`--dry-run` 零写入，同输入 `推荐.json` 字节一致。
 - **验证**：`pnpm test:benchmark` 15/15（中文路径、BOM/CRLF、坏 `_progress.md`、profile 报错、dry-run、字节一致等）；真机 4 本书全部被 `incomplete` 门槛剔除并输出补拆清单（预期行为）；`pnpm verify` 全绿。
 
+## 2026-12-08 对标面板与真机端到端（3 本 × 12 章样本）
+
+- **M3 面板**：工作台新增只读「对标」页（`/oh-story/benchmark/list` + `benchmark` 客户端特征），列出现有推荐、候选分数/淘汰原因、warnings 与基准卡，可一键打开；服务与视图 8 条测试。
+- **结构互补**：副对标差异度升级为结构差异（标签 0.40 / 章节长度曲线 0.35 / 节奏强度 0.15 / 规模 0.10），`推荐.json` 给 `complementParts`，基准卡显示分项；同质门槛校准为 15。
+- **真机跑**：在 `~/.capy/work/benchmark-e2e` 用三本真实书各取前 12 章（我的尤物老婆、遮天、仙逆），真实拆到 stage1–6 并过 `validate_long_output.js`（stage1/3/4/5/6 全 PASS）；`recommend` 产出真实 1 主 2 副：主=我的尤物老婆（79，题材 80/框架 74/节奏 73/文风 80/规模 100），副=仙逆（差异 48%）、遮天（差异 44%），基准卡落 `.oh-story/benchmark/新书样本/`；面板服务读回同一份卡（main/secondary/cardText 均正确）。
+- **限制**：样本是 12 章、摘要为演示级精简字段；完整 902/993/1002 章的拆解未做，真实选书置信度以样本为准。
+
 ## 2026-12-08 融合前置（fusion）M1/M2 已交付
 
 - **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/fusion/`（`/fusion`，触发词「融合开书」「把旧书融进新书」「两本书合成一本」）。只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写工作区级 `融合/{slug}/`：`冲突清单.json`、人物/设定/剧情三张对照表、决策记录、`融合计划.md`、`_progress.md`；正式 `设定/`、`大纲/` 与追踪分别交给 worldbuilding、story-long-write 与 `storyctl`/`tracking_commit`。设计规格见 `docs/superpowers/specs/2026-12-08-fusion-preprocess-design.md`。

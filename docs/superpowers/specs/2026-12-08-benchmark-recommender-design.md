@@ -1,7 +1,7 @@
 # 对标推荐器（benchmark）设计规格：2–3 本参考书 → 1 主 2 副 + 基准卡
 
 - 日期：2026-12-08
-- 状态：已实现（M1+M2；M3 面板未做）
+- 状态：已实现（M1+M2+M3 面板；真机 3 本 × 12 章样本已跑通）
 - 适用仓库：`dsh-miaowu`（`@dsh-miaowu/dsh`）
 - 关联：`docs/superpowers/specs/2026-12-08-fusion-preprocess-design.md`、`packages/knowledge/oh-story/skills/story-long-analyze/SKILL.md`、`packages/knowledge/oh-story/skills/story-long-write/references/benchmark-recall.md`、`packages/knowledge/oh-story/roles/story-architect.md`、`docs/FORK-FEATURES.md`
 

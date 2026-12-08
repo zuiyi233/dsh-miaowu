@@ -29,7 +29,7 @@
 | 章节一致性检查 | 小说工作台「一致性」面板 + `/oh-story/consistency` | 随插件可用 | 当前书 `设定/`、`追踪/_tracking-state.json`；忽略项写 `.oh-story/consistency-snooze.json` |
 | 有声剧（N4-D） | 小说工作台「有声剧」面板 + `/oh-story/audiobook/*` | 需 TTS 服务；混音/字幕/M4B/发布包/波形需 ffmpeg/ffprobe；外部素材生成需 ComfyUI 配置 | `有声剧/` 项目、脚本、音频、`素材/`、`封面/`、`字幕/`、`发布/`；`.oh-story/audiobook/` 缓存、时长、波形、任务、审计与导出临时目录；旁白 + 多角色、逐段指派、cue 时间轴、响度归一、M4B 与发布清单、整书批量、显式续跑、审计、孤儿治理、时长质检与波形 |
 | `worldbuilding` / `publishing` / `finalize` | 三个自有 Skills | 随插件可用 | 通过 Skills 目录发现，`/worldbuilding` 等入口 |
-| 对标选书（`benchmark`） | 自有 Skill + 确定性推荐脚本 | 随插件可用 | 只读 `拆文库/` 元数据，产物写 `.oh-story/benchmark/`：候选体检、1 主 + ≤2 副推荐（副对标按结构差异互补）、基准卡（借什么/禁什么）；`benchmark-profile.json` 可调权重与门槛，`pnpm test:benchmark` 覆盖 |
+| 对标选书（`benchmark`） | 自有 Skill + 确定性推荐脚本 + 工作台「对标」只读面板 | 随插件可用 | 只读 `拆文库/` 元数据，产物写 `.oh-story/benchmark/`：候选体检、1 主 + ≤2 副推荐（副对标按结构差异互补）、基准卡（借什么/禁什么）；工作台「对标」面板只读展示推荐与基准卡；`benchmark-profile.json` 可调权重与门槛，`pnpm test:benchmark` 覆盖 |
 | 融合前置（`fusion`） | 自有 Skill + 确定性对照脚本 | 随插件可用 | 只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写 `融合/{slug}/`：冲突清单、人物/设定/剧情三张对照表、决策记录、`_progress.md`；脚本 `fusion_compare.mjs` 零模型调用、`pnpm test:fusion` 覆盖 |
 | ComfyUI 本地接入 | 短剧生产适配器 + `oh_story_comfyui` 工具 | 需外部配置 | 本机或局域网 ComfyUI 服务 + API-format 工作流；有声剧的外部素材生成复用同一工具（`ComfyUiMusicProvider`），未配置时素材生成路由返回 503 |
 | 喵呜小说工坊 | DSH Agent 预设 | 需手动安装 | 源码 checkout 运行 `pnpm --filter @dsh-miaowu/dsh preset:install` |

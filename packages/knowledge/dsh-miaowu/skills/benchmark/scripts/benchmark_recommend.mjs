@@ -261,16 +261,21 @@ export function parseStyle(text) {
   return { usable, metricHits, snippets };
 }
 
-/** Extract reusable tags: EM ids, RH/TR ids and plot-unit types. */
+/** Extract reusable tags (EM ids, RH/TR ids, plot-unit types) plus their human labels. */
 export function parseTags({ emotionText, rhythmText, plotTexts }) {
   const tags = new Set();
+  const labels = {};
+  for (const match of emotionText?.matchAll(/^###\s*(EM-\d+)\s*(.+)$/gmu) ?? []) {
+    tags.add(match[1]);
+    labels[match[1]] = match[2].trim();
+  }
   for (const id of emotionText?.match(/EM-\d+/gu) ?? []) tags.add(id);
   for (const id of rhythmText?.match(/(?:RH|TR)-\d+/gu) ?? []) tags.add(id);
-  const typePattern = new RegExp(`\\|[^|\\n]*｜\\s*(${PLOT_TYPES.join("|")})`, "gu");
+  const typePattern = new RegExp(`\|[^|\n]*｜\s*(${PLOT_TYPES.join("|")})`, "gu");
   for (const text of plotTexts) {
     for (const match of text.matchAll(typePattern)) tags.add(match[1]);
   }
-  return sortedUnique([...tags]);
+  return { tags: sortedUnique([...tags]), labels };
 }
 
 function median(values) {
@@ -337,7 +342,7 @@ function ratioDistance(a, b, scale) {
 }
 
 /**
- * 两本书的结构差异（0–100）与分项：标签 0.40 / 卷章曲线 0.35 / 节奏强度 0.15 / 规模 0.10。
+ * 两本书的结构差异（0–100）与分项：标签 0.40 / 章节曲线 0.35 / 节奏强度 0.15 / 规模 0.10。
  * 差异越大，越适合当互补副对标；同书或同构书接近 0。
  */
 export function structureDifference(a, b) {
@@ -454,7 +459,7 @@ async function gatherBook({ library, name, newBookName, workspaceRoot }) {
     }
   }
 
-  const tags = parseTags({ emotionText: emotionRaw?.text, rhythmText: rhythmRaw?.text, plotTexts });
+  const { tags, labels: tagLabels } = parseTags({ emotionText: emotionRaw?.text, rhythmText: rhythmRaw?.text, plotTexts });
   const chapterChars = chapters.map((row) => row.chars).filter((value) => value > 0);
 
   return {
@@ -491,6 +496,7 @@ async function gatherBook({ library, name, newBookName, workspaceRoot }) {
     settingFiles,
     sidecar,
     tags,
+    tagLabels,
     evidence: {
       genre: evidence("拆文报告.md", findLine(reportRaw?.text, /^\s*题材\s*[:：]/u)) ?? evidence("概要.md", findLine(summaryRaw?.text, /^\s*题材\s*[:：]/u)),
       platform: evidence("拆文报告.md", findLine(reportRaw?.text, /^\s*目标平台\s*[:：]/u)),
@@ -802,9 +808,13 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
     const parts = book.complementParts;
     const breakdown = parts === undefined || parts === null
       ? ""
-      : `（标签 ${parts.tags} / 卷章曲线 ${parts.curve} / 节奏强度 ${parts.pace} / 规模 ${parts.scope}）`;
+      : `（标签 ${parts.tags} / 章节曲线 ${parts.curve} / 节奏强度 ${parts.pace} / 规模 ${parts.scope}）`;
     lines.push(`- 综合分：${book.scores.total}；与主对标结构差异 ${book.complement ?? 0}%${breakdown}`);
-    lines.push(`- 借哪个单点：${book.tags.length > 0 ? book.tags.slice(0, 5).join("、") : "缺标签产物，先补拆"}`);
+    const borrowed = book.tags
+      .filter((tag) => !main || !main.tags.includes(tag))
+      .map((tag) => book.tagLabels?.[tag] ?? tag)
+      .slice(0, 3);
+    lines.push(`- 借哪个单点：${borrowed.length > 0 ? borrowed.join("、") : "（与主对标同构，借其节奏参数即可）"}`);
     const evidenceLine = book.evidence.genre ?? book.evidence.payoff;
     if (evidenceLine) lines.push(`- 依据：${evidenceLine.file}:${evidenceLine.line} ${evidenceLine.text}`);
     lines.push("");
