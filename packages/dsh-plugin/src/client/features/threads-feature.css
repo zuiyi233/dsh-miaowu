@@ -1,0 +1,107 @@
+.oh-thread-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  padding: 4px 2px 16px;
+}
+
+.oh-thread-group {
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.oh-thread-heading {
+  font-size: 13px;
+  margin: 0 0 8px;
+}
+
+.oh-thread-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.oh-thread-item {
+  border-left: 3px solid color-mix(in srgb, currentColor 22%, transparent);
+  padding: 4px 10px;
+}
+
+.oh-thread-item[data-status="closed"],
+.oh-thread-item[data-status="abandoned"] {
+  opacity: 0.65;
+}
+
+.oh-thread-item-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-thread-title {
+  font-weight: 600;
+}
+
+.oh-thread-badge {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.oh-thread-badge[data-tone="open"] {
+  border-color: #d90;
+  color: #d90;
+}
+
+.oh-thread-badge[data-tone="closed"] {
+  border-color: #2a8;
+  color: #2a8;
+}
+
+.oh-thread-importance {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.oh-thread-meta {
+  font-size: 12px;
+  margin: 4px 0;
+  opacity: 0.75;
+}
+
+.oh-thread-detail {
+  font-size: 12px;
+  margin: 4px 0;
+  opacity: 0.85;
+  white-space: pre-wrap;
+}
+
+.oh-thread-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.oh-thread-evidence li {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-thread-quote {
+  border-left: 2px solid color-mix(in srgb, currentColor 20%, transparent);
+  font-size: 12px;
+  opacity: 0.85;
+  padding-left: 8px;
+  white-space: pre-wrap;
+}

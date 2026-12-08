@@ -69,6 +69,19 @@ node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准
 写某一章前调用 `oh_story_chapter_context`（`book` 书目录、`chapter` 章号）：它只读地组装本章蓝图段落、上一章结尾、到期伏笔、基准参数、未关闭语义 findings 与 `设定/` 文件清单。先用它把上下文备齐再动笔，不要靠模型自己翻目录；写完由章节收尾链核对实际字数与待办。
 - 工作台的「本章关联」面板与它同源，按同一份上下文包列出可点击条目（蓝图 / 上一章 / 伏笔 / 未关闭审阅 / 基准 / 设定），每条能跳到证据行；作者写稿时看面板，模型动笔前用工具。
 
+## 2.4 线索台账（跨章责任）
+
+```bash
+# 工具调用，不是脚本
+oh_story_threads op:"prepare" book:"长夜行"
+oh_story_threads op:"submit" book:"长夜行" items:[...]
+```
+
+- `prepare` 列出未关闭的悬念/情感/信息/承诺，并把 `.oh-story/foreshadows.json` 的伏笔投影成只读条目。
+- 读若干章后判断哪些责任还没关闭；`submit` 每条至少带一条 `evidence`（`path` + 逐字 `quote`），插件校验引用并算行号，写入 `.oh-story/threads.json`。
+- 伏笔仍然是伏笔，不在 threads.json 里复制第二份；关闭伏笔回伏笔面板。作者在「线索台账」面板查看/跳证据行/关闭模型登记的线索。
+- 不要按关键词或标题字面登记；线索是“读者还在等什么”，不是“出现过什么词”。
+
 ## 3. 接缝
 
 - 蓝图草案交给 `story-long-write` 的细纲流程；写入前跑 `outline_view.js --check --strict`。

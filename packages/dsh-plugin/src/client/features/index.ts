@@ -17,6 +17,7 @@ import "./benchmark-feature.js";
 import "./semantic-review-feature.js";
 import "./creative-index-feature.js";
 import "./chapter-relations-feature.js";
+import "./threads-feature.js";
 import "./vault-feature.js";
 
 export function registerClientFeatures(): void {
