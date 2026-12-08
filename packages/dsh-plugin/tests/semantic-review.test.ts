@@ -60,7 +60,12 @@ describe("semantic review service", () => {
     const { realm } = setup({
       "C:/book/长夜行/正文/第1章 雨夜.md": CHAPTER,
       "C:/book/长夜行/设定/世界观.md": "# 世界观",
-      "C:/book/.oh-story/foreshadows.json": JSON.stringify({ schemaVersion: 1, items: [{ id: "F1", title: "铜钥匙", status: "planned" }] })
+      "C:/book/.oh-story/foreshadows.json": JSON.stringify({ schemaVersion: 1, items: [{ id: "F1", title: "铜钥匙", status: "planned" }] }),
+      "C:/book/.oh-story/state/长夜行.json": JSON.stringify({
+        schemaVersion: 1, book: "长夜行", entities: [], relations: [], events: [],
+        rules: [{ id: "rule-1", title: "血月夜不能使用灵力", scope: "world", status: "active", evidence: [], source: "model", updatedAt: 1 }],
+        updatedAt: "2026-12-08T00:00:00.000Z"
+      })
     });
     const { message } = await prepareSemanticReview(realm, "consistency", "长夜行/正文/第1章 雨夜.md", {
       checkConsistencyFn: (async () => ({ findings: [{ level: "P2", rule: "location-conflict", message: "位置冲突" }] })) as never
@@ -69,6 +74,7 @@ describe("semantic review service", () => {
     expect(message).toContain("位置冲突");
     expect(message).toContain("F1 铜钥匙");
     expect(message).toContain("长夜行/设定/世界观.md");
+    expect(message).toContain("血月夜不能使用灵力");
   });
 
   it("submit stores evidence-backed findings and rejects fabricated quotes", async () => {

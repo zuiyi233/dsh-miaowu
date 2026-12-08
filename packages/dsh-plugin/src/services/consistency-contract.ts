@@ -15,7 +15,7 @@ export const CONSISTENCY_ROUTES = {
 } as const;
 
 export const CONSISTENCY_SCHEMA_VERSION = 1;
-export const CONSISTENCY_RULESET_VERSION = 1;
+export const CONSISTENCY_RULESET_VERSION = 2;
 export const CONSISTENCY_MAX_CHAPTERS = 2_000;
 export const CONSISTENCY_MAX_SETTING_FILES = 500;
 export const CONSISTENCY_MAX_FINDINGS_PER_RULE = 20;
@@ -25,7 +25,12 @@ export type ConsistencyRule =
   | "alias-ambiguity"
   | "relation-conflict"
   | "location-conflict"
-  | "premature-reveal";
+  | "premature-reveal"
+  | "character-state"
+  | "character-location"
+  | "ledger-relation"
+  | "ledger-timeline"
+  | "ledger-alias";
 
 export interface ConsistencyEvidence {
   /** Workspace-relative path. */
@@ -70,7 +75,7 @@ export interface ConsistencyBook {
 
 export interface ConsistencyReport {
   readonly schemaVersion: 1;
-  readonly rulesetVersion: 1;
+  readonly rulesetVersion: number;
   readonly generatedAt: string;
   readonly readOnly: true;
   readonly book: ConsistencyBook;

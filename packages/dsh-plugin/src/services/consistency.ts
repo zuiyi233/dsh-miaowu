@@ -24,6 +24,7 @@ import {
 } from "./consistency-contract.js";
 import {
   CONSISTENCY_DEFAULT_MAX_BYTES,
+  basenameOf,
   detectConsistencyBook,
   listConsistencyChapters,
   loadConsistencyIndex,
@@ -32,6 +33,8 @@ import {
   type ConsistencyChapterFile
 } from "./consistency-index.js";
 import { runConsistencyRules } from "./consistency-rules.js";
+import { listStateLedger } from "./state-ledger.js";
+import { runStateLedgerRules } from "./state-ledger-rules.js";
 
 export const CONSISTENCY_SNOOZE_FILE = ".oh-story/consistency-snooze.json";
 export const CONSISTENCY_SNOOZE_SCHEMA_VERSION = 1;
@@ -231,8 +234,20 @@ export async function checkConsistency(
         chapterOrdinal: selected.ordinal,
         index
       });
-      findings = [...result.findings];
-      skipped.push(...result.skipped);
+      const ledgerBook = detection.root === "" ? basenameOf(realm.cwd) : detection.root;
+      const ledger = await listStateLedger(realm, ledgerBook);
+      const ledgerResult = runStateLedgerRules({
+        chapterPath: selected.path,
+        chapterText: read.content,
+        ledger
+      });
+      const seen = new Set<string>();
+      findings = [...result.findings, ...ledgerResult.findings].filter((finding) => {
+        if (seen.has(finding.id)) return false;
+        seen.add(finding.id);
+        return true;
+      });
+      skipped.push(...result.skipped, ...ledgerResult.skipped);
     } else {
       const reason = read.kind === "missing" ? "文件不存在" : read.reason;
       skipped.push(`章节无法读取：${selected.path}（${reason}），本章跳过。`);

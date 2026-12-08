@@ -52,6 +52,14 @@ const SEED = {
 };
 
 describe("state ledger", () => {
+  it("walks nested 设定 subdirectories for candidates", async () => {
+    const { realm } = setup({
+      "C:/book/长夜行/设定/角色/主角.md": "# 角色\n\n## 林远\n- 目标：找回妹妹\n"
+    });
+    const prepared = await prepareStateLedger(realm, { book: "长夜行" });
+    expect(prepared.message).toContain("林远");
+  });
+
   it("prepares candidates from 设定 and the requested chapter", async () => {
     const { realm } = setup(SEED);
     const prepared = await prepareStateLedger(realm, { book: "长夜行", chapterPath: TARGET });

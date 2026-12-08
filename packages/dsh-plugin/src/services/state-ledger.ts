@@ -623,12 +623,28 @@ export async function setStateEntityStatus(
 
 const SETTING_DIRS = ["设定", "追踪"];
 
+async function settingMarkdownPaths(realm: WorkspaceRealm, dir: string, depth = 0): Promise<string[]> {
+  if (depth > 3) return [];
+  const out: string[] = [];
+  for (const name of await listNames(realm, dir)) {
+    const path = `${dir}/${name}`;
+    const target = await realm.fs.resolve(path, { cwd: realm.cwd });
+    const info = await realm.fs.stat(target).catch(() => undefined);
+    if (info?.type === "directory") {
+      out.push(...await settingMarkdownPaths(realm, path, depth + 1));
+      if (out.length >= 80) break;
+      continue;
+    }
+    if (name.endsWith(".md")) out.push(path);
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+
 async function settingDocs(realm: WorkspaceRealm, book: string): Promise<BookDocInput[]> {
   const docs: BookDocInput[] = [];
   for (const dir of SETTING_DIRS) {
-    for (const name of (await listNames(realm, `${book}/${dir}`)).slice(0, 80)) {
-      if (!name.endsWith(".md")) continue;
-      const path = `${book}/${dir}/${name}`;
+    for (const path of (await settingMarkdownPaths(realm, `${book}/${dir}`)).slice(0, 80)) {
       const content = await readText(realm, path);
       if (content === null) continue;
       docs.push({ path, content, bytes: content.length, version: "" });

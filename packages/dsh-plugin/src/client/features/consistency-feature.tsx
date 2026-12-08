@@ -23,7 +23,12 @@ const RULE_LABELS: Readonly<Record<ConsistencyRule, string>> = {
   "alias-ambiguity": "别名歧义",
   "relation-conflict": "关系冲突",
   "location-conflict": "地点冲突",
-  "premature-reveal": "提前揭示"
+  "premature-reveal": "提前揭示",
+  "character-state": "角色状态",
+  "character-location": "角色位置",
+  "ledger-relation": "台账关系",
+  "ledger-timeline": "台账时间线",
+  "ledger-alias": "台账别名"
 };
 
 async function jsonOrThrow<T>(response: Response): Promise<T> {

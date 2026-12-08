@@ -830,3 +830,25 @@ describe("loadConsistencyIndex", () => {
     expect(index.tracking?.path).toBe("追踪/_tracking-state.json");
   });
 });
+
+
+describe("state ledger rules integration", () => {
+  it("appends ledger findings to the consistency report", async () => {
+    const seed = baseFixture();
+    seed[".oh-story/state/demo.json"] = JSON.stringify({
+      schemaVersion: 1,
+      book: "demo",
+      entities: [{
+        id: "char-jiangchen", type: "character", name: "江晨", aliases: [], status: "dead",
+        lastChapter: 0, fields: {}, source: "model", updatedAt: 1,
+        evidence: [{ path: "正文/第1章 开端.md", line: 3, quote: "江晨来到文工团" }]
+      }],
+      relations: [], rules: [], events: [],
+      updatedAt: "2026-12-08T00:00:00.000Z"
+    });
+    const report = await checkConsistency(memoryFs(seed).realm, { chapter: "第1章 开端.md" });
+    expect(report.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ rule: "character-state", level: "P1", subject: "江晨" })
+    ]));
+  });
+});

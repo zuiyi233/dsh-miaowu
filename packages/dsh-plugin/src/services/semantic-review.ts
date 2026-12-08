@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { checkConsistency } from "./consistency.js";
 import { pendingForeshadowItems } from "./auto-review.js";
+import { loadStateLedger } from "./state-ledger.js";
 import { refreshChapterPipeline } from "./chapter-pipeline.js";
 import { stageCandidateRecord } from "./tasks.js";
 import { captureAnchor, resolveAnchor, resolveInText } from "./evidence-anchor.js";
@@ -54,6 +55,7 @@ export interface SemanticReviewPrepared {
   readonly contextFiles: readonly string[];
   readonly ruleFindings: readonly string[];
   readonly foreshadows: readonly { readonly id: string; readonly title: string; readonly status: string }[];
+  readonly activeRules: readonly string[];
 }
 
 export interface SemanticReviewSubmitResult {
@@ -154,6 +156,9 @@ function renderPrepared(prepared: SemanticReviewPrepared): string {
     "每条 finding 需要：level（P1 硬伤 / P2 可能问题 / P3 建议）、category、message（一句可执行的话）、evidence（目标文件里的逐字引用）。插件会校验引用确实存在。",
     "提交调用本工具 op:\"submit\"；提交只形成审阅记录，不改正文、不覆盖规则结果。",
     ...(prepared.ruleFindings.length > 0 ? ["", "规则引擎已报告（不要重复）：", ...prepared.ruleFindings.map((item) => `- ${item}`)] : []),
+    ...(prepared.activeRules.length > 0
+      ? ["", "设定台账里的 active 规则（逐条按语义判断正文是否绕开；正文给出明确例外或代价时不算违反）：", ...prepared.activeRules.map((item) => `- ${item}`)]
+      : []),
     ...(prepared.foreshadows.length > 0 ? ["", "本章待核对伏笔：", ...prepared.foreshadows.map((item) => `- ${item.id} ${item.title}（${item.status}）`)] : []),
     ...(prepared.contextFiles.length > 0 ? ["", "可参考的工作区文件（用 read 工具自行读取）：", ...prepared.contextFiles.map((item) => `- ${item}`)] : []),
     "",
@@ -186,6 +191,7 @@ export async function prepareSemanticReview(
   ];
   const ruleFindings: string[] = [];
   const foreshadows: { id: string; title: string; status: string }[] = [];
+  const activeRules: string[] = [];
   if (kind === "consistency") {
     try {
       const report = await (deps.checkConsistencyFn ?? checkConsistency)(realm, { chapter: target });
@@ -194,8 +200,13 @@ export async function prepareSemanticReview(
       console.error("[oh-story-semantic-review] 规则检查失败:", error);
     }
     foreshadows.push(...(await pendingForeshadowItems(realm, target)).map((item) => ({ id: item.id, title: item.title, status: item.status })));
+    if (book !== "") {
+      const ledger = await loadStateLedger(realm, book);
+      activeRules.push(...ledger.rules.filter((rule) => rule.status === "active").slice(0, 20)
+        .map((rule) => `${rule.title}（${rule.scope}）`));
+    }
   }
-  const prepared: SemanticReviewPrepared = { kind, target, text, contextFiles, ruleFindings, foreshadows };
+  const prepared: SemanticReviewPrepared = { kind, target, text, contextFiles, ruleFindings, foreshadows, activeRules };
   return { prepared, message: renderPrepared(prepared) };
 }
 
