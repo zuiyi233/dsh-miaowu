@@ -623,3 +623,11 @@ phase commit. Rows marked 🔒 are enforced by `pnpm verify`.
 - **交付**：元数据/章节范围/卷名单测覆盖；结构兼容矩阵见 `docs/DELIVERY-COMPATIBILITY.md`。阅读器人工打开、epubcheck 仍未执行，保持 ⬜。
 - **环境修正**：全局 `dsh` 已是 0.2.2-rc.5，隔离 home6 首次 `npm install` 拉了 0.2.3-alpha.4 peer 依赖导致启动失败；改用 `--legacy-peer-deps` 并显式安装 `dsh-base`/`dsh-web-app@0.2.2-rc.5` 后启动正常。真实 `~/.dsh` 未改动。
 - **未完成/待人工**：S1 三本草案逐本人确认、S4 人工答案清单与 rubric 抽样、阅读器/LibreOffice 打开、100 章以上真实书稿的面板滚动体验；GitHub CI 未运行。
+
+## 2026-12-09 全书编舞器 v1
+
+- **本地门禁**：`pnpm verify` 退出 0，148 个测试文件 / 1465 用例通过；lint、两套 tsc、资产 parity、boundary、build 全绿；浏览器包 586,743 字节（预算 600,000）。
+- **服务**：`buildBookPlan` 编译 3 章 fixture，门禁提醒、到期伏笔（2 条）与待关闭线索进入逐章任务；`buildBookPlanImpact(1)` 标出第 2/3 章需重跑门禁并带“跨章伏笔回收”原因。
+- **路由/导出**：`POST /oh-story/book-plan/export` 无 `confirm: true` 报错；确认后只写 `.oh-story/book-plan/长夜行.md`，写入带 sandbox policy，测试断言路径与内容。
+- **真实 `dsh web`**：隔离 home6 的「全书编舞」面板列出 3 章任务（完成 0 / 待办 3 / 阻止 0），「看下游」返回 2 章影响，导出成功并显示 `.oh-story/book-plan/长夜行.md`；无 pageerror/console error。
+- **边界**：v1 只编译计划、影响分析与 Markdown 导出，不自动批量改写，也没有断点续跑；影响分析按章节顺序与任务类型估算，不是正文级 diff。

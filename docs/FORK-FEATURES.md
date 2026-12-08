@@ -87,6 +87,7 @@
 - 交付成品化：`delivery_export` 接受 `metadata`（title/author/description/language）、`fromChapter`/`toChapter` 与 `volume`，写入 EPUB OPF、DOCX core、TXT 头；章节范围过滤在导出前完成。
 - 跨书总览：`GET /oh-story/state-ledger/cross-book` 只读汇总工作区各书台账，列出跨书同名实体与状态冲突；不合并系列、不写文件。
 - 留存体检：`oh_story_retention` 与 `GET /oh-story/retention?book=` 用确定性启发式给每章开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分并排序，标注「不代表真实读者留存」。
+- 全书编舞：`oh_story_book_plan` 与 `GET /oh-story/book-plan?book=` 把全书门禁、到期伏笔、待关闭线索编译成逐章任务链，标出完成/待办/阻止；`GET /oh-story/book-plan/impact?book=&chapter=` 估算改动影响的下游章节；`POST /oh-story/book-plan/export` 必须 `confirm: true`，只写 `.oh-story/book-plan/{book}.md`，不自动改正文。工作台「全书编舞」面板展示逐章任务、下游影响并导出任务链。
 
 ## 有声剧（N4-D）
 

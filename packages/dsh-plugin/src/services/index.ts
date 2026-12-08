@@ -27,6 +27,7 @@ import "./chapter-gate-route.js";
 import "./delivery-route.js";
 import "./cross-book-route.js";
 import "./retention-route.js";
+import "./book-plan-route.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {

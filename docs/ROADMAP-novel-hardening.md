@@ -279,3 +279,12 @@
 | 10 | 读者留存/节奏模拟 | 启发式切片完成 | `buildRetentionReport` / `oh_story_retention` / 「留存体检」面板；开篇钩子、对白密度、段落长度、结尾钩子、篇幅打分；不代表真实读者数据 |
 
 未做：跨书合并写作、真实读者数据、人工阅读器打开、S1 三本草案逐本人确认、S4 人工答案清单与 rubric 抽样。100 章以上真实书稿的整书门禁耗时与面板滚动体验仍需真机复核。
+
+## 10. 下一阶段：全书编舞器 v1（2026-12-09）
+
+- [x] `buildBookPlan` 把全书门禁、到期伏笔、待关闭线索编译成逐章任务链（完成/待办/阻止）。
+- [x] `GET /oh-story/book-plan`、`GET /oh-story/book-plan/impact`、`POST /oh-story/book-plan/export`（`confirm: true`，只写 `.oh-story/book-plan/{book}.md`）。
+- [x] `oh_story_book_plan` 工具：省略 chapter 返回任务链，传入 chapter 返回下游影响。
+- [x] 「全书编舞」面板：逐章任务、下游影响、导出任务链。
+- [ ] 真正按任务图批量执行/断点续跑（当前只编译计划与导出，不自动改写）。
+- [ ] 基于正文改动的精确影响分析（当前按章节顺序与任务类型估算）。
