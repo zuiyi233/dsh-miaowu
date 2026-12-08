@@ -316,6 +316,60 @@ function jaccard(a, b) {
   return intersection / union.size;
 }
 
+/** 章字数沿全书位置重采样成固定桶的曲线（按中位归一，尺度无关）；章数不足返回 null。 */
+export function lengthCurve(chapterChars, buckets = 8) {
+  if (!Array.isArray(chapterChars) || chapterChars.length < buckets) return null;
+  const overall = median(chapterChars);
+  if (!(overall > 0)) return null;
+  const curve = [];
+  for (let bucket = 0; bucket < buckets; bucket += 1) {
+    const start = Math.floor((bucket * chapterChars.length) / buckets);
+    const end = Math.max(start + 1, Math.floor(((bucket + 1) * chapterChars.length) / buckets));
+    const slice = chapterChars.slice(start, end);
+    curve.push(slice.reduce((sum, value) => sum + value, 0) / slice.length / overall);
+  }
+  return curve;
+}
+
+function ratioDistance(a, b, scale) {
+  if (!(a > 0) || !(b > 0)) return 0.5;
+  return Math.min(1, Math.abs(Math.log(a / b)) / Math.log(scale));
+}
+
+/**
+ * 两本书的结构差异（0–100）与分项：标签 0.40 / 卷章曲线 0.35 / 节奏强度 0.15 / 规模 0.10。
+ * 差异越大，越适合当互补副对标；同书或同构书接近 0。
+ */
+export function structureDifference(a, b) {
+  const overlap = jaccard(a.tags, b.tags);
+  const tagDiff = overlap === null ? 0.5 : 1 - overlap;
+  const curveA = lengthCurve(a.chapterChars ?? []);
+  const curveB = lengthCurve(b.chapterChars ?? []);
+  let lengthDiff = 0.5;
+  if (curveA && curveB) {
+    let sum = 0;
+    for (let index = 0; index < curveA.length; index += 1) sum += Math.abs(curveA[index] - curveB[index]);
+    lengthDiff = Math.min(1, sum / curveA.length);
+  }
+  const cvA = coefficientOfVariation((a.volumes ?? []).map((volume) => volume.wordsWan).filter((value) => value > 0));
+  const cvB = coefficientOfVariation((b.volumes ?? []).map((volume) => volume.wordsWan).filter((value) => value > 0));
+  const curveDiff = 0.6 * lengthDiff + 0.4 * Math.min(1, Math.abs(cvA - cvB));
+  const paceDiff = 0.5 * ratioDistance(a.report?.payoffEvery, b.report?.payoffEvery, 3)
+    + 0.5 * ratioDistance(median(a.chapterChars ?? []), median(b.chapterChars ?? []), 2);
+  const scopeDiff = Math.min(1, Math.abs(Math.log10(
+    Math.max(1, a.totals?.chapters ?? 1) / Math.max(1, b.totals?.chapters ?? 1)
+  )));
+  return {
+    total: round(100 * (0.40 * tagDiff + 0.35 * curveDiff + 0.15 * paceDiff + 0.10 * scopeDiff)),
+    parts: {
+      tags: round(tagDiff * 100),
+      curve: round(curveDiff * 100),
+      pace: round(paceDiff * 100),
+      scope: round(scopeDiff * 100)
+    }
+  };
+}
+
 async function listDirectory(dir) {
   try {
     return await readdir(dir, { withFileTypes: true });
@@ -592,21 +646,18 @@ export function selectBooks(scored, profile) {
       let best = null;
       for (const candidate of remaining) {
         if (selected.includes(candidate)) continue;
-        const mainOverlap = jaccard(main.tags, candidate.tags);
-        const complement = mainOverlap === null ? 50 : round(100 * (1 - mainOverlap));
-        const diversity = selected.every((picked) => {
-          const overlap = jaccard(picked.tags, candidate.tags);
-          return overlap === null || 1 - overlap >= 0.4;
-        });
+        const difference = structureDifference(main, candidate);
+        const diversity = selected.every((picked) => structureDifference(picked, candidate).total >= 15);
         if (!diversity) continue;
-        const rank = 0.5 * candidate.scores.total + 0.5 * complement;
+        const rank = 0.5 * candidate.scores.total + 0.5 * difference.total;
         if (!best || rank > best.rank || (rank === best.rank && candidate.name < best.book.name)) {
-          best = { book: candidate, rank, complement };
+          best = { book: candidate, rank, complement: difference.total, parts: difference.parts };
         }
       }
       if (!best) break;
       selected.push(best.book);
       best.book.complement = best.complement;
+      best.book.complementParts = best.parts;
     }
   }
   if (main && selected.length < 2) warnings.push(`副对标只找到 ${selected.length} 本：其余候选与已选书同质或不存在`);
@@ -748,7 +799,11 @@ function renderCard({ newBookName, profile, pick, eligible, excluded }) {
 
   for (const book of pick.secondary) {
     lines.push(`## 副对标：${book.name}（补差异 ${book.complement ?? 0}%）`, "");
-    lines.push(`- 综合分：${book.scores.total}；与主对标标签差异 ${book.complement ?? 0}%`);
+    const parts = book.complementParts;
+    const breakdown = parts === undefined || parts === null
+      ? ""
+      : `（标签 ${parts.tags} / 卷章曲线 ${parts.curve} / 节奏强度 ${parts.pace} / 规模 ${parts.scope}）`;
+    lines.push(`- 综合分：${book.scores.total}；与主对标结构差异 ${book.complement ?? 0}%${breakdown}`);
     lines.push(`- 借哪个单点：${book.tags.length > 0 ? book.tags.slice(0, 5).join("、") : "缺标签产物，先补拆"}`);
     const evidenceLine = book.evidence.genre ?? book.evidence.payoff;
     if (evidenceLine) lines.push(`- 依据：${evidenceLine.file}:${evidenceLine.line} ${evidenceLine.text}`);
@@ -940,6 +995,7 @@ function toJsonBook(book) {
     platform: book.platform,
     tags: book.tags,
     complement: book.complement ?? null,
+    complementParts: book.complementParts ?? null,
     evidence: [book.evidence.genre, book.evidence.platform, book.evidence.chapters, book.evidence.payoff, book.evidence.style, book.evidence.stages]
       .filter(Boolean)
       .slice(0, 6)

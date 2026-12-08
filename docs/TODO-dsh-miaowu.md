@@ -8,7 +8,8 @@
 ## 2026-12-08 对标选书（benchmark）M1/M2 已交付
 
 - **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/benchmark/`（`/benchmark`，触发「对标选书」「挑对标」「三本书当基准」）。只读 `拆文库/` 元数据（禁读 `原文/`），产物写 `.oh-story/benchmark/{slug}/`：`推荐.json` + `基准卡.md`；`设定/题材定位.md` 的对标登记与 `对标/{书名}/` 复制仍由 story-long-write 做。设计规格见 `docs/superpowers/specs/2026-12-08-benchmark-recommender-design.md`。
-- **门槛与打分**：同名书、导入自拆（`.story/work/导入记录.md`）、阶段不足、章数不足、sidecar 过期是硬门槛；题材/平台 30、框架完整度 25、节奏可借性 20、文风可用性 15、规模可比 10；主对标必须文风可用，副对标按标签差异度互补（≤2），同质书跳过。
+- **门槛与打分**：同名书、导入自拆（`.story/work/导入记录.md`）、阶段不足、章数不足、sidecar 过期是硬门槛；题材/平台 30、框架完整度 25、节奏可借性 20、文风可用性 15、规模可比 10；主对标必须文风可用，副对标按结构差异互补（≤2：标签 0.40 / 章节长度曲线 0.35 / 节奏强度 0.15 / 规模 0.10），同质书跳过。
+- **结构互补（M2.1）**：副对标差异度由单一标签 Jaccard 升级为结构差异，`推荐.json` 给 `complementParts` 分项，基准卡展开；同质门槛按新尺度校准为 15。
 - **定制**：`.oh-story/benchmark-profile.json`（题材、平台、目标章数/章长、爽点间隔、权重、门槛、排除）+ 四档 preset（balanced/style-first/structure-first/velocity）；`--dry-run` 零写入，同输入 `推荐.json` 字节一致。
 - **验证**：`pnpm test:benchmark` 15/15（中文路径、BOM/CRLF、坏 `_progress.md`、profile 报错、dry-run、字节一致等）；真机 4 本书全部被 `incomplete` 门槛剔除并输出补拆清单（预期行为）；`pnpm verify` 全绿。
 

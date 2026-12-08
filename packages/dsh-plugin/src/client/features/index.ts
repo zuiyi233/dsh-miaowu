@@ -13,6 +13,7 @@ import "./continuity-feature.js";
 import "./audiobook-feature.js";
 import "./fleet-feature.js";
 import "./consistency-feature.js";
+import "./benchmark-feature.js";
 import "./vault-feature.js";
 
 export function registerClientFeatures(): void {

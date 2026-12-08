@@ -270,6 +270,68 @@ test("skips a secondary book that duplicates the main benchmark tags", async (t)
   assert.ok(!payload.pick.secondary.includes("同质书"));
 });
 
+async function rewriteChapterChars(root, name, pattern) {
+  const dir = path.join(root, "拆文库", name);
+  const raw = await readFile(path.join(dir, "chapter_index.csv"), "utf8");
+  const NL = String.fromCharCode(10);
+  const BOM = String.fromCharCode(0xfeff);
+  const lines = raw.split(String.fromCharCode(13)).join("").split(NL).filter((line) => line.trim() !== "");
+  const header = (lines[0].startsWith(BOM) ? lines[0].slice(1) : lines[0]).split(",");
+  const charsIndex = header.indexOf("char_count");
+  assert.ok(charsIndex >= 0);
+  const rows = lines.slice(1).map((line, index) => {
+    const cells = line.split(",");
+    cells[charsIndex] = String(pattern(index));
+    return cells.join(",");
+  });
+  await writeFile(path.join(dir, "chapter_index.csv"), [BOM + header.join(","), ...rows].join(NL) + NL, "utf8");
+}
+
+test("prefers a structurally different secondary over a same-tag clone", async (t) => {
+  const root = await makeWorkspace(t);
+  await writeBook(root, "主书", {});
+  await writeBook(root, "克隆书", {});
+  await writeBook(root, "曲线书", {});
+  await rewriteChapterChars(root, "曲线书", (index) => (index < 60 ? 4000 : 1600));
+  const { result, payload } = runJson(["recommend", "--root", root, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(payload.pick.main, "主书");
+  assert.deepEqual(payload.pick.secondary, ["曲线书"]);
+  const picked = payload.books.find((book) => book.name === "曲线书");
+  assert.ok(picked.complement >= 5, JSON.stringify(picked.complementParts));
+  assert.ok(picked.complementParts.curve > 0);
+});
+
+test("structureDifference is bounded, symmetric and deterministic", async () => {
+  const { structureDifference, lengthCurve } = await import(
+    "../packages/knowledge/dsh-miaowu/skills/benchmark/scripts/benchmark_recommend.mjs"
+  );
+  const flatCurve = lengthCurve(Array.from({ length: 120 }, () => 2800));
+  assert.equal(flatCurve?.length, 8);
+  assert.equal(flatCurve?.[0], 1);
+  const even = [30, 30, 30, 30, 30, 30];
+  const bookA = {
+    tags: ["EM-001", "打脸"],
+    volumes: even.map((chapters, index) => ({ chapters, wordsWan: 10 + index })),
+    report: { payoffEvery: 8 },
+    chapterChars: Array.from({ length: 180 }, () => 2800),
+    totals: { chapters: 180 }
+  };
+  const bookB = {
+    tags: ["EM-001", "打脸", "悬疑"],
+    volumes: [100, 40, 20, 10, 5, 5].map((chapters) => ({ chapters, wordsWan: 10 })),
+    report: { payoffEvery: 4 },
+    chapterChars: Array.from({ length: 180 }, (_, index) => (index < 120 ? 5200 : 1800)),
+    totals: { chapters: 180 }
+  };
+  const forward = structureDifference(bookA, bookB);
+  const backward = structureDifference(bookB, bookA);
+  assert.equal(forward.total, backward.total);
+  assert.ok(forward.total > 0 && forward.total <= 100);
+  for (const value of Object.values(forward.parts)) assert.ok(value >= 0 && value <= 100);
+  assert.equal(structureDifference(bookA, bookA).total, 0);
+});
+
 test("breaks ties by book name and writes identical bytes on rerun", async (t) => {
   const root = await makeWorkspace(t);
   await writeBook(root, "乙书", { styleFull: true });
