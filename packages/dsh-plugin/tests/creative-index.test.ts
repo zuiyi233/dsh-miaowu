@@ -112,8 +112,23 @@ describe("creative index", () => {
       pipeline: { chapterPath: "拆文库/长夜行/正文/第2章 钥匙.md", open: 1, total: 2 },
       autoReview: { chapterPath: "拆文库/长夜行/正文/第2章 钥匙.md", chars: 2421, pendingForeshadows: 2, consistencyFindings: 1 }
     });
-    expect(workspaceBook).toMatchObject({ layout: "workspace", chapters: 0, stagesTotal: 0 });
+    expect(library?.gateStatus).toBe("unknown");
+    expect(workspaceBook).toMatchObject({ layout: "workspace", chapters: 0, stagesTotal: 0, gateStatus: "unknown" });
     expect(index.totals).toEqual({ books: 2, chapters: 2, openReviews: 1 });
+  });
+
+  it("exposes the latest chapter gate status for tracked books", async () => {
+    const { realm } = setup({
+      "C:/book/新书样本/正文/第1章 开端.md": "第1章\n",
+      "C:/book/新书样本/追踪/_tracking-state.json": JSON.stringify({ last_committed_chapter: 1 }),
+      "C:/book/.oh-story/semantic-review/consistency/新书样本/正文/第1章 开端.json": JSON.stringify({
+        schemaVersion: 1, kind: "consistency", target: "新书样本/正文/第1章 开端.md", submittedAt: "2026-12-08T10:00:00.000Z",
+        findings: [{ fingerprint: "p1", level: "P1", category: "事实", message: "矛盾", evidence: "第1章", line: 1, dismissed: false, status: "open" }]
+      })
+    });
+    const index = await buildCreativeIndex(realm);
+    const book = index.books.find((item) => item.name === "新书样本");
+    expect(book).toMatchObject({ gateStatus: "block", gateReasons: 1 });
   });
 
   it("degrades when an auxiliary file is corrupt", async () => {

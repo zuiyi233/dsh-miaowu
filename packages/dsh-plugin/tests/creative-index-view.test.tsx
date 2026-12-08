@@ -20,6 +20,8 @@ const PAYLOAD: CreativeIndexPayload = {
       foreshadows: { planned: 1, planted: 2, resolved: 0 },
       semanticOpen: 2,
       pipeline: { chapterPath: "拆文库/长夜行/正文/第12章 归途.md", open: 2, total: 5 },
+      gateStatus: "block",
+      gateReasons: 2,
       autoReview: { chapterPath: "拆文库/长夜行/正文/第12章 归途.md", chars: 3000, pendingForeshadows: 1, consistencyFindings: 0 }
     },
     {
@@ -35,6 +37,8 @@ const PAYLOAD: CreativeIndexPayload = {
       foreshadows: { planned: 0, planted: 0, resolved: 0 },
       semanticOpen: 0,
       pipeline: null,
+      gateStatus: "unknown",
+      gateReasons: 0,
       autoReview: null
     }
   ],
@@ -55,6 +59,7 @@ describe("CreativeIndexView", () => {
     expect(html).toContain("第 10 章");
     expect(html).toContain("2/5");
     expect(html).toContain("收尾链");
+    expect(html).toContain("阻止");
     expect(html).toContain("对标推荐损坏");
   });
 

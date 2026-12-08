@@ -81,3 +81,69 @@
   opacity: 0.85;
   white-space: pre-wrap;
 }
+
+.oh-relation-gate {
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 10px;
+  margin: 4px 2px 10px;
+  padding: 8px 12px;
+}
+
+.oh-relation-gate[data-status="block"] {
+  border-color: #d44;
+}
+
+.oh-relation-gate[data-status="warn"] {
+  border-color: #d90;
+}
+
+.oh-relation-gate-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-relation-gate-reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.oh-relation-gate-reasons li {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.oh-relation-badge[data-tone="block"] {
+  border-color: #d44;
+  color: #d44;
+}
+
+.oh-relation-badge[data-tone="warn"] {
+  border-color: #d90;
+  color: #d90;
+}
+
+.oh-relation-badge[data-tone="pass"] {
+  border-color: #2a8;
+  color: #2a8;
+}
+
+.oh-relation-override {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.oh-relation-override-reason {
+  flex: 1 1 240px;
+  min-width: 180px;
+}

@@ -26,6 +26,9 @@ export interface CreativeIndexBook {
   readonly foreshadows: { readonly planned: number; readonly planted: number; readonly resolved: number };
   readonly semanticOpen: number;
   readonly pipeline: { readonly chapterPath: string; readonly open: number; readonly total: number } | null;
+  /** 最新一章的收尾门禁状态；没有可判定章节时为 unknown。 */
+  readonly gateStatus: "pass" | "warn" | "block" | "unknown";
+  readonly gateReasons: number;
   readonly autoReview: {
     readonly chapterPath: string;
     readonly chars: number;

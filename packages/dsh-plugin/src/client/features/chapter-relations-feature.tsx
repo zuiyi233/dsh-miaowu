@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChapterRelationItem, ChapterRelationKind } from "../../services/chapter-context.js";
 import { CHAPTER_RELATIONS_ROUTES, type ChapterRelationsPayload } from "../../services/chapter-relations-contract.js";
+import { CHAPTER_GATE_ROUTES, type ChapterGatePayload } from "../../services/chapter-gate-contract.js";
 import { CREATIVE_INDEX_ROUTES, type CreativeIndexPayload } from "../../services/creative-index-contract.js";
 import { endpoint } from "../workbench-ui.js";
 import { registerWorkbenchFeature, type WorkbenchFeatureProps } from "./registry.js";
@@ -44,6 +45,7 @@ export interface ChapterRelationsViewProps {
   readonly onChapter: (chapter: number) => void;
   readonly onRefresh: () => void;
   readonly onReveal?: ((path: string, line: number, offset: number) => void) | undefined;
+  readonly onOverride?: ((reason: string) => void) | undefined;
 }
 
 function grouped(items: readonly ChapterRelationItem[]): { kind: ChapterRelationKind; items: readonly ChapterRelationItem[] }[] {
@@ -63,9 +65,11 @@ export function ChapterRelationsView({
   onSelectBook,
   onChapter,
   onRefresh,
-  onReveal
+  onReveal,
+  onOverride
 }: ChapterRelationsViewProps): JSX.Element {
   const groups = useMemo(() => grouped(payload?.items ?? []), [payload]);
+  const [overrideReason, setOverrideReason] = useState("");
   return <div className="oh-diag-body" aria-busy={busy}>
     <div className="oh-diag-bar">
       <span className="oh-diag-meta">
@@ -95,6 +99,40 @@ export function ChapterRelationsView({
       </div>
     </div>
     {error !== undefined ? <p className="oh-diag-error" role="alert">{error}</p> : null}
+    {payload?.gate === undefined ? null : <div className="oh-relation-gate" data-status={payload.gate.status}>
+      <div className="oh-relation-gate-head">
+        <span className="oh-relation-badge" data-tone={payload.gate.status}>{payload.gate.status === "block" ? "门禁：阻止" : payload.gate.status === "warn" ? "门禁：提醒" : "门禁：通过"}</span>
+        {payload.gate.overridden ? <span className="oh-relation-badge" data-tone="due">作者已覆盖</span> : null}
+        <span className="oh-diag-meta">{String(payload.gate.reasons.length)} 项</span>
+      </div>
+      {payload.gate.status === "block" && !payload.gate.overridden && onOverride !== undefined
+        ? <div className="oh-relation-override">
+          <input
+            className="oh-relation-override-reason"
+            placeholder="覆盖原因（写入 .oh-story/gates/overrides.jsonl）"
+            value={overrideReason}
+            onChange={(event) => { setOverrideReason(event.target.value); }}
+          />
+          <button
+            type="button"
+            className="oh-diag-action"
+            disabled={busy || overrideReason.trim() === ""}
+            onClick={() => { onOverride(overrideReason.trim()); setOverrideReason(""); }}
+          >覆盖门禁</button>
+        </div>
+        : null}
+      {payload.gate.reasons.length === 0 ? null : <ul className="oh-relation-gate-reasons">
+        {payload.gate.reasons.map((reason) => <li key={`${reason.code}:${reason.path ?? ""}:${String(reason.line ?? 0)}`}>
+          <span className="oh-relation-badge" data-tone={reason.severity === "block" ? "due" : "open"}>{reason.severity === "block" ? "阻止" : "提醒"}</span>
+          <span>{reason.message}</span>
+          {onReveal === undefined || reason.path === undefined ? null : <button
+            type="button"
+            className="oh-diag-action"
+            onClick={() => { onReveal(reason.path!, reason.line ?? 1, 1); }}
+          >定位</button>}
+        </li>)}
+      </ul>}
+    </div>}
     {payload === undefined
       ? <div className="oh-diag-empty">
         <p>{busy ? "正在组装本章关联…" : "选择一本书和章号，再点「读取」。"}</p>
@@ -149,6 +187,24 @@ function ChapterRelationsPanel({ sessionId, onReveal }: WorkbenchFeatureProps): 
   const [payload, setPayload] = useState<ChapterRelationsPayload | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+
+  const overrideGate = useCallback(async (reason: string) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      const response = await fetch(endpoint(CHAPTER_GATE_ROUTES.override.replace(/^\/oh-story\//u, ""), sessionId), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ book, chapter, reason, confirm: true })
+      });
+      const gate = await jsonOrThrow<ChapterGatePayload>(response);
+      setPayload((current) => current === undefined ? current : { ...current, gate });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "覆盖门禁失败。");
+    } finally {
+      setBusy(false);
+    }
+  }, [book, chapter, sessionId]);
 
   const load = useCallback(async (nextBook: string, nextChapter: number) => {
     if (nextBook === "" || !Number.isInteger(nextChapter) || nextChapter < 1) return;
@@ -208,6 +264,7 @@ function ChapterRelationsPanel({ sessionId, onReveal }: WorkbenchFeatureProps): 
       onChapter={setChapter}
       onRefresh={() => { void load(book, chapter); }}
       onReveal={onReveal}
+      onOverride={(reason) => { void overrideGate(reason); }}
     />
   </div>;
 }

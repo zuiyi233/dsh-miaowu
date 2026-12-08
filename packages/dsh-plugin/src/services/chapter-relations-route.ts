@@ -4,6 +4,7 @@ import { send, workspaceRealm, WorkspaceHttpError } from "../workspace-route.js"
 import { registerWorkspaceExtension } from "./registry.js";
 import { buildChapterContext } from "./chapter-context.js";
 import { CHAPTER_RELATIONS_ROUTES, CHAPTER_RELATIONS_SCHEMA_VERSION } from "./chapter-relations-contract.js";
+import { buildChapterGate } from "./chapter-gate.js";
 
 function bookOf(value: string | null): string {
   const book = (value ?? "").trim().replaceAll("\\", "/").replace(/\/{2,}/gu, "/").replace(/^\/+|\/+$/gu, "");
@@ -28,13 +29,17 @@ export async function handleChapterRelationsRequest(
   if (url.pathname !== CHAPTER_RELATIONS_ROUTES.get || request.method !== "GET") return false;
   try {
     const realm = await workspaceRealm(context, url);
-    const packet = await buildChapterContext(realm, bookOf(url.searchParams.get("book")), chapterOf(url.searchParams.get("chapter")));
+    const book = bookOf(url.searchParams.get("book"));
+    const chapter = chapterOf(url.searchParams.get("chapter"));
+    const packet = await buildChapterContext(realm, book, chapter);
+    const gate = await buildChapterGate(realm, { book, chapter });
     send(response, 200, {
       schemaVersion: CHAPTER_RELATIONS_SCHEMA_VERSION,
       builtAt: new Date().toISOString(),
       book: packet.book,
       chapter: packet.chapter,
-      items: packet.items
+      items: packet.items,
+      gate
     });
     return true;
   } catch (error) {

@@ -718,6 +718,7 @@ export function postWriteReminderText(path: string, options: PostWriteReminderOp
     "若 commit 返回 review_required（软门禁重点复核），优先修改对应处；如确认剧情需要保留，重新执行 commit 并附 `--ack <rule-id>:<理由>`（或 `--ack-all <理由>`）。",
     "修改已提交的章节按 references/flow-revision.md 提交一次 mode=revision 事务；导入既有正文时由 story-import 在迁移后用 tracking_commit.js init 统一初始化。",
     `本章收尾时用 ${OH_STORY_SEMANTIC_REVIEW_TOOL_NAME}（op:"prepare", kind:"consistency", target:"${path}"）做一次语义复核：规则引擎只查别名/位置/提前揭示，人物动机、时间线跳跃、规则被绕开这类问题由你判断，提交时附本章逐字证据。`,
+    `标完成前调用 oh_story_chapter_gate（book + chapter）查一次只读门禁：block 项（P1 未关、证据失效、追踪断裂）必须处理或由作者显式覆盖并写原因，不要直接宣称本章完成。`,
     "追踪/_tracking-state.json 以及 上下文.md、角色状态/、伏笔.md、时间线/、逐章记录/ 等派生 Tracking 视图只由这些脚本写入，绝不手改。</oh-story-post-write>"
   ].join("");
 }

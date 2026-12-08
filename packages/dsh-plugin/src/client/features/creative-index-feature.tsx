@@ -45,7 +45,7 @@ export function CreativeIndexView({ payload, busy, error, onRefresh, onReveal }:
       </div>
       : <div className="oh-index-table" role="table">
         <div className="oh-index-row oh-index-head" role="row">
-          <span>书</span><span>来源</span><span>章</span><span>拆文</span><span>质量</span><span>对标</span><span>追踪</span><span>收尾</span><span>待审</span><span />
+          <span>书</span><span>来源</span><span>章</span><span>拆文</span><span>质量</span><span>对标</span><span>追踪</span><span>门禁</span><span>收尾</span><span>待审</span><span />
         </div>
         {payload.books.map((book) => {
           const pipeline = book.pipeline;
@@ -57,6 +57,9 @@ export function CreativeIndexView({ payload, busy, error, onRefresh, onReveal }:
           <span>{book.quality === null ? "—" : `${String(book.quality.score)} ${book.quality.source === "model" ? "语义" : "结构"}`}</span>
           <span>{book.benchmark === null ? "—" : `${ROLE_LABELS[book.benchmark.role] ?? book.benchmark.role}${book.benchmark.stale ? "（过期）" : ""}`}</span>
           <span>{book.trackingLastCommitted === null ? "—" : `第 ${String(book.trackingLastCommitted)} 章`}</span>
+          <span data-gate={book.gateStatus} title={book.gateReasons === 0 ? undefined : `${String(book.gateReasons)} 项门禁原因`}>
+            {book.gateStatus === "unknown" ? "—" : book.gateStatus === "block" ? "阻止" : book.gateStatus === "warn" ? "提醒" : "通过"}
+          </span>
           <span data-open={pipeline !== null && pipeline.open > 0 ? "true" : "false"}>
             {pipeline === null ? "—" : `${String(pipeline.open)}/${String(pipeline.total)}`}
           </span>

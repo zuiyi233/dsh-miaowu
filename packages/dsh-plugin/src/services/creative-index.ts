@@ -295,8 +295,27 @@ async function summarizeBook(realm: WorkspaceRealm, name: string, layout: "libra
     foreshadows: deps.foreshadows.get(name) ?? deps.foreshadows.get(prefix) ?? { planned: 0, planted: 0, resolved: 0 },
     semanticOpen: semanticOpenFor(deps.semantic, name, prefix),
     pipeline: await latestPipelineSummary(realm, prefix),
+    gateStatus: "unknown",
+    gateReasons: 0,
     autoReview: await loadAutoReview(realm, prefix)
   };
+}
+
+async function withGateStatus(realm: WorkspaceRealm, book: CreativeIndexBook): Promise<CreativeIndexBook> {
+  const chapter = book.latestChapter === null ? null : chapterOrdinal(book.latestChapter);
+  // 拆文库里的样书不参与写作收尾门禁；没有追踪的书也无从判断“本章能否标完成”。
+  if (chapter === null || book.trackingLastCommitted === null) return { ...book, gateStatus: "unknown", gateReasons: 0 };
+  try {
+    const { buildChapterGate } = await import("./chapter-gate.js");
+    const path = book.layout === "library" ? `${LIBRARY_DIR}/${book.name}` : book.name;
+    const gate = await buildChapterGate(realm, { book: path, chapter }, { skipBenchmark: true });
+    const stale = book.benchmark?.stale === true;
+    const status = gate.status === "pass" && stale ? "warn" : gate.status;
+    return { ...book, gateStatus: status, gateReasons: gate.reasons.length + (stale && gate.status === "pass" ? 1 : 0) };
+  } catch (error) {
+    console.error("[oh-story-index] 门禁状态读取失败:", error);
+    return { ...book, gateStatus: "unknown", gateReasons: 0 };
+  }
 }
 
 export async function buildCreativeIndex(realm: WorkspaceRealm): Promise<CreativeIndexPayload> {
@@ -319,6 +338,8 @@ export async function buildCreativeIndex(realm: WorkspaceRealm): Promise<Creativ
   const books: CreativeIndexBook[] = [];
   for (const name of library) books.push(await summarizeBook(realm, name, "library", deps));
   for (const name of workspace) books.push(await summarizeBook(realm, name, "workspace", deps));
+  const gated: CreativeIndexBook[] = [];
+  for (const book of books) gated.push(await withGateStatus(realm, book));
   const totals = {
     books: books.length,
     chapters: books.reduce((sum, book) => sum + book.chapters, 0),
@@ -327,7 +348,7 @@ export async function buildCreativeIndex(realm: WorkspaceRealm): Promise<Creativ
   return {
     schemaVersion: CREATIVE_INDEX_SCHEMA_VERSION,
     builtAt: new Date().toISOString(),
-    books,
+    books: gated,
     totals,
     warnings
   };
