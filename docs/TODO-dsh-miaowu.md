@@ -20,6 +20,27 @@
 - **真机跑**：在 `~/.capy/work/benchmark-e2e` 用三本真实书各取前 12 章（我的尤物老婆、遮天、仙逆），真实拆到 stage1–6 并过 `validate_long_output.js`（stage1/3/4/5/6 全 PASS）；`recommend` 产出真实 1 主 2 副：主=我的尤物老婆（79，题材 80/框架 74/节奏 73/文风 80/规模 100），副=仙逆（差异 48%）、遮天（差异 44%），基准卡落 `.oh-story/benchmark/新书样本/`；面板服务读回同一份卡（main/secondary/cardText 均正确）。
 - **限制**：样本是 12 章、摘要为演示级精简字段；完整 902/993/1002 章的拆解未做，真实选书置信度以样本为准。
 
+## 2026-12-08 第二批完善：写后闭环、蓝图校验、节奏预警与补拆编排
+
+- **一致性自动核对**：`auto-review` 在正文保存后调用 `checkConsistency`，把 findings 摘要写进 `.oh-story/auto-review/{书}/latest.json`；检查失败只留痕，不阻断保存。
+- **伏笔候选确认流**：新增 `POST /oh-story/auto-review/confirm`（`confirm: true` + diff 语义），只把候选更新为 `planted`，已 resolved/abandoned 的进 skipped。
+- **蓝图校验**：`writing-ops/blueprint_check.mjs` 检查七字段、章号连续、字数目标与爽点间隔，缺口退出码 2。
+- **节奏预警**：`writing-ops/rhythm_check.mjs` 对比章长中位、偏短章、卷章数，偏差退出码 2。
+- **补拆编排**：`analysis-ops/analysis_run.mjs` 的 `plan` 生成批次命令、`execute` 调真实 `manage_analysis_run.js plan --intent continue`（不生成摘要）。
+
+### 真机验证（2026-12-08，`~/.capy/work/benchmark-e2e`）
+
+- **样本**：4 本真实书各 12 章（`我的尤物老婆`/`遮天`/`仙逆`/`希灵帝国`），`希灵帝国` 由子代理产出 stage1–6 共 40 文件，`validate_long_output` 对 stage1/3/5/6 与 full 全 PASS、`direct_use`。
+- **排期/质量**：`analysis_plan` 4 本 0 缺口；`analysis_quality` 4 本均 100 分、`usableAsMain` 全真。
+- **推荐**：`benchmark_recommend` 出 1 主 2 副（主 `我的尤物老婆` 79；副 `仙逆` 差异 50、`遮天` 差异 48），`希灵帝国` 67 分落选副对标（与主结构差异仅 25），卡片候选概览 4 本全部可解释。
+- **基准/任务包**：`baseline_synthesis` 得章长 3222、爽点每 3 章、卷长 40；`benchmark_brief --stage draft` 落盘。
+- **蓝图**：`blueprint_batch 1-5` 出草案；`blueprint_check` 草案退出码 2（七字段占位），手填 1–2 章退出码 0。
+- **节奏**：`rhythm_check` 对 `希灵帝国` 12 章真报「中位 2416 字，偏离基准 3222 超过 25%」。
+- **文风**：`style_calibrate` 报「对话占比 9.8%，低于对标 18%」。
+- **写后闭环**：`reviewChapter` 真实落 `latest.json`（chars 2197、注入一致性 finding 被摘要）；`confirmForeshadowCandidates` 把 F1/F2 置 `planted`，F3 保持 `planned`。
+- **补拆**：把副本 `_progress.md` 的 stage3 改为 pending 后，`analysis_run plan` 报 1 本 1 缺口，`execute` 以正确 argv 调起 runner。
+- **已知限制**：伏笔候选是标题精确匹配，真实章节未直接出现「三颗巨球」时不会命中，需模糊匹配才能提升召回。
+
 ## 2026-12-08 十个方向：运营与写作链路（M1 批量交付）
 
 - **1 补拆排期**（`analysis-ops/analysis_plan.mjs`）：阶段/摘要覆盖率、批次与 token 估算、建议顺序，产物 `.oh-story/analysis-plan/`。
@@ -27,8 +48,8 @@
 - **3 基准直连写作**（`benchmark/benchmark_brief.mjs`）：按 world/volume/outline/draft 生成任务包。
 - **4 结构基准合成**（`benchmark/baseline_synthesis.mjs`）：章长/卷长/爽点间隔 → `基准参数.json` + `结构基准.md`。
 - **5 细纲蓝图批量**（`writing-ops/blueprint_batch.mjs`）：七字段 + 五小节草案，未定写 `[待填]`。
-- **6 写后自动记录**（`src/services/auto-review.ts`）：正文保存后记录指标与伏笔候选；**一致性自动核对未接**（仍走一致性面板）。
-- **7 伏笔候选**：随 auto-review 产出命中候选，**不自动改** `foreshadows.json`（作者确认后才落库）。
+- **6 写后自动记录**（`src/services/auto-review.ts`）：正文保存后记录指标并跑一致性核对（摘要写入 `latest.json`，检查失败只留痕）。
+- **7 伏笔候选**：随 auto-review 产出命中候选，**不自动改** `foreshadows.json`；作者经 `POST /oh-story/auto-review/confirm` 确认后才落 `planted`。
 - **8 文风校准**（`writing-ops/style_calibrate.mjs`）：段长/对话/句长对比对标参数，给 3 条建议。
 - **9 题材图谱**（`market_map.mjs`）：题材/规模/爽点/EM-RH 汇总，产物 `.oh-story/market-map/`。
 - **10 成本预算**：并入 1 的排期（token/分钟估算）。

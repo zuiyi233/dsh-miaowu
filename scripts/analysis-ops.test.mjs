@@ -121,3 +121,30 @@ test("scripts exit 1 with a readable error when the library is missing", async (
   assert.equal(result.status, 1);
   assert.match(result.stderr, /拆文库/u);
 });
+
+const RUN = fileURLToPath(new URL("../packages/knowledge/dsh-miaowu/skills/analysis-ops/scripts/analysis_run.mjs", import.meta.url));
+
+test("analysis_run plan writes batch commands for incomplete books", async (t) => {
+  const root = await workspace(t);
+  await book(root, "完整书", {});
+  await book(root, "半成品", { stages: 0, summaries: 0, reportSections: 0 });
+  run(PLAN, ["--root", root]);
+  const result = run(RUN, ["plan", "--root", root]);
+  assert.equal(result.status, 0, result.stderr);
+  const text = await readFile(path.join(root, ".oh-story", "analysis-plan", "批次命令.md"), "utf8");
+  assert.match(text, /半成品/u);
+  assert.match(text, /"manage_analysis_run\.js" plan --root "拆文库\/半成品"/u);
+  assert.doesNotMatch(text, /完整书/u);
+});
+
+test("analysis_run execute calls the real runner contract", async (t) => {
+  const root = await workspace(t);
+  await book(root, "半成品", { stages: 0, summaries: 0, reportSections: 0 });
+  run(PLAN, ["--root", root]);
+  const fakeRunner = path.join(root, "fake-runner.mjs");
+  await writeFile(fakeRunner, "process.stdout.write(JSON.stringify({ remaining_batches: 2 }));\n", "utf8");
+  const result = run(RUN, ["execute", "--root", root, "--runner", fakeRunner, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  assert.equal(payload.results[0].plan.remaining_batches, 2);
+});

@@ -41,6 +41,17 @@ node {skill根}/scripts/analysis_quality.mjs --root "{工作区}" [--json] [--dr
   - 可当主对标：在可当对标基础上 `文风可用：是`。
 - 给「还当不了对标」的书列缺口，并指向 `/story-long-analyze`。
 
+## 2.1 补拆编排
+
+```bash
+node {skill根}/scripts/analysis_run.mjs plan --root "{工作区}" [--json] [--dry-run]
+node {skill根}/scripts/analysis_run.mjs execute --root "{工作区}" --runner "<manage_analysis_run.js 路径>" [--json]
+```
+
+- `plan`：把排期转成每本书的批次命令，写 `.oh-story/analysis-plan/批次命令.md`。
+- `execute`：对每本缺口的书调用真实 `manage_analysis_run.js plan --intent continue`，打印下一批的范围；**不生成摘要**，摘要仍由 `/story-long-analyze` 的模型阶段完成。
+- 失败的书保留 stderr，退出码 2；全部成功退出码 0。
+
 ## 3. 题材-结构图谱
 
 ```bash

@@ -6,6 +6,8 @@
  */
 import type { WorkspaceRealm } from "../workspace-route.js";
 import { onWorkspaceWrite } from "./registry.js";
+import { checkConsistency } from "./consistency.js";
+import type { ConsistencyReport } from "./consistency-contract.js";
 
 export const AUTO_REVIEW_DIR = ".oh-story/auto-review";
 export const AUTO_REVIEW_SCHEMA_VERSION = 1;
@@ -17,6 +19,12 @@ export interface ForeshadowCandidate {
   readonly line: number;
 }
 
+export interface ConsistencySummary {
+  readonly findings: number;
+  readonly byLevel: Readonly<Record<string, number>>;
+  readonly top: readonly { readonly rule: string; readonly level: string; readonly message: string }[];
+}
+
 export interface AutoReviewRecord {
   readonly schemaVersion: number;
   readonly chapterPath: string;
@@ -24,6 +32,7 @@ export interface AutoReviewRecord {
   readonly paragraphMedian: number;
   readonly dialogueRatio: number;
   readonly foreshadowCandidates: readonly ForeshadowCandidate[];
+  readonly consistency: ConsistencySummary | null;
   readonly warnings: readonly string[];
 }
 
@@ -38,11 +47,23 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
 }
 
+function summarizeConsistency(report: ConsistencyReport | null): ConsistencySummary | null {
+  if (!report || report.findings.length === 0) return report ? { findings: 0, byLevel: {}, top: [] } : null;
+  const byLevel: Record<string, number> = {};
+  for (const finding of report.findings) byLevel[finding.level] = (byLevel[finding.level] ?? 0) + 1;
+  return {
+    findings: report.findings.length,
+    byLevel,
+    top: report.findings.slice(0, 5).map((finding) => ({ rule: finding.rule, level: finding.level, message: finding.message }))
+  };
+}
+
 /** 纯函数：从正文与伏笔清单算本次记录，便于测试。 */
 export function buildAutoReview(
   chapterPath: string,
   content: string,
-  foreshadows: readonly { readonly id: string; readonly title: string }[]
+  foreshadows: readonly { readonly id: string; readonly title: string }[],
+  consistency: ConsistencySummary | null = null
 ): AutoReviewRecord {
   const text = content.slice(0, MAX_CONTENT);
   const paragraphs = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
@@ -68,6 +89,7 @@ export function buildAutoReview(
     paragraphMedian: Math.round(median(paragraphLengths)),
     dialogueRatio: chars > 0 ? Math.round((dialogueChars / chars) * 1000) / 10 : 0,
     foreshadowCandidates: candidates.slice(0, 50),
+    consistency,
     warnings
   };
 }
@@ -104,11 +126,23 @@ async function readWorkspaceText(realm: WorkspaceRealm, relative: string): Promi
 }
 
 /** 读取伏笔清单并写一份本章记录；失败只留痕，不影响保存。 */
-export async function reviewChapter(realm: WorkspaceRealm, chapterPath: string, content: string): Promise<AutoReviewRecord | null> {
+export async function reviewChapter(
+  realm: WorkspaceRealm,
+  chapterPath: string,
+  content: string,
+  deps: { readonly checkConsistencyFn?: typeof checkConsistency } = {}
+): Promise<AutoReviewRecord | null> {
   if (!isChapterPath(chapterPath)) return null;
   if (content.length > MAX_CONTENT) return null;
   const foreseeText = await readWorkspaceText(realm, ".oh-story/foreshadows.json");
-  const record = buildAutoReview(chapterPath, content, parseForeshadows(foreseeText));
+  let consistency: ConsistencySummary | null = null;
+  try {
+    const report = await (deps.checkConsistencyFn ?? checkConsistency)(realm, { chapter: chapterPath });
+    consistency = summarizeConsistency(report);
+  } catch (error) {
+    console.error("[oh-story-auto-review] 一致性检查失败:", error);
+  }
+  const record = buildAutoReview(chapterPath, content, parseForeshadows(foreseeText), consistency);
   const book = chapterPath.split("/")[0] ?? "";
   const file = `${AUTO_REVIEW_DIR}/${book || "_workspace"}/latest.json`;
   try {
@@ -130,3 +164,57 @@ export async function reviewChapter(realm: WorkspaceRealm, chapterPath: string, 
 onWorkspaceWrite((event) => {
   void reviewChapter(event.realm, event.path, event.content);
 });
+
+export interface ConfirmInput {
+  readonly book: string;
+  readonly chapter: string;
+  readonly candidates: readonly { readonly id: string; readonly title: string }[];
+  readonly confirm: boolean;
+}
+
+export interface ConfirmResult {
+  readonly updated: readonly string[];
+  readonly skipped: readonly string[];
+}
+
+/** 作者确认后，把 auto-review 的伏笔候选落成 planted；未命中或状态不符的进 skipped。 */
+export async function confirmForeshadowCandidates(realm: WorkspaceRealm, input: ConfirmInput): Promise<ConfirmResult> {
+  if (input.confirm !== true) throw new Error("写入伏笔状态需要 confirm: true");
+  const text = await readWorkspaceText(realm, ".oh-story/foreshadows.json");
+  if (!text) throw new Error("没有 .oh-story/foreshadows.json，先跑伏笔导入或面板登记");
+  let payload: { schemaVersion?: number; items?: unknown[] };
+  try {
+    payload = JSON.parse(text) as { schemaVersion?: number; items?: unknown[] };
+  } catch {
+    throw new Error("foreshadows.json 不是合法 JSON");
+  }
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const wanted = new Set(input.candidates.flatMap((candidate) => [candidate.id, candidate.title]).filter((value) => value !== ""));
+  const updated: string[] = [];
+  const skipped: string[] = [];
+  const next = items.map((item) => {
+    if (typeof item !== "object" || item === null) return item;
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === "string" ? record.id : "";
+    const title = typeof record.title === "string" ? record.title : "";
+    if (!wanted.has(id) && !wanted.has(title)) return item;
+    if (record.status === "resolved" || record.status === "abandoned") {
+      skipped.push(id || title);
+      return item;
+    }
+    updated.push(id || title);
+    return { ...record, status: "planted", chapter: input.chapter, source: "auto-review" };
+  });
+  if (updated.length > 0) {
+    const target = await realm.fs.resolve(".oh-story/foreshadows.json", { cwd: realm.cwd });
+    if (!realm.fs.contains(realm.root, target)) throw new Error("foreshadows.json 不在工作区内");
+    await realm.fs.writeText(
+      target,
+      `${JSON.stringify({ ...payload, schemaVersion: payload.schemaVersion ?? 1, items: next }, null, 2)}\n`,
+      undefined,
+      undefined,
+      realm.sandboxPolicy.resolve({ session: realm.agent.session })
+    );
+  }
+  return { updated: [...new Set(updated)], skipped: [...new Set(skipped)] };
+}

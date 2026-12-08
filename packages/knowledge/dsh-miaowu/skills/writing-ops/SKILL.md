@@ -40,6 +40,17 @@ node {skill根}/scripts/style_calibrate.mjs --root "{工作区}" --book "{书目
 - 输出 3 条左右可执行建议（段长偏长/偏碎、对话偏少/偏多、对白句子过长），标 `ok/warn/info`。
 - 不改文件；建议由作者决定是否采纳。
 
+## 2.1 蓝图校验与节奏预警
+
+```bash
+node {skill根}/scripts/blueprint_check.mjs --book "{书目录}" --file "{蓝图.md}" [--params "{基准参数.json}"] [--json]
+node {skill根}/scripts/rhythm_check.mjs --book "{书目录}" [--params "{基准参数.json}"] [--json]
+```
+
+- `blueprint_check`：七字段是否齐、章号是否连续、字数目标是否贴合基准、爽点章数量是否按间隔出现；有缺口退出码 2 并列出。
+- `rhythm_check`：读完本卷正文，对比章长中位、明显偏短的章、卷章数是否超基准；有偏差退出码 2。
+- 两者都只读，不改稿；校验不过先修蓝图/正文，再谈写作阶段推进。
+
 ## 3. 接缝
 
 - 蓝图草案交给 `story-long-write` 的细纲流程；写入前跑 `outline_view.js --check --strict`。

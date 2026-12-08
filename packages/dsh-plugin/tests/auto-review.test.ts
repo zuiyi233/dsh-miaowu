@@ -82,3 +82,64 @@ describe("reviewChapter", () => {
     expect(writes).toEqual([]);
   });
 });
+
+describe("auto-review v2", () => {
+  it("summarizes consistency findings injected by the checker", async () => {
+    const { realm } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": JSON.stringify({ schemaVersion: 1, items: [{ id: "F1", title: "铜钥匙" }] })
+    });
+    const record = await reviewChapter(realm, "长夜行/正文/第1章 雨夜.md", CHAPTER, {
+      checkConsistencyFn: (async () => ({
+        findings: [
+          { id: "a", rule: "location-conflict", level: "P1", subject: "林远", message: "位置冲突", evidence: [] },
+          { id: "b", rule: "premature-reveal", level: "P2", subject: "铜钥匙", message: "提前揭示", evidence: [] }
+        ]
+      })) as never
+    });
+    expect(record?.consistency?.findings).toBe(2);
+    expect(record?.consistency?.byLevel).toEqual({ P1: 1, P2: 1 });
+    expect(record?.consistency?.top).toHaveLength(2);
+  });
+
+  it("keeps the record when the consistency check throws", async () => {
+    const { realm } = setupRealm({});
+    const record = await reviewChapter(realm, "长夜行/正文/第1章 雨夜.md", CHAPTER, {
+      checkConsistencyFn: (async () => { throw new Error("boom"); }) as never
+    });
+    expect(record).not.toBeNull();
+    expect(record?.consistency).toBeNull();
+  });
+
+  it("confirms candidates into planted and skips resolved items", async () => {
+    const { realm } = setupRealm({
+      "C:/book/.oh-story/foreshadows.json": JSON.stringify({
+        schemaVersion: 1,
+        items: [
+          { id: "F1", title: "铜钥匙", status: "planned" },
+          { id: "F2", title: "半块玉", status: "resolved" }
+        ]
+      })
+    });
+    const { confirmForeshadowCandidates } = await import("../src/services/auto-review.js");
+    const result = await confirmForeshadowCandidates(realm, {
+      book: "长夜行",
+      chapter: "长夜行/正文/第1章 雨夜.md",
+      candidates: [{ id: "F1", title: "铜钥匙" }, { id: "F2", title: "半块玉" }],
+      confirm: true
+    });
+    expect(result.updated).toEqual(["F1"]);
+    expect(result.skipped).toEqual(["F2"]);
+    const savedBytes = await realm.fs.readBytes(await realm.fs.resolve(".oh-story/foreshadows.json", { cwd: realm.cwd }) as never, undefined, 512 * 1024);
+    const saved = JSON.parse(new TextDecoder().decode(savedBytes));
+    expect(saved.items[0]).toMatchObject({ status: "planted", chapter: "长夜行/正文/第1章 雨夜.md" });
+    expect(saved.items[1]).toMatchObject({ status: "resolved" });
+  });
+
+  it("requires confirm: true before writing", async () => {
+    const { realm } = setupRealm({});
+    const { confirmForeshadowCandidates } = await import("../src/services/auto-review.js");
+    await expect(confirmForeshadowCandidates(realm, {
+      book: "长夜行", chapter: "长夜行/正文/第1章.md", candidates: [], confirm: false
+    })).rejects.toThrow(/confirm/u);
+  });
+});

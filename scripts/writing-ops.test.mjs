@@ -124,3 +124,66 @@ test("style_calibrate fails readably on a missing chapter", async (t) => {
   assert.match(result.stderr, /读不到章节/u);
   assert.equal(existsSync(path.join(root, "不存在.md")), false);
 });
+
+const CHECK = path.join(ROOT, "packages/knowledge/dsh-miaowu/skills/writing-ops/scripts/blueprint_check.mjs");
+const RHYTHM = path.join(ROOT, "packages/knowledge/dsh-miaowu/skills/writing-ops/scripts/rhythm_check.mjs");
+
+test("blueprint_check flags placeholder fields and passes a filled blueprint", async (t) => {
+  const root = await workspace(t);
+  await makeBook(root, "主书", {});
+  await writeRecommended(root, "主书", []);
+  run(BASELINE, ["--root", root, "--slug", "新书"]);
+  const bookDir = path.join(root, "新书");
+  run(BLUEPRINT, ["--root", root, "--book", bookDir, "--chapters", "1-2"]);
+  const draft = run(CHECK, ["--book", bookDir, "--file", path.join(bookDir, "大纲", "蓝图草案-第1-2章.md"), "--params", path.join(root, ".oh-story", "benchmark", "新书", "基准参数.json"), "--json"]);
+  assert.equal(draft.status, 2);
+  const payload = JSON.parse(draft.stdout);
+  assert.equal(payload.ok, false);
+  assert.ok(payload.chapters.some((chapter) => chapter.gaps.some((gap) => gap.includes("核心事件"))));
+
+  const filled = [
+    "# 蓝图草案：第1-2章",
+    "",
+    "## 第1章 开局",
+    "- 核心事件：主角被系统砸中",
+    "- 字数目标：3000 字",
+    "- 属于哪段剧情：开篇",
+    "- 目标情绪：好奇带爽",
+    "- 主角目标/关键选择：接受系统",
+    "- 章首钩子：天降系统",
+    "- 爽点：第一次吞噬",
+    "",
+    "## 第2章 验证",
+    "- 核心事件：用三件道具验证能力",
+    "- 字数目标：3000 字",
+    "- 属于哪段剧情：开篇",
+    "- 目标情绪：好奇",
+    "- 主角目标/关键选择：做对照实验",
+    "- 章首钩子：F 级太弱",
+    "- 爽点：能力边界确认",
+    ""
+  ].join("\n");
+  const filledPath = path.join(root, "filled.md");
+  await writeFile(filledPath, filled, "utf8");
+  const pass = run(CHECK, ["--book", bookDir, "--file", filledPath, "--params", path.join(root, ".oh-story", "benchmark", "新书", "基准参数.json"), "--json"]);
+  assert.equal(pass.status, 0, pass.stdout);
+  assert.equal(JSON.parse(pass.stdout).ok, true);
+});
+
+test("rhythm_check warns on short chapters and passes matching lengths", async (t) => {
+  const root = await workspace(t);
+  const bookDir = path.join(root, "新书");
+  await mkdir(path.join(bookDir, "正文"), { recursive: true });
+  const profile = path.join(root, "params.json");
+  await writeFile(profile, JSON.stringify({ chapterChars: 3000, volumeChapters: 40 }), "utf8");
+  await writeFile(path.join(bookDir, "正文", "第1章.md"), "字".repeat(3000), "utf8");
+  await writeFile(path.join(bookDir, "正文", "第2章.md"), "字".repeat(500), "utf8");
+  const bad = run(RHYTHM, ["--book", bookDir, "--params", profile, "--json"]);
+  assert.equal(bad.status, 2);
+  const payload = JSON.parse(bad.stdout);
+  assert.ok(payload.warnings.some((warning) => warning.includes("偏短")));
+  await writeFile(path.join(bookDir, "正文", "第2章.md"), "字".repeat(3000), "utf8");
+  const good = run(RHYTHM, ["--book", bookDir, "--params", profile, "--json"]);
+  assert.equal(good.status, 0, good.stdout);
+  assert.equal(JSON.parse(good.stdout).warnings.length, 0);
+});
