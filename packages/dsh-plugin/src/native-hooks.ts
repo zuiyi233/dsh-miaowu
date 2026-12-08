@@ -636,28 +636,39 @@ async function inspectWrittenProse(
 
 const FORESHADOW_REVIEW_MAX_BYTES = 512 * 1024;
 
-/** 只数条数；语义判断由模型通过 oh_story_foreshadow_review 完成。 */
-async function pendingForeshadowCount(fs: StoryFileSystem, root: string, signal?: AbortSignal): Promise<number> {
-  if (fs.readBytes === undefined) return 0;
+/** 只读书里的伏笔清单；语义判断由模型通过 oh_story_foreshadow_review 完成。 */
+async function readPendingForeshadows(fs: StoryFileSystem, root: string, nextChapter?: number, signal?: AbortSignal): Promise<{ count: number; nextPayoffs: string[] }> {
+  if (fs.readBytes === undefined) return { count: 0, nextPayoffs: [] };
   try {
     const file = await target(fs, root, ".oh-story/foreshadows.json", signal);
     const bytes = await fs.readBytes(file, signal, FORESHADOW_REVIEW_MAX_BYTES);
     const payload = JSON.parse(new TextDecoder("utf-8").decode(bytes)) as { items?: unknown };
-    if (!Array.isArray(payload.items)) return 0;
-    return payload.items.filter((item) => {
+    if (!Array.isArray(payload.items)) return { count: 0, nextPayoffs: [] };
+    const pending = payload.items.filter((item) => {
       if (typeof item !== "object" || item === null) return false;
       const status = (item as { status?: unknown }).status;
       return status === undefined || status === "planned" || status === "planted";
-    }).length;
+    }) as { title?: unknown; plannedPayoffChapter?: unknown }[];
+    const nextPayoffs = nextChapter === undefined || nextChapter === null
+      ? []
+      : pending
+        .filter((item) => {
+          if (typeof item.plannedPayoffChapter !== "string") return false;
+          const digits = item.plannedPayoffChapter.match(/\d+/u)?.[0];
+          return digits !== undefined && Number(digits) === nextChapter;
+        })
+        .map((item) => `${typeof item.title === "string" ? item.title : "(无标题)"}（计划第 ${String(nextChapter)} 章回收）`);
+    return { count: pending.length, nextPayoffs };
   } catch {
-    return 0;
+    return { count: 0, nextPayoffs: [] };
   }
 }
 
-export function foreshadowReviewReminderText(path: string, pending: number): string {
+export function foreshadowReviewReminderText(path: string, pending: number, nextPayoffs: readonly string[] = []): string {
   return [
     `<oh-story-foreshadow-review chapter="${path}">`,
     `本章已保存，清单里有 ${pending} 条待核对伏笔。`,
+    ...(nextPayoffs.length > 0 ? [`下一章计划回收：${nextPayoffs.join("、")}；写下一章前先确认这些伏笔是否需要提前呼应。`] : []),
     `调用 ${OH_STORY_FORESHADOW_REVIEW_TOOL_NAME}（op: "prepare", chapter: "${path}"）读待核对清单与正文，逐条按语义判断（planted 埋设 / echoed 呼应 / absent 未出现），不要用标题或关键词字面匹配。`,
     `判断完用 op: "submit" 提交；planted/echoed 必须附本章原文的逐字引用作为 evidence，插件会校验引用，作者确认后才改 foreshadows.json。`,
     "</oh-story-foreshadow-review>"
@@ -740,7 +751,9 @@ export function registerOhStoryHooks(context: Context): void {
         longFormTrackingBook ? hasImportSignal(fs, root, book, exec.signal) : Promise.resolve(false),
         inspectWrittenProse(fs, root, book, mutation.path, kind, exec.signal)
       ]);
-      const pendingForeshadows = await pendingForeshadowCount(fs, root, exec.signal);
+      const nextChapter = mutation.chapter === undefined ? undefined : mutation.chapter + 1;
+      const pendingInfo = await readPendingForeshadows(fs, root, nextChapter, exec.signal);
+      const pendingForeshadows = pendingInfo.count;
       const lastCommitted = trackingPresent ? await trackingLastCommitted(fs, root, book, exec.signal) : null;
       if (longFormTrackingBook || hardDefects.length > 0) {
         const trackingUninitialized = longFormTrackingBook && !trackingPresent && !importing;
@@ -769,7 +782,7 @@ export function registerOhStoryHooks(context: Context): void {
             form: "notice",
             summary: boundContextSummary(`正文 ${mutation.path} 已变更（伏笔待语义核对）`)
           },
-          content: [{ type: "text", text: foreshadowReviewReminderText(mutation.path, pendingForeshadows) }]
+          content: [{ type: "text", text: foreshadowReviewReminderText(mutation.path, pendingForeshadows, pendingInfo.nextPayoffs) }]
         }));
       }
     }

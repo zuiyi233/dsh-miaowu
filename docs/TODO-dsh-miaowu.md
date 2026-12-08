@@ -13,6 +13,7 @@
 - **补拆批次**：`analysis_run plan` 为每本缺口书写 `.oh-story/analysis-plan/任务包/{书名}.md`（缺口、批次估算、执行步骤、验收口径）；`execute` 生成任务包、调 runner、把结果追加到 `执行记录.json`（最多 100 条）。真正拆文仍由模型/子代理按任务包执行。
 - **语义评估缓存与扩展**：`scan --json` 输出每本书 `semanticBasis`（拆文产物哈希），`语义评估.json` 可带 `basis`、`framework`、`style`；basis 不一致整条忽略并 warning，framework/style 与结构测量各占 50% 并标 `model+structure`。
 - **追踪滞后提醒**：正文写后若 `追踪/_tracking-state.json` 的 `last_committed_chapter` 小于当前章，提醒收尾补提交 Tracking。
+- **写前回收提醒**：写后提醒会读伏笔清单的 `plannedPayoffChapter`，把「下一章计划回收」的条目列给模型，写完本章即可为下一章预留呼应。
 
 ### 真机验证（2026-12-08，`~/.capy/work/benchmark-e2e`）
 

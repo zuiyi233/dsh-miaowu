@@ -655,6 +655,12 @@ describe("registered native hooks", () => {
     expect((main as { readonly additionalContexts?: readonly unknown[] }).additionalContexts).toHaveLength(1);
   });
 
+  it("mentions next-chapter planned payoffs in the foreshadow reminder", () => {
+    const text = foreshadowReviewReminderText("正文/第002章.md", 2, ["半块玉（计划第 2 章回收）"]);
+    expect(text).toContain("下一章计划回收：半块玉");
+    expect(text).toContain("写下一章前先确认");
+  });
+
   it("flags a Tracking commit that lags behind the written chapter", () => {
     const text = postWriteReminderText("正文/第003章.md", { trackingLastCommitted: 2, chapterNumber: 3 });
     expect(text).toContain("追踪只提交到第 2 章，本章是第 3 章");
