@@ -20,6 +20,20 @@
 - **真机跑**：在 `~/.capy/work/benchmark-e2e` 用三本真实书各取前 12 章（我的尤物老婆、遮天、仙逆），真实拆到 stage1–6 并过 `validate_long_output.js`（stage1/3/4/5/6 全 PASS）；`recommend` 产出真实 1 主 2 副：主=我的尤物老婆（79，题材 80/框架 74/节奏 73/文风 80/规模 100），副=仙逆（差异 48%）、遮天（差异 44%），基准卡落 `.oh-story/benchmark/新书样本/`；面板服务读回同一份卡（main/secondary/cardText 均正确）。
 - **限制**：样本是 12 章、摘要为演示级精简字段；完整 902/993/1002 章的拆解未做，真实选书置信度以样本为准。
 
+## 2026-12-08 十个方向：运营与写作链路（M1 批量交付）
+
+- **1 补拆排期**（`analysis-ops/analysis_plan.mjs`）：阶段/摘要覆盖率、批次与 token 估算、建议顺序，产物 `.oh-story/analysis-plan/`。
+- **2 拆文质量分**（`analysis_quality.mjs`）：七项加权 + `usableAsBenchmark` / `usableAsMain`，产物 `.oh-story/analysis-quality/`。
+- **3 基准直连写作**（`benchmark/benchmark_brief.mjs`）：按 world/volume/outline/draft 生成任务包。
+- **4 结构基准合成**（`benchmark/baseline_synthesis.mjs`）：章长/卷长/爽点间隔 → `基准参数.json` + `结构基准.md`。
+- **5 细纲蓝图批量**（`writing-ops/blueprint_batch.mjs`）：七字段 + 五小节草案，未定写 `[待填]`。
+- **6 写后自动记录**（`src/services/auto-review.ts`）：正文保存后记录指标与伏笔候选；**一致性自动核对未接**（仍走一致性面板）。
+- **7 伏笔候选**：随 auto-review 产出命中候选，**不自动改** `foreshadows.json`（作者确认后才落库）。
+- **8 文风校准**（`writing-ops/style_calibrate.mjs`）：段长/对话/句长对比对标参数，给 3 条建议。
+- **9 题材图谱**（`market_map.mjs`）：题材/规模/爽点/EM-RH 汇总，产物 `.oh-story/market-map/`。
+- **10 成本预算**：并入 1 的排期（token/分钟估算）。
+- **验证**：`pnpm test:analysis-ops`、`test:writing-ops`、`test:benchmark`（17）、`auto-review`（4）与全量 `pnpm verify`。
+
 ## 2026-12-08 融合前置（fusion）M1/M2 已交付
 
 - **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/fusion/`（`/fusion`，触发词「融合开书」「把旧书融进新书」「两本书合成一本」）。只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写工作区级 `融合/{slug}/`：`冲突清单.json`、人物/设定/剧情三张对照表、决策记录、`融合计划.md`、`_progress.md`；正式 `设定/`、`大纲/` 与追踪分别交给 worldbuilding、story-long-write 与 `storyctl`/`tracking_commit`。设计规格见 `docs/superpowers/specs/2026-12-08-fusion-preprocess-design.md`。

@@ -1,0 +1,67 @@
+---
+name: analysis-ops
+version: 0.1.0
+description: "拆文运营：体检拆文库、算补拆排期与成本、给每本书打质量分并判定能否当对标、汇总题材-结构图谱。只读拆文库元数据，产物写 .oh-story/analysis-plan/、.oh-story/analysis-quality/、.oh-story/market-map/。触发方式：/analysis-ops、「补拆排期」「拆文质量」「拆文库体检」「题材图谱」"
+user-invocable: true
+---
+
+# analysis-ops：拆文运营
+
+你负责让拆文库「可运维」：知道哪本拆完了、还差什么、要花多少、能不能当对标。不写正文、不改拆文库。
+
+> 命令说明：技能名取 ASCII `analysis-ops`；「补拆排期」「拆文质量」「拆文库体检」「题材图谱」等价于 `/analysis-ops`。
+
+## 0. 底线
+
+- **只读** `拆文库/{书名}/` 的元数据与小文件；**禁止打开** `原文/`。
+- **只写** `.oh-story/analysis-plan/`、`.oh-story/analysis-quality/`、`.oh-story/market-map/`。
+- 不替作者决定拆哪本；只给排期、成本与质量事实。
+- 质量分与图谱只用于运维与选题参考，不是对书的质量评价；样本少时必须标注置信度。
+
+## 1. 体检与排期
+
+```bash
+node {skill根}/scripts/analysis_plan.mjs --root "{工作区}" [--batch-size 30] [--json] [--dry-run]
+```
+
+- 读 `概要.md`、`chapter_index.csv`、`_progress.md` 与产物文件计数，算出每本缺哪些 stage、摘要覆盖率、批次与 token/分钟估算。
+- 摘要数少于章数时，即使 `_progress.md` 标了 stage2 completed，也算缺口（半成品）。
+- 产物：`排期.json` + `排期.md`（含建议顺序：先补 token 少的）。
+- 先报结论再给清单：共几本、几本要补、最便宜的是哪本；不要一次倒全部表格。
+
+## 2. 质量分与对标资格
+
+```bash
+node {skill根}/scripts/analysis_quality.mjs --root "{工作区}" [--json] [--dry-run]
+```
+
+- 七项加权：阶段 30、摘要覆盖 20、结构产物（EM/RH）20、证据行 10、报告小节 10、文风 6、角色/设定 4。
+- 输出 `质量分.json` + `质量分.md`，并给 `usableAsBenchmark` / `usableAsMain` 两个布尔结论：
+  - 可当对标：≥60 分、至少 3 章摘要、报告 ≥5 个小节；
+  - 可当主对标：在可当对标基础上 `文风可用：是`。
+- 给「还当不了对标」的书列缺口，并指向 `/story-long-analyze`。
+
+## 3. 题材-结构图谱
+
+```bash
+node {skill根}/scripts/market_map.mjs --root "{工作区}" [--json] [--dry-run]
+```
+
+- 汇总题材、章数、字数、卷数、卷长变异、爽点间隔、EM/RH 数、剧情单元类型。
+- 产物：`.oh-story/market-map/图谱.json` + `图谱.md`（含题材分布）。
+- 只作选题参考；书少于 5 本时提醒样本不足，不下「什么题材能爆」的结论。
+
+## 4. 与 benchmark / 写作的接缝
+
+- `analysis_quality` 的 `usableAsMain` 就是 benchmark 该不该让这本书当主对标的先行判断；两边冲突时以质量分为准并说明。
+- 排期里的「先补哪些 stage」直接对应 `/story-long-analyze` 的续跑；补完再跑 `/benchmark`。
+- 图谱只读；选题决策仍走 `扫榜/选题决策.md`。
+
+## 5. 常见情形
+
+| 情形 | 处理 |
+|---|---|
+| `_progress.md` 标 completed 但摘要不满 | 按缺口算，先补 stage2 |
+| 只有 `chapter_index.csv` | 全 stage 缺失，排期里给最大估算 |
+| 质量分高但文风缺失 | 可当副对标，不可当主对标 |
+| 书很多 | 先看 `排期.md` 的建议顺序，按 token 从小到大补 |

@@ -271,9 +271,15 @@ export function parseTags({ emotionText, rhythmText, plotTexts }) {
   }
   for (const id of emotionText?.match(/EM-\d+/gu) ?? []) tags.add(id);
   for (const id of rhythmText?.match(/(?:RH|TR)-\d+/gu) ?? []) tags.add(id);
-  const typePattern = new RegExp(`\|[^|\n]*｜\s*(${PLOT_TYPES.join("|")})`, "gu");
+  const typePattern = new RegExp("｜\\s*([^|\\n]+?)\\s*\\|", "gu");
+  const knownTypes = new Set(PLOT_TYPES);
   for (const text of plotTexts) {
-    for (const match of text.matchAll(typePattern)) tags.add(match[1]);
+    for (const match of text.matchAll(typePattern)) {
+      for (const part of (match[1] ?? "").split(/[\/、,，]/u)) {
+        const type = part.trim();
+        if (knownTypes.has(type)) tags.add(type);
+      }
+    }
   }
   return { tags: sortedUnique([...tags]), labels };
 }

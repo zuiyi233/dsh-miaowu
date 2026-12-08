@@ -15,6 +15,7 @@ import "./audiobook-route.js";
 import "./fleet-route.js";
 import "./consistency-route.js";
 import "./benchmark-route.js";
+import "./auto-review.js";
 import { registerContinuityPreWriteGuard } from "./continuity-route.js";
 
 export function registerWorkspaceServices(options: { readonly maxBytes?: number } = {}): void {

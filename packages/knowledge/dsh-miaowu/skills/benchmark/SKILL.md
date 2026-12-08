@@ -94,6 +94,19 @@ node benchmark_recommend.mjs recommend --root <工作区> [--book <新书目录>
 
 退出码：`0` 正常（允许有被剔除的书）；`2` 没有可用候选；`3` 没有 `拆文库/`；`1` 参数/IO/profile 错误。
 
+## 3.1 结构基准与写作任务包
+
+确认对标后，把「1 主 + ≤2 副」合成为可执行参数，再按阶段生成任务包：
+
+```bash
+node {skill根}/scripts/baseline_synthesis.mjs --root "{工作区}" --slug "{新书 slug}" [--json]
+node {skill根}/scripts/benchmark_brief.mjs --root "{工作区}" --slug "{新书 slug}" --stage world|volume|outline|draft [--json]
+```
+
+- `baseline_synthesis`：读推荐结果与各书元数据，产出 `基准参数.json`（章长、卷长、爽点间隔）与 `结构基准.md`；不含任何对标书内容。
+- `benchmark_brief`：产出 `任务包-{stage}.md`，写清本阶段借什么、去哪查、禁什么；正文阶段仍以本书 `设定/文风.md` 优先。
+- 两个脚本都只写 `.oh-story/benchmark/{slug}/`；写 `设定/题材定位.md` 与复制 `对标/` 仍由 story-long-write 做。
+
 ## 4. 定制
 
 - 全部定制落在 `.oh-story/benchmark-profile.json`：`genre`、`platform`、`targetChapters`、`targetChapterChars`、`expectedPayoffEveryChapters`、`preset`、`weights`、`hardGates`、`exclude`。
