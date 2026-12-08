@@ -5,6 +5,13 @@
 > 实施状态：✅ 已完成（2026-09-05，四个 Phase 全部落库，`pnpm verify` 全绿）· ⏳ 部分/简化交付 · ⬜ 未做
 > 参考素材：`参考项目/` 目录下各调研文档（已被 git 忽略，仅本机留存）
 
+## 2026-12-08 对标选书（benchmark）M1/M2 已交付
+
+- **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/benchmark/`（`/benchmark`，触发「对标选书」「挑对标」「三本书当基准」）。只读 `拆文库/` 元数据（禁读 `原文/`），产物写 `.oh-story/benchmark/{slug}/`：`推荐.json` + `基准卡.md`；`设定/题材定位.md` 的对标登记与 `对标/{书名}/` 复制仍由 story-long-write 做。设计规格见 `docs/superpowers/specs/2026-12-08-benchmark-recommender-design.md`。
+- **门槛与打分**：同名书、导入自拆（`.story/work/导入记录.md`）、阶段不足、章数不足、sidecar 过期是硬门槛；题材/平台 30、框架完整度 25、节奏可借性 20、文风可用性 15、规模可比 10；主对标必须文风可用，副对标按标签差异度互补（≤2），同质书跳过。
+- **定制**：`.oh-story/benchmark-profile.json`（题材、平台、目标章数/章长、爽点间隔、权重、门槛、排除）+ 四档 preset（balanced/style-first/structure-first/velocity）；`--dry-run` 零写入，同输入 `推荐.json` 字节一致。
+- **验证**：`pnpm test:benchmark` 15/15（中文路径、BOM/CRLF、坏 `_progress.md`、profile 报错、dry-run、字节一致等）；真机 4 本书全部被 `incomplete` 门槛剔除并输出补拆清单（预期行为）；`pnpm verify` 全绿。
+
 ## 2026-12-08 融合前置（fusion）M1/M2 已交付
 
 - **能力**：新增自有技能 `packages/knowledge/dsh-miaowu/skills/fusion/`（`/fusion`，触发词「融合开书」「把旧书融进新书」「两本书合成一本」）。只读 `拆文库/` 与 `.oh-story/analysis/*.json`，产物写工作区级 `融合/{slug}/`：`冲突清单.json`、人物/设定/剧情三张对照表、决策记录、`融合计划.md`、`_progress.md`；正式 `设定/`、`大纲/` 与追踪分别交给 worldbuilding、story-long-write 与 `storyctl`/`tracking_commit`。设计规格见 `docs/superpowers/specs/2026-12-08-fusion-preprocess-design.md`。
